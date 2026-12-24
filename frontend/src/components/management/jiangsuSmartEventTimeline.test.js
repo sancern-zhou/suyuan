@@ -504,11 +504,7 @@ test('smartEventCallouts：关键标记各出一条内容浮窗（AI 解读、�
   const singleDoor = single.list.find(item => item.kind === 'door')
   assert.deepEqual([singleDoor.title, singleDoor.text], ['赵六', '站房门'])
   assert.deepEqual([byKind.dispatch.text, byKind.judgment.text], ['派单处置：靖江监测站智能事件处置工单 · 审核员', '综合判断为合规运维。 依据：门禁记录与抓拍都在场。'])
-  // 浮窗跟着标记同侧：异常开始、研判在上方，抓拍、门禁、派单在下方；同簇下方的三条按行排开，最外一条正对自己的标记
-  assert.deepEqual([byKind.onset.side, byKind.judgment.side, byKind.video.side, byKind.door.side, byKind.dispatch.side],
-    ['above', 'above', 'below', 'below', 'below'])
-  // 同簇同侧：抓拍与门禁并排在最里层（横向错开），派单叠在最里层卡片后面（最里层放不下了）
-  assert.deepEqual([byKind.video.lane, byKind.door.lane, byKind.dispatch.lane], [1, 1, 2])
+  for (const item of callouts.list) assert.equal(item.fromX, item.toX)
   // 浮窗都在标记带外侧，同一行的浮窗互不压到
   assert.ok(byKind.onset.top + byKind.onset.height <= callouts.axisTop - markers.above * 22)
   for (const item of callouts.list.filter(entry => entry.side === 'below')) assert.ok(item.top >= callouts.axisTop + 20 + markers.below * 22)
@@ -521,21 +517,25 @@ test('smartEventCallouts：关键标记各出一条内容浮窗（AI 解读、�
   const bare = smartEventCallouts(smartEventMarkers([mutation, clue], range, 700), range, 700, narrative)
   assert.deepEqual([bare.list, bare.height], [[], 20])
 
-  // 最新一轮研判有结构化结论：浮窗直接给「事件类型；数据影响；等级」；同一簇两轮并成一条时取最新一轮
+  // 最新一轮研判有结构化结论：浮窗直接给「事件类型；数据影响；等级」；同一簇的旧轮次也保留全文
   const rounds = [1, 2].map(round => ({ id: `judgment:${round}`, kind: 'judgment', at: at(`11:0${round}:00`), title: `第 ${round} 轮研判`, response: `第${round}轮正文。` }))
+  rounds[0].response = '完整正文'.repeat(40)
   const mergedMarkers = smartEventMarkers([mutation, clue, onset, ...rounds], range, 700)
   const full = smartEventNarrative([{ title: '事件结论', fields: [
     { key: 'event_type', label: '类型', value: '合规运维' },
     { key: 'data_impact', value: '无' }, { key: 'suggested_level', value: 'P3' },
   ] }], rounds)
-  const mergedJudgment = smartEventCallouts(mergedMarkers, range, 700, full).list.find(item => item.kind === 'judgment')
+  const judgments = smartEventCallouts(mergedMarkers, range, 700, full).list.filter(item => item.kind === 'judgment')
+  assert.equal(judgments.length, 2)
+  assert.equal(judgments[0].text, rounds[0].response)
+  const mergedJudgment = judgments[1]
   assert.deepEqual(
     [mergedJudgment.count, mergedJudgment.lead.id, mergedJudgment.title, mergedJudgment.text],
-    [2, 'judgment:2', '第 2 轮研判', '事件类型：合规运维；数据影响：无；等级：P3'],
+    [1, 'judgment:2', '第 2 轮研判', '事件类型：合规运维；数据影响：无；等级：P3'],
   )
-  // 没有「事件结论」区块（存量记录）：退回最新一轮的正文开头
+  // 没有「事件结论」区块（存量记录）：保留每轮正文
   const legacyJudgment = smartEventCallouts(mergedMarkers, range, 700, { byNode: { 'judgment:2': { title: '第 2 轮研判', text: '解读' } } })
-    .list.find(item => item.kind === 'judgment')
+    .list.find(item => item.lead.id === 'judgment:2')
   assert.equal(legacyJudgment.text, '第2轮正文。')
 })
 

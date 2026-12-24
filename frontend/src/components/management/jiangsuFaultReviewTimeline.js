@@ -846,19 +846,8 @@ export function faultDisplayTitle(node) {
 }
 
 // ---- 关键节点的内容浮窗（两条时间线共用） ----
-//
-// 标记只给类型；关键节点的文字/图片内容另外用浮窗直接摊在标记带的外侧，用连线连到自己的标记，
-// 不用逐个点开。同一处的多个关键节点上下各占一行（lane）同时显示。
-// - 浮窗跟着自己的标记走同一侧（标记在轴线上方，浮窗也在上方），连线从标记外沿连到浮窗近端；
-// - 同一处（同簇同侧）的卡片优先在同一层横向错开，确有需要再占更外一层；排位同时给本簇
-//   后续节点的连线预留通道，不能为了少占一行而让连线穿过别的浮窗；
-// - 优先选择不增加事件带总高度、横向偏移更小的位置（每侧最多 4 行）；都放满的节点不出浮窗（见 dropped）。
-
 // 浮窗与标记带、浮窗与浮窗之间的留白
 export const CALLOUT_GAP = 10
-// 两条浮窗的标记横向相距不超过这个数算同一列：可以上下叠放、共用一条竖直的连线
-export const COLUMN_TOLERANCE = 10
-// 文字浮窗 200px 宽、抓拍浮窗 150px 宽（含内边距与色条）；正文 12px 字，汉字 12px、西文约 6.5px 一个，最多两行
 export const CALLOUT_TEXT_WIDTH = 200
 export const CALLOUT_IMAGE_WIDTH = 150
 const CALLOUT_IMAGE_HEIGHT = 62
@@ -867,7 +856,7 @@ const CALLOUT_IMAGE_HEIGHT = 62
 export function calloutSize({ text = '', image = null } = {}) {
   const width = image ? CALLOUT_IMAGE_WIDTH : CALLOUT_TEXT_WIDTH
   const textWidth = [...String(text)].reduce((sum, char) => sum + (char.charCodeAt(0) > 0x7f ? 12 : 6.5), 0)
-  const lines = text ? Math.min(2, Math.max(1, Math.ceil(textWidth / (width - 20)))) : 0
+  const lines = text ? Math.ceil(textWidth / (width - 16)) : 0
   return { width, height: 12 + 16 + (image ? CALLOUT_IMAGE_HEIGHT + 2 : 0) + (text ? lines * 16 + 2 : 0) }
 }
 
@@ -885,208 +874,53 @@ export function doorCalloutTitle(node) {
   return type && title.endsWith(` ${type}`) ? title.slice(0, -type.length - 1) : title
 }
 
-// 关键节点浮窗的布局：callouts 按时间排好，每条带 { id, at, row, side, cluster, width, height }
-//（row/side/cluster 取自它的标记）。返回 { list, above, below, axisTop, height, dropped }：每条浮窗带
-// left/top 与连线的两端（from 标记外沿、to 浮窗近端），axisTop 是轴线那一行离轨道顶端的距离，
-// dropped 是几行都放满、没出浮窗的节点 id。
-//
-// 连线不穿卡：最里一层的卡片可以横向侧让（连线是斜线，只经过没有卡片的标记带）；外层的连线要穿过里面
-// 几层，正对标记、路上只有同一列的卡片时走竖线（叠在前的卡片挡在前面，线画在卡片底下），否则从各层
-// 卡片之间的空隙里绕过去（points 是折线的折点）。检查对所有已排好的卡片做，不分簇。
-export function layoutCallouts(callouts, { range, width, aboveRows = 0, belowRows = 0, maxLanes = 4, gap = CALLOUT_GAP } = {}) {
+// 按时间从近到远分层。仅在绘图区边缘收回越界部分，连线始终垂直。
+export function layoutCallouts(callouts, { range, width, aboveRows = 0, belowRows = 0, gap = CALLOUT_GAP, heights } = {}) {
   const plotWidth = Math.max(1, width)
-  const axisTop = aboveRows * MARKER_ROW
-  const base = { list: [], above: 0, below: 0, axisTop, height: axisTop + MARKER_ROW - 2 + belowRows * MARKER_ROW, dropped: [] }
-  const items = (Array.isArray(callouts) ? callouts : []).filter(item => item && item.width > 0)
-  if (!items.length || !range) return base
-  const span = range.end - range.start
-  if (!(span > 0)) return base
-  const clamp = (center, boxWidth) => Math.min(Math.max(center, boxWidth / 2), plotWidth - boxWidth / 2)
-  const inside = (center, boxWidth) => center - boxWidth / 2 >= -0.5 && center + boxWidth / 2 <= plotWidth + 0.5
-  const occupied = new Map()
-  const free = (slot, left, right) => !(occupied.get(slot) || []).some(([start, end]) => left < end + gap && start - gap < right)
-  const take = (slot, left, right) => occupied.set(slot, [...(occupied.get(slot) || []), [left, right]])
-  const batches = new Map()
-  for (const item of items) {
-    item.anchor = ((item.markerAt ?? item.at) - range.start) / span * plotWidth
-    batches.set(item.cluster, [...(batches.get(item.cluster) || []), item])
-  }
-  const covers = (left, right, x) => x >= left - 2 && x <= right + 2
-  // 标记横向相距不超过这个数的浮窗算同一列：上下叠放，连线从叠在前的卡片后面经过
-  const sameColumn = (a, b) => Math.abs(a - b) <= COLUMN_TOLERANCE
-  const keyOf = (side, lane) => `${side}:${lane}`
-  const boxOf = item => [item.center - item.width / 2, item.center + item.width / 2]
-  // 已排好的浮窗不分簇：别的簇的卡片同样不能压到它的连线，它的连线也不能穿到别的簇的卡片后面
-  const placed = []
-  // 外层浮窗的连线在里面各层的穿越点（竖线在标记处，绕行时在卡片之间的空隙），之后排的卡片要让开
-  const crossings = new Map()
-  const blockedAt = (side, lane, x) => (occupied.get(keyOf(side, lane)) || [])
-    .some(([start, end]) => x >= start - 2.5 && x <= end + 2.5)
-  const takenAt = (side, lane, x) => (crossings.get(keyOf(side, lane)) || []).some(point => Math.abs(point - x) < 3)
-  // 某一层里离 x 最近、放得下一条线又没被别的连线占住的穿越点：先看 x 自己，再看卡片之间空隙的中点
-  // 和卡片外侧离边缘 5px 的地方
-  const crossingNear = (side, lane, x) => {
-    const usable = point => point >= 2 && point <= plotWidth - 2 && !blockedAt(side, lane, point) && !takenAt(side, lane, point)
-    if (usable(x)) return x
-    const intervals = [...(occupied.get(keyOf(side, lane)) || [])].sort((a, b) => a[0] - b[0])
-    const options = [5, plotWidth - 5]
-    intervals.forEach(([start, end], index) => {
-      const edge = index ? intervals[index - 1][1] : 0
-      if (start - edge >= 5) options.push((edge + start) / 2)
-      options.push(start - 5, end + 5)
-    })
-    return options.filter(usable).sort((a, b) => Math.abs(a - x) - Math.abs(b - x))[0] ?? null
-  }
-  const laneHeights = new Map()
-  for (const batch of batches.values()) {
-    // 同簇里标记靠里的先排、同时刻按时间先后
-    batch.sort((left, right) => Math.abs(left.row) - Math.abs(right.row) || left.at - right.at)
-    for (const item of batch) {
-      const boxWidth = item.width
-      const preferred = item.side === 'below' ? 'below' : 'above'
-      const own = clamp(item.anchor, boxWidth)
-      const centers = [own]
-      // 不只让开贴邻的一点位置：同一行还能往更左右排，就不必无谓增加一层。
-      for (let distance = 24; distance <= plotWidth + boxWidth; distance += 24) {
-        for (const center of [clamp(item.anchor - distance, boxWidth), clamp(item.anchor + distance, boxWidth)]) {
-          if (!centers.includes(center)) centers.push(center)
-        }
-      }
-      const candidates = []
-      for (const side of [preferred]) {
-        for (let lane = 1; lane <= maxLanes; lane++) {
-          const laneCenters = [...centers]
-          // 已占区间的两边也要作为候选，否则网格步长会漏掉刚好放得下的窄空档。
-          for (const [start, end] of occupied.get(`${side}:${lane}`) || []) {
-            laneCenters.push(start - gap - boxWidth / 2, end + gap + boxWidth / 2)
-          }
-          for (const center of laneCenters) {
-            const left = center - boxWidth / 2
-            const right = center + boxWidth / 2
-            if (!inside(center, boxWidth) || !free(`${side}:${lane}`, left, right)) continue
-            const toX = Math.min(Math.max(item.anchor, left + 8), right - 8)
-            // 最里一层的连线只经过没有卡片的标记带，怎么走都行。外层的连线要穿过里面几层：正对标记、
-            // 路上只有同一列的卡片时走竖线（从叠在前的卡片后面经过）；否则从各层卡片之间的空隙里绕过去，
-            // cross 记下每一层的穿越点
-            let cross = null
-            if (lane > 1) {
-              const straightDown = toX === item.anchor && placed.every(otherItem => otherItem.side !== side
-                || otherItem.lane >= lane || !covers(...boxOf(otherItem), item.anchor)
-                || sameColumn(otherItem.anchor, item.anchor))
-              if (!straightDown) {
-                cross = []
-                let x = toX
-                for (let inner = lane - 1; inner >= 1 && x !== null; inner -= 1) {
-                  x = crossingNear(side, inner, x)
-                  cross[inner] = x
-                }
-                if (x === null) continue
-              }
-            }
-            // 卡片不能压到已排好外层浮窗的连线通道（同一列的竖线从卡片后面经过是上下叠放）
-            const crossed = placed.some(otherItem => {
-              if (otherItem.side !== side || otherItem.lane <= lane) return false
-              const x = otherItem.cross ? otherItem.cross[lane] : otherItem.anchor
-              return x != null && covers(left, right, x)
-                && !(otherItem.cross == null && sameColumn(otherItem.anchor, item.anchor))
-            })
-            if (crossed) continue
-            const addedHeight = Math.max(0, item.height - (laneHeights.get(`${side}:${lane}`) || 0))
-            // 绕行多走的横向距离
-            const detour = cross ? Math.abs(item.anchor - cross[1])
-              + cross.slice(2).reduce((sum, x, index) => sum + Math.abs(x - cross[index + 1]), 0)
-              + Math.abs(cross[lane - 1] - toX) : 0
-            // 竖直叠在同一列卡片后面：一个位置有多个关键节点时的排法，多出一层不算亏
-            const stacked = lane > 1 && !cross && placed.some(otherItem => otherItem.side === side
-              && otherItem.lane < lane && sameColumn(otherItem.anchor, item.anchor)
-              && covers(...boxOf(otherItem), item.anchor))
-            candidates.push({
-              side, lane, center, cross,
-              // 同一层里横向错开比绕行省；侧让得太远（约一个卡片宽）就不如叠到同一列后面
-              cost: addedHeight * (stacked ? 1 : 100) + lane * 20 + (Math.abs(center - item.anchor) + detour) / 3,
-            })
-          }
-        }
-      }
-      candidates.sort((left, right) => left.cost - right.cost)
-      const best = candidates[0]
-      if (!best) {
-        // 几行都放满就不出这一条浮窗（硬塞会压到别的浮窗）：它的标记仍在，点开照常看全部
-        item.dropped = true
-        continue
-      }
-      Object.assign(item, best)
-      take(`${item.side}:${item.lane}`, item.center - boxWidth / 2, item.center + boxWidth / 2)
-      laneHeights.set(`${item.side}:${item.lane}`, Math.max(laneHeights.get(`${item.side}:${item.lane}`) || 0, item.height))
-      for (let inner = 1; inner < item.lane; inner += 1) {
-        crossings.set(keyOf(item.side, inner), [...(crossings.get(keyOf(item.side, inner)) || []), item.cross ? item.cross[inner] : item.anchor])
-      }
-      placed.push(item)
+  const bandHeight = (aboveRows + belowRows + 1) * MARKER_ROW - 2
+  const span = range?.end - range?.start
+  const items = span > 0 && Array.isArray(callouts)
+    ? callouts.filter(item => item?.width > 0).sort((a, b) => a.at - b.at) : []
+  const rows = { above: [], below: [] }
+  const list = items.map(item => {
+    const anchor = Math.max(0, Math.min(plotWidth, ((item.markerAt ?? item.at) - range.start) / span * plotWidth))
+    const width = Math.min(plotWidth, item.width)
+    const left = Math.max(0, Math.min(anchor - width / 2, plotWidth - width))
+    const height = heights?.get(item.id) || item.height
+    const preferred = item.side === 'below' ? 'below' : 'above'
+    const sides = [preferred, preferred === 'above' ? 'below' : 'above']
+    let index = 0
+    let side
+    while (!side) {
+      side = sides.find(key => !rows[key][index]?.boxes.some(box => left < box.right + gap && left + width + gap > box.left))
+      if (!side) index++
     }
-  }
-  // 行高取该行最高的浮窗：上方从标记带顶端向上叠、贴底；下方从标记带底端向下叠、贴顶
-  //（轴线那一行的节点，连线要穿过上下各标记行，浮窗排在整条标记带的外侧）
-  let above = 0
-  let below = 0
-  for (const item of items) {
-    if (item.dropped) continue
-    const slot = `${item.side}:${item.lane}`
-    laneHeights.set(slot, Math.max(laneHeights.get(slot) || 0, item.height))
-    if (item.side === 'above') above = Math.max(above, item.lane)
-    else below = Math.max(below, item.lane)
-  }
-  const laneHeight = slot => laneHeights.get(slot) || 0
-  const laneTop = new Map()
-  let cursor = axisTop - aboveRows * MARKER_ROW
-  for (let lane = 1; lane <= above; lane++) {
-    cursor -= gap + laneHeight(`above:${lane}`)
-    laneTop.set(`above:${lane}`, cursor)
-  }
-  const top = cursor
-  cursor = axisTop + MARKER_ROW - 2 + belowRows * MARKER_ROW
-  for (let lane = 1; lane <= below; lane++) {
-    cursor += gap
-    laneTop.set(`below:${lane}`, cursor)
-    cursor += laneHeight(`below:${lane}`)
-  }
-  const kept = items.filter(item => !item.dropped)
-  const list = kept.map(item => {
-    const slot = `${item.side}:${item.lane}`
-    const y = item.side === 'above' ? laneTop.get(slot) + laneHeight(slot) - item.height : laneTop.get(slot)
-    const left = item.center - item.width / 2
-    const right = item.center + item.width / 2
-    // 连线从标记的外沿出发：上方标记的顶边、下方标记的底边；第 0 行贴轴线那一行的上/下沿。
-    // 落在浮窗近端上离标记最近的一点（两端各留 8px）：正对的浮窗是竖线，侧让的浮窗是短斜线
-    const edge = item.side === 'above'
-      ? (item.row < 0 ? item.row * MARKER_ROW : 0)
-      : (item.row > 0 ? item.row * MARKER_ROW + MARKER_ROW - 2 : MARKER_ROW - 2)
-    const fromX = Math.min(Math.max(item.anchor, 0), plotWidth)
-    const fromY = axisTop + edge - top
-    const toX = Math.min(Math.max(item.anchor, left + 8), right - 8)
-    const toY = (item.side === 'above' ? y + item.height : y) - top
-    // 连线的折点：竖线、最里一层的斜线直接连到浮窗近端；绕行的先斜着穿过标记带到第 1 层近端的穿越点，
-    // 竖直穿过这一层，再沿两层之间的留白走到下一层的穿越点，最后接进浮窗近端
-    const points = [[fromX, fromY]]
-    for (let inner = 1; item.cross && inner < item.lane; inner += 1) {
-      const innerSlot = `${item.side}:${inner}`
-      const innerTop = laneTop.get(innerSlot)
-      const [near, far] = item.side === 'above'
-        ? [innerTop + laneHeight(innerSlot), innerTop]
-        : [innerTop, innerTop + laneHeight(innerSlot)]
-      points.push([item.cross[inner], near - top], [item.cross[inner], far - top])
-    }
-    points.push([toX, toY])
-    return {
-      ...item,
-      left,
-      top: y - top,
-      fromX, fromY, toX, toY, points,
-    }
+    const row = rows[side][index] ??= { boxes: [], height: 0 }
+    row.boxes.push({ left, right: left + width })
+    row.height = Math.max(row.height, height)
+    return { ...item, width, height, anchor, left, side, lane: index + 1 }
   })
-  return {
-    list, above, below, axisTop: axisTop - top, height: cursor - top,
-    dropped: items.filter(item => item.dropped).map(item => item.id),
+  function stack(lanes) {
+    let total = 0
+    for (const lane of lanes) {
+      lane.distance = total + gap
+      total = lane.distance + lane.height
+    }
+    return total
   }
+  const bandTop = stack(rows.above)
+  const bandBottom = bandTop + bandHeight
+  const height = bandBottom + stack(rows.below)
+  const axisTop = bandTop + aboveRows * MARKER_ROW
+  for (const item of list) {
+    const above = item.side === 'above'
+    const distance = rows[item.side][item.lane - 1].distance
+    item.toY = above ? bandTop - distance : bandBottom + distance
+    item.top = above ? item.toY - item.height : item.toY
+    item.fromY = axisTop + (item.row || 0) * MARKER_ROW + (above ? 0 : MARKER_ROW - 2)
+    item.fromX = item.toX = item.anchor
+  }
+  return { list, above: rows.above.length, below: rows.below.length, axisTop, height, dropped: [] }
 }
 
 // 时序证据浮窗的条目：groupOf(node) 返回分组键（如 'clue:仪器状态超上下限报警'、'video'）或假值；
@@ -1131,7 +965,7 @@ export function faultPopupItems(nodes = [], pinned = false) {
 
 // 故障工单时间线的关键节点浮窗：摊开的每个关键标记各出一条，并进簇标记的关键节点按类型各出一条
 //（连线从簇标记出发）。文字给 AI 解读，其次节点备注；抓拍带首条图片。
-export function faultEventCallouts(markers, range, width, narrative = {}) {
+export function faultEventCallouts(markers, range, width, narrative = {}, heights) {
   const callouts = []
   const rankOf = node => FAULT_LEAD_PRIORITY[faultNodeIcon(node).kind] ?? 6
   const pick = nodes => nodes.reduce((best, node) => (rankOf(node) < rankOf(best) ? node : best))
@@ -1165,5 +999,5 @@ export function faultEventCallouts(markers, range, width, narrative = {}) {
     for (const [kind, nodes] of byKind) push(kind, nodes, marker)
   }
   callouts.sort((left, right) => left.at - right.at)
-  return layoutCallouts(callouts, { range, width, aboveRows: markers.above, belowRows: markers.below })
+  return layoutCallouts(callouts, { range, width, heights, aboveRows: markers.above, belowRows: markers.below })
 }

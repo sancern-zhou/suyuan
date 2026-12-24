@@ -70,20 +70,22 @@
               </button>
             </div>
             <div class="fault-event-track" :style="trackStyle" @click="onPlotClick">
-              <!-- 关键节点的内容浮窗：连线从标记外沿连到浮窗近端（被挡时从卡片间隙绕行），画在最先、被浮窗和标记盖住 -->
+              <!-- 关键节点的内容浮窗：连线从标记外沿连到浮窗近端，画在最先、被浮窗和标记盖住 -->
               <svg v-if="callouts.list.length" class="fault-callout-lines" :viewBox="`0 0 ${plotWidth} ${callouts.height}`" aria-hidden="true" focusable="false">
                 <template v-for="item in callouts.list" :key="item.id">
-                  <polyline :points="linePoints(item)" />
+                  <line :x1="item.fromX" :x2="item.toX" :y1="item.fromY" :y2="item.toY" />
                   <circle :cx="item.toX" :cy="item.toY" r="2.5" />
                 </template>
               </svg>
               <button
                 v-for="item in callouts.list"
+                v-measure-callout
+                :data-callout-id="item.id"
                 :key="item.id"
                 type="button"
                 class="fault-callout"
                 :class="`is-${item.side}`"
-                :style="{ left: `${item.left}px`, top: `${item.top}px`, width: `${item.width}px`, height: `${item.height}px` }"
+                :style="{ left: `${item.left}px`, top: `${item.top}px`, width: `${item.width}px` }"
                 :data-kind="item.kind"
                 :aria-label="calloutLabel(item)"
                 @click.stop="pinCallout(item, $event)"
@@ -327,6 +329,7 @@
 import { authFetch } from '@/auth/http'
 import JiangsuTimelineCollaboration from './JiangsuTimelineCollaboration.vue'
 import { useTimelineCollaboration } from './jiangsuTimelineCollaboration.js'
+import { useCalloutHeights } from './jiangsuCalloutHeights.js'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import JiangsuFaultReviewPlot from './JiangsuFaultReviewPlot.vue'
 import ReviewTimeSeriesChart from '../visualization/ReviewTimeSeriesChart.vue'
@@ -483,12 +486,13 @@ const eventMarkers = computed(() => (ready.value
   : NO_MARKERS))
 const NO_CALLOUTS = Object.freeze({ list: [], above: 0, below: 0, axisTop: 0, height: 20, dropped: [] })
 // 内容浮窗默认摊开；关掉时只按标记带排高度（layoutCallouts 不给浮窗就是这个结果）
+const { heights, vMeasureCallout } = useCalloutHeights()
 const showCallouts = ref(true)
 const callouts = computed(() => {
   const markers = eventMarkers.value
   if (!markers.list.length) return NO_CALLOUTS
   const bare = { range: viewRange.value, width: plotWidth.value, aboveRows: markers.above, belowRows: markers.below }
-  return showCallouts.value ? faultEventCallouts(markers, viewRange.value, plotWidth.value, props.narrative) : layoutCallouts([], bare)
+  return showCallouts.value ? faultEventCallouts(markers, viewRange.value, plotWidth.value, props.narrative, heights) : layoutCallouts([], bare)
 })
 // 轨道的高度和轴线位置由浮窗布局给：标记以轴线那一行为中心上下错行，浮窗排在标记带的外侧
 const trackStyle = computed(() => ({
@@ -498,8 +502,6 @@ const trackStyle = computed(() => ({
 // 标记按离轴线的行数落位；离开轴线的标记用细线连回轴线：长度的两个常数是轴线在行内的位置（9px）和标记自身的高度（20px）
 const rowOf = group => `${callouts.value.axisTop + group.row * MARKER_ROW}px`
 const stemOf = row => (row < 0 ? `${-row * MARKER_ROW - 11}px` : `${row * MARKER_ROW - 9}px`)
-// 连线折点连成 SVG 折线
-const linePoints = item => (item.points || [[item.fromX, item.fromY], [item.toX, item.toY]]).map(point => point.join(',')).join(' ')
 const calloutLabel = item => [
   fmtDayClock(item.at), item.title, item.text, item.count > 1 ? `共 ${item.count} 条` : '', '查看详情',
 ].filter(Boolean).join(' ')
@@ -985,7 +987,7 @@ button.is-marked { outline: 3px solid #d97706; outline-offset: 2px; }
 .fault-event:not(.is-above):not(.is-below) { z-index: 3; }
 .fault-event.is-above::before { inset-block-start: 100%; height: var(--stem, 11px); }
 .fault-event.is-below::before { inset-block-end: 100%; height: var(--stem, 13px); }
-/* 节点类型配色：图标即类型。类型色记在自定义属性上，标记（整枚上色）与内容浮窗（色条与图标）共用 */
+/* 节点类型配色：图标即类型。类型色记在自定义属性上，标记（整枚上色）与内容浮窗（图标）共用 */
 :is(.fault-event, .fault-callout)[data-kind="fault"] { --tone: #b03a2e; --tone-border: #e7b6ad; --tone-bg: #fdf1ee; }
 :is(.fault-event, .fault-callout)[data-kind="created"] { --tone: #2c649c; --tone-border: #bad0e7; --tone-bg: #f0f6fe; }
 :is(.fault-event, .fault-callout)[data-kind="fix"], :is(.fault-event, .fault-callout)[data-kind="fix-start"] { --tone: #aa6a1e; --tone-border: #e8cda1; --tone-bg: #fdf6ea; }
@@ -997,9 +999,9 @@ button.is-marked { outline: 3px solid #d97706; outline-offset: 2px; }
 :is(.fault-event, .fault-callout)[data-kind="video"] { --tone: #6b3fa0; --tone-border: #d3c1ea; --tone-bg: #f7f2fd; }
 :is(.fault-event, .fault-callout)[data-kind="qc-fail"] { --tone: #aa3730; --tone-border: #e7b6ad; --tone-bg: #fff1ee; }
 :is(.fault-event, .fault-callout)[data-kind="qc"] { --tone: #0c7668; --tone-border: #a9d8cf; --tone-bg: #ecf7f4; }
-/* 关键节点的内容浮窗：白底卡片，类型色只上在左侧色条与图标上，标题一行、正文最多两行，高度由布局按同一套尺寸算好 */
+/* 卡片按内容自然撑高，类型色保留在图标上。 */
 .fault-callout-lines { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
- .fault-callout-lines polyline { fill: none; stroke: #9db4cc; stroke-width: 1; stroke-linejoin: round; }
+ .fault-callout-lines line { fill: none; stroke: #9db4cc; stroke-width: 1; stroke-linejoin: round; }
 .fault-callout-lines circle { fill: var(--bg-container, #fff); stroke: #9db4cc; }
 .fault-callout {
   position: absolute;
@@ -1011,7 +1013,6 @@ button.is-marked { outline: 3px solid #d97706; outline-offset: 2px; }
   padding: 5px 6px 5px 8px;
   overflow: hidden;
   border: 1px solid #d5e0ec;
-  border-left: 3px solid var(--tone, currentColor);
   border-radius: 6px;
   background: var(--bg-container, #fff);
   box-shadow: 0 1px 4px #1e3d6014;
@@ -1022,18 +1023,15 @@ button.is-marked { outline: 3px solid #d97706; outline-offset: 2px; }
   text-align: left;
   cursor: pointer;
 }
-.fault-callout > strong { display: flex; flex: none; align-items: center; gap: 4px; min-width: 0; white-space: nowrap; }
+.fault-callout > strong { display: flex; flex: none; align-items: center; gap: 4px; min-width: 0; white-space: normal; }
 .fault-callout > strong .fault-event-icon { font-size: 13px; flex: none; }
-.fault-callout-title { flex: 1 1 auto; min-width: 0; overflow: hidden; color: var(--text-1); text-overflow: ellipsis; }
+.fault-callout-title { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; color: var(--text-1); }
 .fault-callout-count { flex: none; font-weight: 600; }
 .fault-callout > p {
-  display: -webkit-box;
   margin: 0;
-  overflow: hidden;
   color: var(--text-2);
+  white-space: normal;
   overflow-wrap: anywhere;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
 }
 .fault-callout > img, .fault-callout-image-empty {
   display: block;
@@ -1047,7 +1045,7 @@ button.is-marked { outline: 3px solid #d97706; outline-offset: 2px; }
   object-fit: cover;
 }
 .fault-callout-image-empty { display: grid; place-items: center; background: #f3f6fa; color: var(--text-3); font-size: 11px; }
-.fault-callout:hover, .fault-callout:focus-visible { border-color: currentColor; border-left-color: currentColor; box-shadow: 0 0 0 2px #d8e8f9; }
+.fault-callout:hover, .fault-callout:focus-visible { border-color: currentColor; box-shadow: 0 0 0 2px #d8e8f9; }
 /* 图例：事件带标题行左侧，图标+简称 */
 .fault-node-legend { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
 .fault-node-legend-item { display: inline-flex; align-items: center; gap: 3px; color: var(--text-3); white-space: nowrap; }
