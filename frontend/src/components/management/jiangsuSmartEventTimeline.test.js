@@ -486,14 +486,15 @@ test('smartEventCallouts：关键标记各出一条内容浮窗（AI 解读、�
   }))
   const doors = [1, 2].map(index => ({ id: `door:${index}`, kind: 'door', at: at(`09:0${index + 2}:00`), title: `王五 ${index === 1 ? '入' : '出'}`, doorName: '站房门', eventType: '正常' }))
   const dispatch = { id: 'operation:1', kind: 'operation', action: 'dispatch_order', at: at('09:05:00'), title: '派单处置', summary: '派单处置：靖江监测站智能事件处置工单', who: '审核员' }
+  const platform = { id: 'operation:2', kind: 'operation', action: 'platform_dispatch', at: at('09:06:00'), title: '平台工单创建', summary: '平台告警工单已创建：IF2612070001' }
   const judgment = { id: 'judgment:1', kind: 'judgment', at: at('11:00:00'), title: '第 1 轮研判', response: '综合判断为合规运维。\n依据：门禁记录与抓拍都在场。' }
 
-  const markers = smartEventMarkers([mutation, clue, onset, ...videos, ...doors, dispatch, judgment], range, 700)
+  const markers = smartEventMarkers([mutation, clue, onset, ...videos, ...doors, dispatch, platform, judgment], range, 700)
   const narrative = { [onset.id]: { title: '异常开始', text: '09:00 起 PM2.5 小时值降到 1μg/m³，采样流量同步偏低。' } }
   const callouts = smartEventCallouts(markers, range, 700, narrative)
   const byKind = Object.fromEntries(callouts.list.map(item => [item.kind, item]))
   // 数采突变与告警线索留成簇标记、不出浮窗；其余关键标记各一条
-  assert.deepEqual(callouts.list.map(item => item.kind).sort(), ['dispatch', 'door', 'judgment', 'onset', 'video'])
+  assert.deepEqual(callouts.list.map(item => item.kind).sort(), ['dispatch', 'door', 'judgment', 'onset', 'platform', 'video'])
   assert.deepEqual([byKind.onset.title, byKind.onset.text], ['异常开始', narrative[onset.id].text])
   // 成串的抓拍并成一条：条数 + 文案，卡片不带图（点开弹窗后才看抓拍）；成串的门禁给条数
   assert.deepEqual([byKind.video.count, byKind.video.text, byKind.video.title], [2, '点开看全部抓拍', '人脸抓拍告警'])
@@ -504,8 +505,9 @@ test('smartEventCallouts：关键标记各出一条内容浮窗（AI 解读、�
   const single = smartEventCallouts(smartEventMarkers([clue, coded], range, 700), range, 700, {})
   const singleDoor = single.list.find(item => item.kind === 'door')
   assert.deepEqual([singleDoor.title, singleDoor.text], ['赵六', '站房门'])
-  // 派单处置只给标题，不再带「派单处置：…工单 · 操作人」这类摘要
-  assert.deepEqual([byKind.dispatch.text, byKind.judgment.text], ['', '综合判断为合规运维。 依据：门禁记录与抓拍都在场。'])
+  // 派单处置与平台工单只给标题，不再带「…工单 · 操作人」这类摘要
+  assert.deepEqual([byKind.dispatch.text, byKind.platform.text, byKind.judgment.text],
+    ['', '', '综合判断为合规运维。 依据：门禁记录与抓拍都在场。'])
   for (const item of callouts.list) assert.equal(item.fromX, item.toX)
   // 浮窗都在标记带外侧，两两不相交（首选侧同层被占时会翻到对侧或叠到更外一层）
   assert.ok(byKind.onset.top + byKind.onset.height <= callouts.axisTop - markers.above * 22)

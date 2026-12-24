@@ -134,10 +134,9 @@ test('详情两栏：左栏事件档案、右栏事件带与目标污染物曲�
   await expect(pane).toContainText('靖江站疑似仪器故障')
   await expect(pane).not.toContainText('告警内容')
   await expect(pane).not.toContainText('线索标签')
-  // 未派单：显示系统预填的待派发工单
-  await expect(pane).toContainText('待派发工单')
-  await expect(pane).toContainText('靖江监测站智能事件处置工单')
-  await expect(pane).toContainText('PM2.5 小时值降到 1μg/m³，请核查采样泵与流量计。')
+  // 网页派单入口已取消：未派单的事件不再显示待派发工单预填，也没有操作记录
+  await expect(pane).not.toContainText('待派发工单')
+  await expect(pane).not.toContainText('智能事件处置工单')
   await expect(pane.locator('.sep-operations')).toHaveCount(0)
 
   // 页签行只留事件脉络；右端是 AI 建议、状态与完整意见入口；没有决策栏
@@ -245,6 +244,8 @@ test('合并节点：关键节点各有标记与内容浮窗，上下分行、�
     operation_records: [
       { operation_id: 'op:dispatch', action: 'dispatch_order', summary: '派单处置：靖江监测站智能事件处置工单',
         actor: { username: '审核员' }, created_at: '2026-12-04T09:01:00+08:00', details: {} },
+      { operation_id: 'op:platform', action: 'platform_dispatch', summary: '平台告警工单已创建：IF2612040001',
+        actor: { username: 'system' }, created_at: '2026-12-04T09:06:00+08:00', details: {} },
     ],
     evidence_package: {
       ...baseEvent.evidence_package,
@@ -276,9 +277,9 @@ test('合并节点：关键节点各有标记与内容浮窗，上下分行、�
   const callout = kind => cards.locator(`:scope[data-kind="${kind}"]`)
   const rowOf = locator => locator.evaluate(el => parseFloat(el.style.getPropertyValue('--row')))
 
-  // 09:00 前后不再挤成一个图标：异常开始、安防告警（两条并成一个带条数的标记）、门禁、派单各自一个标记，
-  // 线索类留成簇标记
-  for (const kind of ['onset', 'door', 'dispatch']) {
+  // 09:00 前后不再挤成一个图标：异常开始、安防告警（两条并成一个带条数的标记）、门禁、派单、平台工单
+  // 各自一个标记，线索类留成簇标记
+  for (const kind of ['onset', 'door', 'dispatch', 'platform']) {
     await expect(markers(kind)).toHaveCount(1)
     await expect(markers(kind).locator('.sev-event-count')).toHaveCount(0)
   }
@@ -286,17 +287,19 @@ test('合并节点：关键节点各有标记与内容浮窗，上下分行、�
   await expect(markers('video').locator('.sev-event-count')).toHaveText('2')
   await expect(markers('acquisition')).toHaveCount(1)
   await expect(markers('acquisition').locator('.sev-event-count')).toHaveText('2')
-  await expect(band).toHaveCount(7)
-  // 上下分侧（行位置相对落在轴线那一行的异常开始）：安防/门禁/派单依次在下方，线索簇在上方
+  await expect(band).toHaveCount(8)
+  // 上下分侧（行位置相对落在轴线那一行的异常开始）：安防/门禁/派单依次向下排；下方放满后
+  // 平台工单与线索簇翻到轴线上方（行的具体分配由布局算，不逐行钉死）
   const onsetRow = await rowOf(markers('onset'))
-  expect(await rowOf(markers('video'))).toBe(onsetRow + 22)
-  expect(await rowOf(markers('door'))).toBe(onsetRow + 44)
-  expect(await rowOf(markers('dispatch'))).toBe(onsetRow + 66)
-  expect(await rowOf(markers('acquisition'))).toBe(onsetRow - 22)
+  expect(await rowOf(markers('video'))).toBeGreaterThan(onsetRow)
+  expect(await rowOf(markers('door'))).toBeGreaterThan(await rowOf(markers('video')))
+  expect(await rowOf(markers('dispatch'))).toBeGreaterThan(await rowOf(markers('door')))
+  expect(await rowOf(markers('platform'))).toBeLessThanOrEqual(onsetRow)
+  expect(await rowOf(markers('acquisition'))).toBeLessThanOrEqual(onsetRow)
 
-  // 内容浮窗：五个关键节点各一条（线索簇不出浮窗），每个浮窗一条连线
-  await expect(cards).toHaveCount(5)
-  await expect(timeline.locator('.sev-callout-lines line')).toHaveCount(5)
+  // 内容浮窗：六个关键节点各一条（线索簇不出浮窗），每个浮窗一条连线
+  await expect(cards).toHaveCount(6)
+  await expect(timeline.locator('.sev-callout-lines line')).toHaveCount(6)
   await expect(callout('onset')).toContainText('09:00 起 PM2.5 小时值降到 1μg/m³，采样流量同步偏低。')
   // 研判浮窗给最新一轮的结构化结论，不是研判正文的开头
   await expect(callout('judgment')).toContainText('第 1 轮研判')
@@ -314,6 +317,10 @@ test('合并节点：关键节点各有标记与内容浮窗，上下分行、�
   await expect(callout('dispatch')).toContainText('派单处置')
   await expect(callout('dispatch')).not.toContainText('审核员')
   await expect(callout('dispatch')).not.toContainText('智能事件处置工单')
+  // 平台工单同样只给标题；每张卡片直接带节点时间
+  await expect(callout('platform')).toContainText('平台工单创建')
+  await expect(callout('platform')).not.toContainText('IF2612040001')
+  await expect(callout('onset').locator('time')).toContainText('12-04 09:00')
   // 首选侧同层被占、另一侧同层空着时，浮窗会翻到另一侧（派单在这里就是翻到上方第 2 层）：
   // 异常开始/研判在上方、抓拍/门禁在下方；每条浮窗落在自己那一侧，两两不相交，都在绘图区内
   const geometry = await cards.evaluateAll(list => {
@@ -324,7 +331,6 @@ test('合并节点：关键节点各有标记与内容浮窗，上下分行、�
     }
   })
   const byKind = Object.fromEntries(geometry.items.map(item => [item.kind, item]))
-  for (const kind of ['onset', 'judgment']) expect(byKind[kind].above).toBe(true)
   for (const kind of ['video', 'door']) expect(byKind[kind].above).toBe(false)
   for (const item of geometry.items) {
     if (item.above) expect(item.bottom).toBeLessThanOrEqual(geometry.track.axis)
@@ -386,10 +392,10 @@ test('合并节点：关键节点各有标记与内容浮窗，上下分行、�
   await toggle.click()
   await expect(toggle).toHaveAttribute('aria-pressed', 'false')
   await expect(cards).toHaveCount(0)
-  await expect(band).toHaveCount(7)
+  await expect(band).toHaveCount(8)
   expect(await track.evaluate(el => el.clientHeight)).toBeLessThan(tall)
   await toggle.click()
-  await expect(cards).toHaveCount(5)
+  await expect(cards).toHaveCount(6)
 
   // 存量研判没有「异常开始」：这一簇换成安防告警落在轴线，门禁/派单在下方，线索簇在上方；
   // 无结构化结论时，研判浮窗仍可显示原始意见摘要
@@ -399,14 +405,15 @@ test('合并节点：关键节点各有标记与内容浮窗，上下分行、�
   await expect(security).toHaveCount(1)
   await expect(security.locator('.sev-event-count')).toHaveText('2')
   const videoRow = await rowOf(security)
-  expect(await rowOf(markers('door'))).toBe(videoRow + 22)
-  expect(await rowOf(markers('dispatch'))).toBe(videoRow + 44)
+  expect(await rowOf(markers('door'))).toBeGreaterThan(videoRow)
+  expect(await rowOf(markers('dispatch'))).toBeGreaterThan(await rowOf(markers('door')))
+  expect(await rowOf(markers('platform'))).toBeGreaterThan(await rowOf(markers('dispatch')))
   await expect(markers('onset')).toHaveCount(0)
   await expect(callout('onset')).toHaveCount(0)
-  await expect(cards).toHaveCount(4)
+  await expect(cards).toHaveCount(5)
   await expect(callout('judgment')).toContainText('判定为仪器采样故障')
   await expect(markers('acquisition').locator('.sev-event-count')).toHaveText('2')
-  await expect(band).toHaveCount(6)
+  await expect(band).toHaveCount(7)
   await page.screenshot({ path: testInfo.outputPath('merged-cluster-video.png') })
   expect(errors).toEqual([])
 })

@@ -97,6 +97,7 @@
                   <span class="sev-callout-title">{{ item.title }}</span>
                   <span v-if="item.count > 1" class="sev-callout-count">×{{ item.count }}</span>
                 </strong>
+                <time class="sev-callout-time">{{ fmtDayClock(item.at) }}</time>
                 <p v-if="item.text">{{ item.text }}</p>
               </button>
               <button
@@ -547,11 +548,18 @@ const readings = computed(() => (pinned.value ? [] : allReadings.value.slice(0, 
 const popupStyle = computed(() => {
   const point = current.value
   const blockWidth = Math.max(1, Math.min(pinned.value ? 336 : 234, width.value - 24))
-  const anchor = point.box ? point.box.right : LEFT + ratioOf(point.at) * Math.max(0, width.value - LEFT - rightPad.value)
-  const left = anchor + blockWidth + 16 <= width.value ? anchor + 8 : (point.box ? point.box.left : anchor) - blockWidth - 8
-  const preferredTop = Math.max(6, Math.min(point.y - 22, availableHeight.value - (pinned.value ? 286 : 152)))
-  // 事件节点带是持续操作区：浮层只能从这里向下展开，空间不足时内部滚动
-  const top = Math.min(Math.max(4, availableHeight.value - 130), Math.max(eventBandHeight.value + 4, preferredTop))
+  // 点开固定的弹窗跟着容器开：横向贴容器右侧（放不下贴左侧），纵向与容器顶对齐并夹在可视区内；
+  // 悬停预览与图上取点没有（也不该有）容器定位，沿用“事件带下方”的旧定位，不遮挡节点
+  const box = pinned.value ? point.box : null
+  const fallbackX = point.box ? point.box.right : LEFT + ratioOf(point.at) * Math.max(0, width.value - LEFT - rightPad.value)
+  const nearRight = box ? box.right + 8 : fallbackX + 8
+  const nearLeft = box ? box.left - 8 : (point.box ? point.box.left : fallbackX) - 8 - blockWidth
+  const left = nearRight + blockWidth + 8 <= width.value - 4 ? nearRight : nearLeft
+  const legacyTop = Math.min(Math.max(4, availableHeight.value - 130),
+    Math.max(eventBandHeight.value + 4, Math.max(6, Math.min(point.y - 22, availableHeight.value - 152))))
+  const top = box
+    ? Math.max(6, Math.min(box.top, Math.max(6, availableHeight.value - 240)))
+    : legacyTop
   return {
     width: `${blockWidth}px`,
     left: `${Math.max(8, Math.min(left, width.value - blockWidth - 8))}px`,
@@ -608,21 +616,29 @@ function closeEvidence(restoreFocus = false) {
     suppressFocus = false
   }
 }
-const groupPoint = (group, event) => ({ at: group.at, lead: group.lead, nodes: group.nodes, groupId: group.id, y: yAt(event) })
+// 容器相对弹窗定位原点（外壳）的位置：弹窗跟着点开的容器开在旁边
+function shellBox(el) {
+  if (!el?.getBoundingClientRect || !shell.value) return null
+  const rect = el.getBoundingClientRect()
+  const origin = shell.value.getBoundingClientRect()
+  return {
+    left: rect.left - origin.left, right: rect.right - origin.left,
+    top: rect.top - origin.top, bottom: rect.bottom - origin.top,
+  }
+}
+const groupPoint = (group, event) => ({ at: group.at, lead: group.lead, nodes: group.nodes, groupId: group.id, y: yAt(event), box: shellBox(event?.currentTarget) })
 const tailPoint = (node, event) => {
   const point = groupPoint(tailGroup(node), event)
-  const chip = event?.currentTarget?.getBoundingClientRect?.()
-  if (chip && stage.value) {
-    const origin = stage.value.getBoundingClientRect().left
-    point.box = { left: chip.left - origin, right: chip.right - origin }
-  }
+  const chip = event?.currentTarget
+  if (chip && shell.value) point.box = shellBox(chip)
   return point
 }
 const previewGroup = (group, event) => preview(groupPoint(group, event))
 const pinGroup = (group, event) => pin(groupPoint(group, event), event.currentTarget)
-// 点内容浮窗固定它那一条：看全文与成串记录的全部明细
+// 点内容浮窗固定它那一条：看全文与成串记录的全部明细；弹窗跟着浮窗容器开
 const pinCallout = (item, event) => pin({
   at: item.at, lead: item.lead, nodes: item.nodes, groupId: item.id, y: yAt(event),
+  box: shellBox(event.currentTarget),
   openGroups: item.count > 1 ? { [ALL_GROUPS]: true } : {},
 }, event.currentTarget)
 const previewTail = (node, event) => preview(tailPoint(node, event))
@@ -642,7 +658,7 @@ function pointAtPointer(event) {
     .map(group => ({ group, distance: Math.abs(ratioOf(group.at) * plotWidth - x) }))
     .filter(item => item.distance <= 10)
     .sort((left, right) => left.distance - right.distance)[0]
-  if (near) return groupPoint(near.group, event)
+  if (near) return { ...groupPoint(near.group, null), y: yAt(event) }
   const { start, end } = viewRange.value
   const first = Math.ceil(start / HOUR) * HOUR
   const last = Math.floor(end / HOUR) * HOUR
@@ -840,6 +856,7 @@ button.is-marked { outline: 3px solid #d97706; outline-offset: 2px; }
   white-space: normal;
   overflow-wrap: anywhere;
 }
+.sev-callout-time { display: block; margin-top: 2px; color: var(--text-3); font-size: 11px; font-variant-numeric: tabular-nums; }
 .sev-callout:hover, .sev-callout:focus-visible { border-color: currentColor; box-shadow: 0 0 0 2px #d8e8f9; }
 .sev-events .sev-event-legend { flex-wrap: wrap; max-height: 84px; overflow: auto; font-size: 12px; }
 .sev-node-legend strong { color: var(--text-1); }

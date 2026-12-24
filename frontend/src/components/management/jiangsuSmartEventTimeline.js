@@ -742,7 +742,8 @@ export function smartEventCallouts(markers, range, width, narrative = {}, height
       text = (narrative.judgmentId === lead.id ? narrative.conclusion : '')
         || String(lead.response || '').replace(/\s+/g, ' ').trim()
     } else if (kind === 'door' || kind === 'video') text = recordCalloutText(kind, lead, count)
-    else if (kind !== 'disposition' && kind !== 'dispatch') text = [lead.summary, lead.who].filter(Boolean).join(' · ')
+    // 派单处置与平台工单只给标题（「…工单 · 操作人」的摘要没有观察价值），数据处置同理
+    else if (kind !== 'disposition' && kind !== 'dispatch' && kind !== 'platform') text = [lead.summary, lead.who].filter(Boolean).join(' · ')
     callouts.push({
       id: kind === 'judgment' ? `callout:${lead.id}` : `callout:${marker.kind ? '' : `${kind}:`}${marker.id}`, kind, nodes, lead, count, text,
       title: kind === 'video' ? lead.eventTypeLabel || '安防告警'
