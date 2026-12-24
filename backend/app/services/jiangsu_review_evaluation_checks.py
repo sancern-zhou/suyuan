@@ -1,4 +1,5 @@
 """只消费一次执行的内存副本。禁止调用提交工具或用当前事件补历史输入。"""
+from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
@@ -200,29 +201,60 @@ def inputs(a, event, card, package, review, binding, refs, *, collected_at=None)
                                  if binding.get(k) is not None}), hours
 
 
+def _union_length(ranges):
+    """行区间并集的行数；回执里的 line_range 是 1 起始的闭区间。"""
+    total, end = 0, None
+    for start, stop in sorted(ranges):
+        if end is None or start > end:
+            total += stop - start + 1
+            end = stop
+        elif stop > end:
+            total += stop - end
+            end = stop
+    return total
+
+
 def _read_diagnostics(calls):
-    """跨工具、跨文件跟踪同页调用。重复本身不判错，未变化回执单列。"""
-    seen = set()
-    repeats = unchanged = streak = longest = 0
+    """跨工具、跨文件跟踪读取。重复本身不判错，未变化回执单列。
+
+    页键（路径、offset、limit）只认得出原参数重读。模型换窗口重读同一文件时页键不重复，
+    所以另按路径计重读次数，并按回执的实际可见行区间统计重复交付的行。
+    """
+    seen, seen_paths, ranges, reads = set(), set(), defaultdict(list), Counter()
+    repeats = unchanged = streak = longest = rereads = streak_path = longest_path = 0
     for call in calls:
         if call['name'] != 'read_file':
-            streak = 0
+            streak = streak_path = 0
             continue
         args = call['args']
         path = args.get('path') or args.get('file_path')
         if not path:
-            streak = 0
+            streak = streak_path = 0
             continue
-        page = digest([path, args.get('offset') or 0, args.get('limit')])
         data = call['result'].get('data')
         stub = isinstance(data, dict) and data.get('file_unchanged') is True
         unchanged += int(stub)
+        page = digest([path, args.get('offset') or 0, args.get('limit')])
         repeats += int(page in seen)
         streak = streak + 1 if page in seen or stub else 0
         longest = max(longest, streak)
         seen.add(page)
+        rereads += int(path in seen_paths)
+        streak_path = streak_path + 1 if path in seen_paths else 0
+        longest_path = max(longest_path, streak_path)
+        seen_paths.add(path)
+        reads[path] += 1
+        span = (data.get('visible_line_range') or data.get('line_range')) if isinstance(data, dict) and not stub else None
+        if (isinstance(span, list) and len(span) == 2 and all(type(x) is int for x in span)
+                and 0 < span[0] <= span[1]):
+            ranges[path].append(tuple(span))
+    delivered = sum(b - a + 1 for spans in ranges.values() for a, b in spans)
+    unique = sum(map(_union_length, ranges.values()))
     return dict(distinct_read_pages=len(seen), repeated_read_pages=repeats,
-                unchanged_read_results=unchanged, longest_repeat_streak=longest)
+                unchanged_read_results=unchanged, longest_repeat_streak=longest,
+                distinct_read_paths=len(seen_paths), repeated_read_paths=rereads,
+                longest_reread_streak=longest_path, max_reads_single_path=max(reads.values(), default=0),
+                read_lines_delivered=delivered, read_lines_unique=unique, read_lines_redundant=delivered - unique)
 
 
 def process(calls, complete, execution, review, entry, *, iteration_limit=ITERATION_LIMIT):

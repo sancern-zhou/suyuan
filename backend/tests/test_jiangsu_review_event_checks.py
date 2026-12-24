@@ -101,6 +101,10 @@ def test_external(store, tmp_path):
     rid = reports.run(store, key)
     bundle, = reports.bundles(store, rid, 0, 10)
     assert len(bundle['posterior_feedback']) == 1
+    # 冻结集里没有路径级字段的轨迹：新增汇总记 0 / None，不报错
+    summary = reports.report(store, rid)['read_diagnostics']
+    assert summary['repeated_paths_no_submit'] == 0 and summary['reread_share_median'] is None
+    assert reports.report(store, rid)['snapshot_sources'] == {'unobserved': 1}
     changed = fixture_case(1)
     changed['feedback'][0]['at'] = '2026-12-23T12:00:00+08:00'
     assert reports.freeze(store, [changed]) == key
@@ -396,6 +400,23 @@ def test_repeated_reads_distinguish_pages_stubs_and_missing_traces():
     assert diag['longest_repeat_streak'] == 2 and diag['unchanged_read_results'] == 1
     assert diag['read_only_no_submit']
     assert checks.process(calls, False, {}, {}, None)[1]['read_only_no_submit'] is None
+
+
+def test_read_diagnostics_see_window_shifts_and_redundant_lines():
+    # 换窗口重读同一文件时页键不同：页级只认得出 2 次原参数重读，路径级认得出 3 次重读。
+    def read(path, offset, limit, data):
+        return dict(name='read_file', args={'path': path, 'offset': offset, 'limit': limit},
+                    result={'success': True, 'data': data})
+    calls = [read('a', 0, 100, {'line_range': [1, 100]}), read('b', 0, 100, {'line_range': [1, 100]}),
+             read('a', 50, 100, {'line_range': [51, 150]}), read('a', 0, 100, {'line_range': [1, 100]}),
+             # 内容被截成预览时按实际可见行计；未变化存根不重复计行
+             read('c', 0, 100, {'line_range': [1, 100], 'visible_line_range': [1, 20]}),
+             read('b', 0, 100, {'file_unchanged': True, 'line_range': [1, 100]})]
+    diag = checks.process(calls, True, {'status': 'failed'}, {}, None)[1]
+    assert diag['repeated_read_pages'] == 2 and diag['distinct_read_pages'] == 4
+    assert diag['repeated_read_paths'] == 3 and diag['distinct_read_paths'] == 3
+    assert diag['longest_reread_streak'] == 2 and diag['max_reads_single_path'] == 3
+    assert (diag['read_lines_delivered'], diag['read_lines_unique'], diag['read_lines_redundant']) == (420, 270, 150)
 
 
 def test_restart_only_allows_new_same_day_delta():

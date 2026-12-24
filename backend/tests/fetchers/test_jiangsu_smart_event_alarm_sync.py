@@ -46,3 +46,30 @@ async def test_fetcher_runs_automation_tick(monkeypatch):
     result = await JiangsuSmartEventAlarmSyncFetcher(service=sentinel_service).fetch_and_store()
     assert calls == ["tick"]
     assert result["ai_queue"]["dispatched"] == 1
+
+
+@pytest.mark.asyncio
+async def test_fetcher_logs_every_tick_phase_that_failed(monkeypatch):
+    # 阶段名单要跟着 automation._tick 走：新增阶段失败不落日志，停摆就无人知晓（2026-10-21 事故）。
+    import structlog
+
+    logged = []
+
+    class FakeAutomation:
+        def __init__(self, service):
+            pass
+
+        async def tick(self):
+            return {"status": "partial",
+                    "evidence": {"status": "failed", "error": "boom"},
+                    "alarm_push": {"status": "failed", "error": "queue down"},
+                    "app_orders": {"status": "failed", "error": "TimeoutError"}}
+
+    class Logger:
+        def warning(self, event, **fields):
+            logged.append((event, fields["phase"]))
+
+    monkeypatch.setattr("app.services.jiangsu_smart_event_automation.JiangsuSmartEventAutomation", FakeAutomation)
+    monkeypatch.setattr(structlog, "get_logger", lambda *args, **kwargs: Logger())
+    await JiangsuSmartEventAlarmSyncFetcher(service=object()).fetch_and_store()
+    assert logged == [("smart_event_tick_phase_failed", phase) for phase in ("evidence", "alarm_push", "app_orders")]

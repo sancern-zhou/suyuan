@@ -56,7 +56,8 @@ class JiangsuSmartEventAlarmSyncFetcher(DataFetcher):
         import structlog
 
         logger = structlog.get_logger()
-        for phase_name in ("alarm_sync", "compliance_sync", "evidence", "ai_queue", "auto_dispatch"):
+        # 与 automation._tick 的阶段名一致：自动派单已下线，告警通知与 APP 工单回查是新增阶段。
+        for phase_name in ("alarm_sync", "compliance_sync", "evidence", "ai_queue", "alarm_push", "app_orders"):
             phase_result = result.get(phase_name) if isinstance(result, dict) else None
             if isinstance(phase_result, dict) and phase_result.get("status") == "failed":
                 logger.warning(

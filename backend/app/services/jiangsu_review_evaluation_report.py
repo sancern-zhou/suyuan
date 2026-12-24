@@ -1,5 +1,6 @@
 """江苏专项评测。离线重评分只从当前管理员的冻结集读取判据。"""
 import asyncio
+import statistics
 from collections import Counter
 from dataclasses import asdict
 from datetime import datetime, timezone
@@ -115,13 +116,28 @@ def run(store, key, baseline=None):
     events = {c['refs']['event'] for c in cases if c['refs'].get('event')}
     processes = [c['observations']['process'][1] for c in cases if 'observations' in c]
     observed = [p for p in processes if p.get('read_only_no_submit') is not None]
+    # 事件快照来源（认领 claim / 派发存档 archive / 缺失 missing、archive_missing）决定输入层能否评分，单列。
+    sources = Counter((c['observations']['input'][1].get('event_source') or 'unobserved')
+                      for c in cases if 'observations' in c)
+
+    def reread_share(group):
+        # 重读已读路径的调用占带路径读取的比例；页键认不出换窗口重读，按路径计才不失真。
+        values = [p['repeated_read_paths'] / (p['repeated_read_paths'] + p['distinct_read_paths'])
+                  for p in group if p.get('distinct_read_paths')]
+        return statistics.median(values) if values else None
+
     return store.put('js_event_report', dict(dataset_id=key, version=checks.VERSION, layers=layers,
         read_diagnostics=dict(complete_traces=len(observed),
                               read_only_no_submit=sum(p['read_only_no_submit'] for p in observed),
                               repeated_pages_no_submit=sum(bool(p['repeated_read_pages'] and p['no_submit'])
                                                            for p in observed),
+                              # 早于路径级字段的冻结集没有这两个值，记 None。
+                              repeated_paths_no_submit=sum(bool(p.get('repeated_read_paths') and p['no_submit'])
+                                                           for p in observed),
+                              reread_share_median=reread_share(observed),
+                              reread_share_no_submit_median=reread_share([p for p in observed if p['no_submit']]),
                               unchanged_results=sum(p['unchanged_read_results'] for p in observed)),
-        layer_codes={'input':'L1', 'process':'L2'},
+        layer_codes={'input':'L1', 'process':'L2'}, snapshot_sources=dict(sources),
         total=len(cases), distinct_events=len(events),
         feedback=prior['feedback'] if prior else feedback_summary(store, key, cases),
         created_at=datetime.now(timezone.utc).isoformat(),
