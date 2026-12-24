@@ -99,6 +99,11 @@ async function mountDetail(page, { event = baseEvent, review = reviewOf, item = 
   const details = []
   await page.route('**/api/**', route => {
     const pathname = new URL(route.request().url()).pathname
+    if (pathname.includes('/src/api/')) return route.continue()
+    if (pathname.endsWith('/video-image')) return route.fulfill({
+      contentType: 'image/png',
+      body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/lD2w0QAAAABJRU5ErkJggg==', 'base64'),
+    })
     if (!pathname.endsWith('/workbench')) return route.fulfill({ json: {} })
     details.push(pathname)
     return route.fulfill({ json: { event, review, platform_order_types: [
@@ -144,9 +149,12 @@ test('详情两栏：左栏事件档案、右栏事件带与目标污染物曲�
 
   // 时序图：节点图例、事件带与目标污染物曲线（同区对比站并进同一行，默认显示）
   const timeline = page.getByRole('region', { name: '事件脉络', exact: true })
-  await expect(timeline.locator('.sev-node-legend')).toContainText('11:00')
   await expect(timeline.locator('.sev-node-legend-item').filter({ hasText: '告警触发' })).toContainText('09:00告警触发 · 仪器状态超上下限报警')
-  await expect(timeline.locator('.sev-node-legend-item').filter({ hasText: '异常开始' })).toContainText('09:00异常开始')
+  // 已有浮窗的节点不在标题行重复列：异常开始和最新研判直接看内容
+  await expect(timeline.locator('.sev-node-legend-item').filter({ hasText: '异常开始' })).toHaveCount(0)
+  await expect(timeline.locator('.sev-callout[data-kind="onset"]')).toContainText('异常开始')
+  await expect(timeline.locator('.sev-callout[data-kind="judgment"]')).toContainText('第 1 轮研判')
+  await expect(timeline.locator('.sev-callout[data-kind="judgment"]')).toContainText('事件类型：数据异常；数据影响：无数据影响；等级：P3')
   // 异常开始与线索各自成标记：09:00 的触发线索与 10:00 的线索各一个，不再被异常开始盖住
   await expect(timeline.locator('.sev-event[data-kind="onset"]')).toHaveCount(1)
   await expect(timeline.locator('.sev-event[data-kind="clue"]')).toHaveCount(2)
@@ -223,11 +231,15 @@ test('同类告警折叠：浮窗内同类型告警默认收起，展开后逐�
   await expect(evidence.locator('details.sev-clue-group')).toHaveCount(0)
 })
 
-// 事件带上挨近的节点并成一簇、只画一个图标：数采突变、告警线索再早也不抢异常开始、安防告警、门禁、派单的图标
-test('合并节点：异常开始、安防告警、门禁、派单作领头图标，线索更早也不抢，点开才逐条看', async ({ page }, testInfo) => {
+// 事件带上挨近的节点并成一簇：关键节点摊开成各自的标记、上下错行（线索更早也不抢领头），内容再各挂一个
+// 浮窗连到自己的标记——不点开就能看到异常开始的 AI 解读、抓拍条数与首图、门禁人员、派单摘要、研判结论；
+// 成串的抓拍在浮窗上并成一条，点开后弹窗里直接展开
+test('合并节点：关键节点各有标记与内容浮窗，上下分行、连线相连；线索更早也不抢，点开才逐条看', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
+  const videoRequests = []
+  page.on('request', request => { if (/\/video-image\?/.test(request.url())) videoRequests.push(new URL(request.url()).search) })
   const crowded = {
     ...baseEvent,
     operation_records: [
@@ -245,7 +257,9 @@ test('合并节点：异常开始、安防告警、门禁、派单作领头图�
         ] },
         video: { status: 'success', data: [
           { alarm_id: 101, event_type: 'FaceStrange', event_type_label: '人脸抓拍告警', captured_at: '2026-12-04 09:00:40',
-            camera_name: '站房内摄像机', image_available: false },
+            camera_name: '站房内摄像机', image_available: true },
+          { alarm_id: 102, event_type: 'FaceStrange', event_type_label: '人脸抓拍告警', captured_at: '2026-12-04 09:00:50',
+            camera_name: '站房内摄像机', image_available: true },
         ] },
         door: { status: 'success', data: { list: [
           { eventTime: '2026-12-04 09:00:20', personName: '王五', direction: '入', doorName: '站房门', eventType: '正常' },
@@ -255,32 +269,100 @@ test('合并节点：异常开始、安防告警、门禁、派单作领头图�
   }
   await mountDetail(page, { event: crowded })
   const timeline = page.getByRole('region', { name: '事件脉络', exact: true })
-  // 事件带上的节点按钮（按钮里的 svg 图标也带 data-kind，只认按钮本身）
+  // 事件带上的节点按钮与内容浮窗（按钮里的 svg 图标也带 data-kind，只认按钮本身）
   const band = timeline.locator('.sev-event-track > .sev-event')
   const markers = kind => band.locator(`:scope[data-kind="${kind}"]`)
+  const cards = timeline.locator('.sev-event-track > .sev-callout')
+  const callout = kind => cards.locator(`:scope[data-kind="${kind}"]`)
+  const rowOf = locator => locator.evaluate(el => parseFloat(el.style.getPropertyValue('--row')))
 
-  // 09:00 前后六条不再挤成一个图标：异常开始、安防告警、门禁、派单各自一个标记，线索类留成簇标记
-  const cluster = markers('onset')
-  await expect(cluster).toHaveCount(1)
-  for (const kind of ['onset', 'video', 'door', 'dispatch']) {
+  // 09:00 前后不再挤成一个图标：异常开始、安防告警（两条并成一个带条数的标记）、门禁、派单各自一个标记，
+  // 线索类留成簇标记
+  for (const kind of ['onset', 'door', 'dispatch']) {
     await expect(markers(kind)).toHaveCount(1)
     await expect(markers(kind).locator('.sev-event-count')).toHaveCount(0)
   }
+  await expect(markers('video')).toHaveCount(1)
+  await expect(markers('video').locator('.sev-event-count')).toHaveText('2')
   await expect(markers('acquisition')).toHaveCount(1)
   await expect(markers('acquisition').locator('.sev-event-count')).toHaveText('2')
   await expect(band).toHaveCount(7)
-  // 上下分侧：异常开始落在轴线，安防/门禁/派单依次在下方，线索簇在上方
-  const rowOf = async kind => markers(kind).evaluate(el => el.style.getPropertyValue('--row'))
-  expect(await rowOf('onset')).toBe('0px')
-  expect(await rowOf('video')).toBe('22px')
-  expect(await rowOf('door')).toBe('44px')
-  expect(await rowOf('dispatch')).toBe('66px')
-  expect(await rowOf('acquisition')).toBe('-22px')
+  // 上下分侧（行位置相对落在轴线那一行的异常开始）：安防/门禁/派单依次在下方，线索簇在上方
+  const onsetRow = await rowOf(markers('onset'))
+  expect(await rowOf(markers('video'))).toBe(onsetRow + 22)
+  expect(await rowOf(markers('door'))).toBe(onsetRow + 44)
+  expect(await rowOf(markers('dispatch'))).toBe(onsetRow + 66)
+  expect(await rowOf(markers('acquisition'))).toBe(onsetRow - 22)
+
+  // 内容浮窗：五个关键节点各一条（线索簇不出浮窗），每个浮窗一条连线
+  await expect(cards).toHaveCount(5)
+  await expect(timeline.locator('.sev-callout-lines polyline')).toHaveCount(5)
+  await expect(callout('onset')).toContainText('09:00 起 PM2.5 小时值降到 1μg/m³，采样流量同步偏低。')
+  // 研判浮窗给最新一轮的结构化结论，不是研判正文的开头
+  await expect(callout('judgment')).toContainText('第 1 轮研判')
+  await expect(callout('judgment')).toContainText('事件类型：数据异常；数据影响：无数据影响；等级：P3')
+  await expect(callout('judgment')).not.toContainText('判定为仪器采样故障')
+  // 成串的抓拍并成一条：标题带条数、带首条的抓拍图；门禁给人员与方向；派单给摘要与操作人
+  await expect(callout('video')).toContainText('人脸抓拍告警')
+  await expect(callout('video')).toContainText('×2')
+  await expect(callout('video')).toContainText('点开看全部抓拍')
+  await expect(callout('video').locator('img')).toHaveCount(1)
+  await expect(callout('door')).toContainText('王五 入')
+  await expect(callout('door')).toContainText('站房门')
+  // 事件类型留在弹窗里逐条看，浮窗不重复
+  await expect(callout('door')).not.toContainText('正常')
+  await expect(callout('dispatch')).toContainText('派单处置')
+  await expect(callout('dispatch')).toContainText('派单处置：靖江监测站智能事件处置工单 · 审核员')
+  // 浮窗跟着标记同侧：异常开始、研判在标记带上方，抓拍、门禁、派单在下方；同一处的三条各占一行，
+  // 两两不相交，都落在事件带的绘图区内
+  const geometry = await cards.evaluateAll(list => {
+    const track = list[0].parentElement.getBoundingClientRect()
+    return {
+      track: { left: track.left, right: track.right, axis: track.top + parseFloat(list[0].parentElement.style.getPropertyValue('--axis')) },
+      items: list.map(el => ({ kind: el.dataset.kind, above: el.classList.contains('is-above'), ...el.getBoundingClientRect().toJSON() })),
+    }
+  })
+  const byKind = Object.fromEntries(geometry.items.map(item => [item.kind, item]))
+  for (const kind of ['onset', 'judgment']) {
+    expect(byKind[kind].above).toBe(true)
+    expect(byKind[kind].bottom).toBeLessThanOrEqual(geometry.track.axis)
+  }
+  for (const kind of ['video', 'door', 'dispatch']) {
+    expect(byKind[kind].above).toBe(false)
+    expect(byKind[kind].top).toBeGreaterThanOrEqual(geometry.track.axis)
+  }
+  for (const [first, second] of geometry.items.flatMap((item, index) => geometry.items.slice(index + 1).map(other => [item, other]))) {
+    const overlap = Math.min(first.right, second.right) - Math.max(first.left, second.left) > 0.5
+      && Math.min(first.bottom, second.bottom) - Math.max(first.top, second.top) > 0.5
+    expect(overlap).toBe(false)
+  }
+  for (const item of geometry.items) {
+    expect(item.left).toBeGreaterThanOrEqual(geometry.track.left - 0.5)
+    expect(item.right).toBeLessThanOrEqual(geometry.track.right + 0.5)
+  }
   await page.screenshot({ path: testInfo.outputPath('merged-cluster-onset.png') })
 
-  // 点开固定：这一簇的六条逐条列出，线索类节点并没有丢
-  await cluster.click()
+  // 点抓拍浮窗：固定它那一条，成串的抓拍直接展开、图片逐条加载
+  await callout('video').click()
   const evidence = timeline.getByRole('dialog', { name: '时序证据' })
+  await expect(evidence).toBeVisible()
+  const group = evidence.locator('details.sev-video-group')
+  await expect(group).toHaveAttribute('open', '')
+  await expect(group.locator('summary')).toContainText('安防告警')
+  await expect(group.locator('summary')).toContainText('×2')
+  await expect(group.locator('.sev-clue-member')).toHaveCount(2)
+  await expect(group.locator('.sev-clue-member img')).toHaveCount(2)
+  // 浮窗只要首条的抓拍图，弹窗展开后再取其余的
+  expect(videoRequests).toEqual(['?alarm_id=101', '?alarm_id=102'])
+  await group.locator('summary').click()
+  await expect(group).not.toHaveAttribute('open')
+  await group.locator('summary').click()
+  await expect(group).toHaveAttribute('open', '')
+  await page.keyboard.press('Escape')
+  await expect(evidence).toBeHidden()
+
+  // 点标记固定：这一簇的这一条逐条列出，线索类节点并没有丢
+  await markers('onset').click()
   await expect(evidence).toBeVisible()
   await expect(evidence.locator('.sev-popup-event')).toHaveCount(1)
   await expect(evidence).toContainText('异常开始')
@@ -296,16 +378,33 @@ test('合并节点：异常开始、安防告警、门禁、派单作领头图�
   await page.keyboard.press('Escape')
   await expect(evidence).toBeHidden()
 
-  // 存量研判没有「异常开始」：这一簇换成安防告警落在轴线，门禁/派单在下方，线索簇在上方
-  const legacy = { ...reviewOf, sections: reviewOf.sections.filter(section => section.title !== '事件脉络') }
+  // 「内容浮窗」开关：关掉只剩标记、事件带变矮；再点恢复
+  const toggle = timeline.getByRole('button', { name: '内容浮窗', exact: true })
+  await expect(toggle).toHaveAttribute('aria-pressed', 'true')
+  const track = timeline.locator('.sev-event-track')
+  const tall = await track.evaluate(el => el.clientHeight)
+  await toggle.click()
+  await expect(toggle).toHaveAttribute('aria-pressed', 'false')
+  await expect(cards).toHaveCount(0)
+  await expect(band).toHaveCount(7)
+  expect(await track.evaluate(el => el.clientHeight)).toBeLessThan(tall)
+  await toggle.click()
+  await expect(cards).toHaveCount(5)
+
+  // 存量研判没有「异常开始」：这一簇换成安防告警落在轴线，门禁/派单在下方，线索簇在上方；
+  // 无结构化结论时，研判浮窗仍可显示原始意见摘要
+  const legacy = { ...reviewOf, sections: [] }
   await mountDetail(page, { event: crowded, review: legacy })
   const security = markers('video')
   await expect(security).toHaveCount(1)
-  await expect(security.locator('.sev-event-count')).toHaveCount(0)
-  expect(await rowOf('video')).toBe('0px')
-  expect(await rowOf('door')).toBe('22px')
-  expect(await rowOf('dispatch')).toBe('44px')
+  await expect(security.locator('.sev-event-count')).toHaveText('2')
+  const videoRow = await rowOf(security)
+  expect(await rowOf(markers('door'))).toBe(videoRow + 22)
+  expect(await rowOf(markers('dispatch'))).toBe(videoRow + 44)
   await expect(markers('onset')).toHaveCount(0)
+  await expect(callout('onset')).toHaveCount(0)
+  await expect(cards).toHaveCount(4)
+  await expect(callout('judgment')).toContainText('判定为仪器采样故障')
   await expect(markers('acquisition').locator('.sev-event-count')).toHaveText('2')
   await expect(band).toHaveCount(6)
   await page.screenshot({ path: testInfo.outputPath('merged-cluster-video.png') })

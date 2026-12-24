@@ -1,7 +1,45 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { buildTimelineNodes, fmtClock, fmtDay, toTime } from './jiangsuWorkOrderTimeline.js'
-import { faultBandSeries, faultDoorNodes, faultEventGroups, faultEventMarkers, faultFocusWindow, faultHourTracks, faultWeatherTracks, faultLayout, faultNarrativeByNode, faultNodeIcon, faultPollutantList, faultReviewEvents, faultReviewImpacts, faultReviewRange, faultVideoNodes, faultVisibleTracks } from './jiangsuFaultReviewTimeline.js'
+import {
+  doorCalloutTitle, faultBandSeries, faultDisplayTitle, faultDoorNodes, faultEventCallouts, faultEventGroups,
+  faultEventMarkers, faultFocusWindow, faultHourTracks, faultPopupItems, faultWeatherTracks, faultLayout,
+  faultNarrativeByNode, faultNodeIcon, faultPollutantList, faultReviewEvents, faultReviewImpacts, faultReviewRange,
+  faultVideoNodes, faultVisibleTracks, foldNodes, layoutCallouts, recordCalloutText,
+} from './jiangsuFaultReviewTimeline.js'
+
+// 连线（折线）不穿过别的列的卡片：同一列上下叠放时，竖线从叠在前面的卡片后面经过（被卡片盖住）是设计内的
+function segmentInBox([x1, y1], [x2, y2], left, top, right, bottom) {
+  let t0 = 0
+  let t1 = 1
+  const dx = x2 - x1
+  const dy = y2 - y1
+  const clip = (p, q) => {
+    if (p === 0) return q >= 0
+    const r = q / p
+    if (p < 0) { if (r > t1) return false; if (r > t0) t0 = r } else { if (r < t0) return false; if (r < t1) t1 = r }
+    return true
+  }
+  return clip(-dx, x1 - left) && clip(dx, right - x1) && clip(-dy, y1 - top) && clip(dy, bottom - y1)
+}
+function lineThroughForeignCards(layout) {
+  const hits = []
+  for (const entry of layout.list) {
+    for (const other of layout.list) {
+      if (other === entry) continue
+      if (Math.abs(other.anchor - entry.anchor) <= 10 && other.lane < entry.lane) continue
+      for (let index = 0; index < entry.points.length - 1; index += 1) {
+        const [x1, y1] = entry.points[index]
+        const [x2, y2] = entry.points[index + 1]
+        if (segmentInBox([x1, y1], [x2, y2], other.left + 0.5, other.top + 0.5, other.left + other.width - 0.5, other.top + other.height - 0.5)) {
+          hits.push(`${entry.id}→${other.id}`)
+          break
+        }
+      }
+    }
+  }
+  return hits
+}
 
 const time = hour => `2026-12-04T${String(hour).padStart(2, '0')}:00:00+08:00`
 const range = { start: toTime(time(8)), end: toTime(time(13)) }
@@ -523,4 +561,128 @@ test('事件带标记：簇里的关键节点按类型摊开、上下错行，�
     { ...qcFail, id: 'qc:1', at: toTime('2026-12-04T11:05:00+08:00') }, { ...alarm, id: 'alarm:1', at: toTime('2026-12-04T11:05:00+08:00') },
   ], day, 700)
   assert.deepEqual(shape(near), [['qc-fail', 2, 0], ['qc-fail', 2, -1]])
+})
+
+test('layoutCallouts：同簇同侧的关键节点按行排开，里侧让开连线通道、最外一行正对标记', () => {
+  const day = { start: toTime(time(0)), end: toTime('2026-12-04T23:59:59+08:00') }
+  const at = minute => toTime(`2026-12-04T09:${String(minute).padStart(2, '0')}:00+08:00`)
+  const item = (id, minute, extra) => ({ id, at: at(minute), width: 200, height: 60, ...extra })
+  // 同一簇：下方两个关键节点（标记在第 1、2 行）、上方一个落在轴线的节点
+  const near = item('near', 1, { row: 1, side: 'below', cluster: 'c' })
+  const far = item('far', 2, { row: 2, side: 'below', cluster: 'c' })
+  const above = item('above', 0, { row: 0, side: 'above', cluster: 'c', height: 62 })
+  const layout = layoutCallouts([above, near, far], { range: day, width: 700, aboveRows: 0, belowRows: 2 })
+  const byId = Object.fromEntries(layout.list.map(entry => [entry.id, entry]))
+  // 上下各用的行数；轴线上方留出 10px 间隔 + 第 1 行浮窗的高度
+  assert.deepEqual([layout.above, layout.below, layout.axisTop], [1, 1, 72])
+  assert.equal(layout.height, 72 + 20 + 2 * 22 + 10 + 60)
+  // 同一侧能在同一层横向错开时，不额外增加一行
+  assert.deepEqual([byId.near.lane, byId.far.lane, byId.above.lane], [1, 1, 1])
+  // 同层两张卡片互不重叠，连线都落在自己卡片近端、不穿过另一张卡片
+  assert.ok(byId.near.left + 200 <= byId.far.left || byId.far.left + 200 <= byId.near.left)
+  for (const entry of [byId.near, byId.far]) {
+    assert.ok(entry.toX >= entry.left && entry.toX <= entry.left + 200)
+    for (const other of [byId.near, byId.far]) {
+      if (other === entry || other.lane === entry.lane) continue
+      assert.ok(entry.fromX < other.left || entry.fromX > other.left + 200)
+    }
+  }
+  // 连线从标记的外沿出发：第 2 行标记的底边、轴线那一行的上沿
+  assert.deepEqual([byId.near.fromY, byId.far.fromY, byId.above.fromY], [72 + 22 + 20, 72 + 44 + 20, 72])
+  assert.deepEqual([byId.above.top, byId.above.toY], [0, 62])
+
+  // 没有浮窗时只给标记带的高度与轴线位置
+  const bare = layoutCallouts([], { range: day, width: 700, aboveRows: 1, belowRows: 2 })
+  assert.deepEqual([bare.list, bare.axisTop, bare.height], [[], 22, 22 + 20 + 44])
+
+  // 靠近右端的浮窗整体留在绘图区内
+  const edge = layoutCallouts([item('edge', 0, { row: 0, side: 'above', cluster: 'e', at: toTime('2026-12-04T23:50:00+08:00') })],
+    { range: day, width: 700 })
+  assert.equal(edge.list[0].left + edge.list[0].width, 700)
+
+  // 同一侧五个关键节点：四行放满后多出的那个也不压到同一行的其他浮窗上
+  const many = layoutCallouts([1, 2, 3, 4, 5].map(index => item(`n${index}`, index, { row: index, side: 'below', cluster: 'm' })),
+    { range: day, width: 700, belowRows: 5 })
+  assert.equal(many.list.length, 5)
+  for (const [first, second] of many.list.flatMap((entry, index) => many.list.slice(index + 1).map(other => [entry, other]))) {
+    if (first.lane === second.lane) assert.ok(first.left + first.width <= second.left || second.left + second.width <= first.left)
+  }
+  // 空档只够每行安全放下一个浮窗：四个都上下叠放，第五个放不下就不出浮窗（不硬塞），列进 dropped；标记仍在
+  const narrow = layoutCallouts([1, 2, 3, 4, 5].map(index => item(`n${index}`, index, { row: index, side: 'below', cluster: 'm' })),
+    { range: day, width: 450, belowRows: 5 })
+  assert.deepEqual([narrow.list.length, narrow.below, narrow.dropped], [4, 4, ['n5']])
+  // 上下叠放共用一条竖线：后三张都正对自己（同一列）的标记，不折线绕行
+  assert.ok(narrow.list.every(entry => !entry.cross && entry.points.length === 2 && Math.abs(entry.points[0][0] - entry.points[1][0]) < 0.01))
+  assert.deepEqual(lineThroughForeignCards(layout), [])
+  assert.deepEqual(lineThroughForeignCards(many), [])
+  assert.deepEqual(lineThroughForeignCards(narrow), [])
+})
+
+test('layoutCallouts：别的列挡住标记时从卡片间隙穿行到外层，仍不压任何卡片', () => {
+  const day = { start: toTime(time(0)), end: toTime('2026-12-04T23:59:59+08:00') }
+  const at = minute => toTime(`2026-12-04T09:${String(minute).padStart(2, '0')}:00+08:00`)
+  const item = (id, minute, extra) => ({ id, at: at(minute), width: 200, height: 60, ...extra })
+  // 两个簇的标记相距不到一张卡片宽：后一簇（B）最里层的位置被前一簇（A）的卡片占住，标记也被盖住，
+  // 只能到外层、连线从 A 两张卡片之间的空隙穿过去（cross 记下穿越点，points 是折线）
+  const layout = layoutCallouts([
+    item('a1', 10, { row: 1, side: 'below', cluster: 'A' }), item('a2', 10, { row: 2, side: 'below', cluster: 'A' }),
+    item('b1', 40, { row: 1, side: 'below', cluster: 'B' }),
+  ], { range: day, width: 700, belowRows: 2 })
+  assert.deepEqual(layout.list.map(entry => entry.lane), [1, 1, 2])
+  const b1 = layout.list.find(entry => entry.id === 'b1')
+  assert.ok(typeof b1.cross?.[1] === 'number' && b1.points.length === 4)
+  // 穿越点落在 A 两张卡片的空隙里
+  const [a1, a2] = layout.list.filter(entry => entry.id.startsWith('a'))
+  assert.ok(b1.cross[1] > a1.left + a1.width && b1.cross[1] < a2.left)
+  assert.deepEqual(lineThroughForeignCards(layout), [])
+})
+
+test('foldNodes / faultPopupItems：成串的抓拍折成一组，单条抓拍、悬停与其余节点保持逐条', () => {
+  const video = id => ({ id: `video:${id}`, kind: 'video' })
+  const door = { id: 'door:1', kind: 'door' }
+  const items = faultPopupItems([video(1), door, video(2)], true)
+  assert.deepEqual(items.map(entry => [entry.kind, entry.key]), [['videoGroup', 'videos:video:1'], ['node', 'door:1']])
+  assert.deepEqual(items[0].nodes.map(node => node.id), ['video:1', 'video:2'])
+  assert.deepEqual(faultPopupItems([video(1), door, video(2)], false).map(entry => entry.key), ['video:1', 'door:1', 'video:2'])
+  assert.deepEqual(faultPopupItems([video(1), door], true).map(entry => entry.kind), ['node', 'node'])
+  // 分组键形如「前缀:类型」，类型可含冒号
+  const typed = foldNodes([{ id: 'a', kind: 'alarm', type: 'x:y' }, { id: 'b', kind: 'alarm', type: 'x:y' }], node => `alarm:${node.type}`)
+  assert.deepEqual(typed.map(entry => [entry.kind, entry.type, entry.key]), [['alarmGroup', 'x:y', 'alarms:x:y:a']])
+})
+
+test('faultEventCallouts：关键标记各出一条浮窗（AI 解读、备注、条数与首条抓拍），线索簇不出浮窗', () => {
+  const day = { start: toTime(time(0)), end: toTime('2026-12-04T23:59:59+08:00') }
+  const at = minute => toTime(`2026-12-04T09:${String(minute).padStart(2, '0')}:00+08:00`)
+  const fault = { id: `chain:fault:${at(0)}`, title: '故障开始', at: at(0) }
+  const videos = [1, 2].map(minute => ({
+    id: `video:${minute}`, kind: 'video', at: at(minute), title: '人脸抓拍告警 · 站房内', eventTypeLabel: '人脸抓拍告警',
+    cameraName: '站房内', imageAvailable: minute === 1, alarmId: minute,
+  }))
+  const door = { id: 'door:1', kind: 'door', at: at(3), title: '王五 入', doorName: '站房门', eventType: '正常' }
+  const qcFail = { id: 'qc:0', kind: 'qc', outcome: 'fail', tone: 'fail', at: at(4), title: 'PM2.5 演示核查' }
+  const fix = { id: 'process:0', kind: 'process', title: '现场维修', at: at(5), remark: '更换采样泵' }
+  const markers = faultEventMarkers([fault, ...videos, door, qcFail, fix], day, 700)
+  const callouts = faultEventCallouts(markers, day, 700, { [fault.id]: { title: '故障开始', text: '仪器进液故障，数据异常波动。' } })
+  const byKind = Object.fromEntries(callouts.list.map(entry => [entry.kind, entry]))
+  // 质控不合格是线索类，留成簇标记、不出浮窗
+  assert.deepEqual(callouts.list.map(entry => entry.kind).sort(), ['door', 'fault', 'fix', 'video'])
+  assert.equal(byKind.fault.text, '仪器进液故障，数据异常波动。')
+  assert.equal(byKind.fix.text, '更换采样泵')
+  assert.equal(byKind.fix.title, '现场维修')
+  // 成串的抓拍并成一条：条数 + 首条的抓拍图；单条门禁只给门，事件类型留在弹窗里
+  assert.deepEqual([byKind.video.count, byKind.video.image?.id, byKind.video.text], [2, 'video:1', '点开看全部抓拍'])
+  assert.deepEqual([byKind.door.count, byKind.door.text, byKind.door.title], [1, '站房门', '王五 入'])
+  // 平台只给事件类型代码时，浮窗标题不再拖着一串代码
+  assert.equal(doorCalloutTitle({ title: '王五 acs.eventType.successCard', eventType: 'acs.eventType.successCard' }), '王五')
+  assert.equal(doorCalloutTitle({ title: '门禁记录 acs.eventType.successCard', eventType: 'acs.eventType.successCard' }), '门禁记录')
+  assert.equal(recordCalloutText('door', { doorName: '', eventType: 'acs.eventType.successCard' }, 1), 'acs.eventType.successCard')
+  // 带图的浮窗比纯文字的高，尺寸与条数进布局
+  assert.ok(byKind.video.height > byKind.door.height)
+  // 浮窗都排在标记带的外侧
+  for (const entry of callouts.list) {
+    if (entry.side === 'below') assert.ok(entry.top >= callouts.axisTop + 20 + markers.below * 22)
+    else assert.ok(entry.top + entry.height <= callouts.axisTop - markers.above * 22)
+  }
+  assert.equal(faultDisplayTitle({ id: 'created', title: '工单创建', kind: 'process' }), '创建工单')
+  assert.equal(faultDisplayTitle({ id: 'process:1', title: '故障处理-维修', kind: 'process' }), '运维填报')
 })

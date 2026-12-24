@@ -13,6 +13,8 @@
           :aria-pressed="weatherChoice[group.id] !== false"
           @click="weatherChoice[group.id] = weatherChoice[group.id] === false"
         >{{ group.label }}</button>
+        <!-- 关键节点的内容浮窗默认摊开；关掉只留标记，事件带回到一束标记的高度 -->
+        <button type="button" :aria-pressed="showCallouts" @click="showCallouts = !showCallouts">内容浮窗</button>
       </div>
     </div>
 
@@ -68,6 +70,33 @@
               </button>
             </div>
             <div class="fault-event-track" :style="trackStyle" @click="onPlotClick">
+              <!-- 关键节点的内容浮窗：连线从标记外沿连到浮窗近端（被挡时从卡片间隙绕行），画在最先、被浮窗和标记盖住 -->
+              <svg v-if="callouts.list.length" class="fault-callout-lines" :viewBox="`0 0 ${plotWidth} ${callouts.height}`" aria-hidden="true" focusable="false">
+                <template v-for="item in callouts.list" :key="item.id">
+                  <polyline :points="linePoints(item)" />
+                  <circle :cx="item.toX" :cy="item.toY" r="2.5" />
+                </template>
+              </svg>
+              <button
+                v-for="item in callouts.list"
+                :key="item.id"
+                type="button"
+                class="fault-callout"
+                :class="`is-${item.side}`"
+                :style="{ left: `${item.left}px`, top: `${item.top}px`, width: `${item.width}px`, height: `${item.height}px` }"
+                :data-kind="item.kind"
+                :aria-label="calloutLabel(item)"
+                @click.stop="pinCallout(item, $event)"
+              >
+                <img v-if="item.image && videoImageUrlOf(item.image)" :src="videoImageUrlOf(item.image)" alt="" />
+                <span v-else-if="item.image" class="fault-callout-image-empty">{{ videoImageFailed(item.image) ? '抓拍图片不可用' : '抓拍图' }}</span>
+                <strong>
+                  <i class="fault-event-icon" :data-kind="item.kind">{{ iconOf(item.lead).icon }}</i>
+                  <span class="fault-callout-title">{{ item.title }}</span>
+                  <span v-if="item.count > 1" class="fault-callout-count">×{{ item.count }}</span>
+                </strong>
+                <p v-if="item.text">{{ item.text }}</p>
+              </button>
               <button
                 v-for="group in eventMarkers.list"
                 :key="group.id"
@@ -81,7 +110,7 @@
                   'is-above': group.row < 0,
                   'is-below': group.row > 0,
                 }"
-                :style="{ left: `${ratioOf(group.at) * 100}%`, '--row': `${group.row * MARKER_ROW}px`, '--stem': stemOf(group.row) }"
+                :style="{ left: `${ratioOf(group.at) * 100}%`, '--row': rowOf(group), '--stem': stemOf(group.row) }"
                 :data-kind="iconOf(group.lead).kind"
                 :aria-label="eventLabel(group)"
                 :aria-describedby="current?.groupId === group.id && !pinned ? tooltipId : undefined"
@@ -151,24 +180,56 @@
           </p>
         </template>
         <template v-else>
-          <div v-for="node in popupEvents" :key="node.id" class="fault-popup-event">
-            <strong><i class="fault-event-icon" :data-kind="iconOf(node).kind">{{ iconOf(node).icon }}</i> {{ displayTitle(node) }}<template v-if="node.resultText"> · {{ node.resultText }}</template></strong>
-            <small v-if="pinned && node.at !== current.at">{{ fmtDayClock(node.at) }}</small>
-            <!-- AI 梳理挂到节点的解读：悬停给摘要，固定看全文 -->
-            <p v-if="narrative[node.id]" class="fault-popup-ai" :class="{ 'is-full': pinned }">
-              <span class="fault-ai-tag">AI 解读</span>{{ pinned ? narrative[node.id].text : narrativeBrief(node.id) }}
-            </p>
-            <p v-if="pinned && node.remark" class="fault-popup-note">{{ node.remark }}</p>
-            <p v-if="pinned && nodeDetail(node)" class="fault-popup-note">{{ nodeDetail(node) }}</p>
-            <div v-if="pinned && node.kind === 'video'" class="fault-video-evidence">
-              <img v-if="videoImageUrlOf(node)" :src="videoImageUrlOf(node)" :alt="node.title || '安防告警抓拍图片'"
-                @click="previewImageUrl = videoImageUrlOf(node)" />
-              <span v-else-if="videoImageFailed(node)" class="fault-popup-note">抓拍图片不可用</span>
-              <span v-else-if="node.imageAvailable" class="fault-popup-note">抓拍图片加载中…</span>
-              <span v-else class="fault-popup-note">该告警无抓拍图片</span>
+          <template v-for="item in popupItems" :key="item.key">
+            <!-- 成串的安防抓拍折成一组：展开后才逐条加载图片，一次最多 24 张 -->
+            <details
+              v-if="item.kind === 'videoGroup'"
+              class="fault-popup-event fault-video-group"
+              :open="groupOpen(item.key)"
+              @toggle="onGroupToggle(item.key, $event)"
+            >
+              <summary :aria-label="`安防告警 ${item.nodes.length} 条抓拍，展开逐条查看`">
+                <span class="fault-group-arrow" aria-hidden="true">▸</span>
+                <i class="fault-event-icon" data-kind="video">{{ iconOf(item.nodes[0]).icon }}</i>
+                <strong>安防告警</strong>
+                <span class="fault-group-count">×{{ item.nodes.length }}</span>
+                <small class="fault-group-hint"><span class="when-closed">展开抓拍</span><span class="when-open">收起</span></small>
+              </summary>
+              <div v-for="node in item.nodes" :key="node.id" class="fault-group-member">
+                <strong>{{ displayTitle(node) }}</strong>
+                <small v-if="node.at !== current.at">{{ fmtDayClock(node.at) }}</small>
+                <div v-if="node.imageAvailable" class="fault-video-evidence">
+                  <img v-if="videoImageUrlOf(node)" :src="videoImageUrlOf(node)" :alt="node.title || '安防告警抓拍图片'"
+                    @click="previewImageUrl = videoImageUrlOf(node)" />
+                  <span v-else-if="videoImageFailed(node)" class="fault-popup-note">抓拍图片不可用</span>
+                  <span v-else-if="videoWantedNode(node)" class="fault-popup-note">抓拍图片加载中…</span>
+                  <span v-else-if="videoImagePending[node.id]" class="fault-popup-note">抓拍图片加载中…</span>
+                  <button v-else type="button" class="fault-text-button" @click="loadVideoImage(node)">加载这张抓拍</button>
+                </div>
+                <span v-else class="fault-popup-note">该告警无抓拍图片</span>
+                <p v-if="nodeDetail(node)" class="fault-popup-note">{{ nodeDetail(node) }}</p>
+              </div>
+            </details>
+            <div v-else class="fault-popup-event">
+              <strong><i class="fault-event-icon" :data-kind="iconOf(item.node).kind">{{ iconOf(item.node).icon }}</i> {{ displayTitle(item.node) }}<template v-if="item.node.resultText"> · {{ item.node.resultText }}</template></strong>
+              <small v-if="pinned && item.node.at !== current.at">{{ fmtDayClock(item.node.at) }}</small>
+              <!-- AI 梳理挂到节点的解读：悬停给摘要，固定看全文 -->
+              <p v-if="narrative[item.node.id]" class="fault-popup-ai" :class="{ 'is-full': pinned }">
+                <span class="fault-ai-tag">AI 解读</span>{{ pinned ? narrative[item.node.id].text : narrativeBrief(item.node.id) }}
+              </p>
+              <p v-if="pinned && item.node.remark" class="fault-popup-note">{{ item.node.remark }}</p>
+              <p v-if="pinned && nodeDetail(item.node)" class="fault-popup-note">{{ nodeDetail(item.node) }}</p>
+              <div v-if="pinned && item.node.kind === 'video'" class="fault-video-evidence">
+                <img v-if="videoImageUrlOf(item.node)" :src="videoImageUrlOf(item.node)" :alt="item.node.title || '安防告警抓拍图片'"
+                  @click="previewImageUrl = videoImageUrlOf(item.node)" />
+                <span v-else-if="videoImageFailed(item.node)" class="fault-popup-note">抓拍图片不可用</span>
+                <span v-else-if="videoWantedNode(item.node)" class="fault-popup-note">抓拍图片加载中…</span>
+                <span v-else-if="item.node.imageAvailable" class="fault-popup-note">抓拍图片未加载</span>
+                <span v-else class="fault-popup-note">该告警无抓拍图片</span>
+              </div>
+              <button v-if="pinned && item.node.kind === 'qc'" type="button" class="fault-text-button" aria-haspopup="dialog" @click="openQc(item.node, $event)">查看质控详情</button>
             </div>
-            <button v-if="pinned && node.kind === 'qc'" type="button" class="fault-text-button" aria-haspopup="dialog" @click="openQc(node, $event)">查看质控详情</button>
-          </div>
+          </template>
           <small v-if="!pinned && current.nodes.length > popupEvents.length" class="fault-popup-hint">另有 {{ current.nodes.length - popupEvents.length }} 条事件，点击查看</small>
         </template>
         <dl v-if="readings.length" class="fault-readings">
@@ -273,9 +334,10 @@ import QcTaskDetailPanel from '../visualization/QcTaskDetailPanel.vue'
 import { buildFiveMinuteSeries, supportsFiveMinutePollutant } from '../visualization/reviewFiveMinuteData.js'
 import { buildTimelineNodes, fmtClock, fmtDayClock, fmtSpanFull, nodeFocus, toTime } from './jiangsuWorkOrderTimeline.js'
 import {
-  faultBandSeries, faultEventMarkers, faultFocusWindow, faultHourAt, faultHourTracks, faultLayout, faultPollutant,
+  faultBandSeries, faultDisplayTitle, faultEventCallouts, faultEventMarkers, faultFocusWindow, faultHourAt,
+  faultHourTracks, faultLayout, faultPopupItems, faultPollutant,
   FAULT_NODE_LEGEND, faultNodeIcon, faultReviewEvents, faultReviewImpacts, faultReviewRange, faultVisibleTracks, faultWeatherTracks,
-  MARKER_ROW,
+  layoutCallouts, MARKER_ROW,
 } from './jiangsuFaultReviewTimeline.js'
 
 const props = defineProps({
@@ -330,6 +392,7 @@ const videoImages = ref({})
 const videoImageErrors = ref({})
 const videoImagePending = ref({})
 let videoObjectUrls = []
+let videoGeneration = 0
 let observer
 let closeTimer
 let trigger
@@ -409,37 +472,44 @@ const tailIds = computed(() => new Set(tailEvents.value.map(node => node.id)))
 const hasMoreEvents = computed(() => range.value && events.value.some(node => (!node.core || isOutside(node)) && !tailIds.value.has(node.id)))
 // 事件带只画当前视野内的事件：随时间滑条缩放，取证窗口外的核心流转节点仍由 tail 标签承担。
 // 挨近的节点先并成簇，簇里的关键节点（故障开始、数据恢复、安防告警、门禁、工单流转）再摊开成独立标记、
-// 上下错行（轴线上方是数据与线索，下方是人在现场与处置），不点开就能逐个看到；质控/告警留成簇标记
+// 上下错行（轴线上方是数据与线索，下方是人在现场与处置），不点开就能逐个看到；质控/告警留成簇标记。
+// 关键节点的文字/图片再各挂一个内容浮窗在标记带外侧，连线连到自己的标记（见 faultEventCallouts）
 const NO_MARKERS = Object.freeze({ list: [], above: 0, below: 0 })
-const eventMarkers = computed(() => (viewRange.value
-  ? faultEventMarkers(events.value.filter(node => node.core || showEvents.value), viewRange.value, width.value - LEFT - rightPad.value)
+// 首帧宽度还没量出来时不出标记与浮窗（否则会按 1px 宽排版、连线的 viewBox 还会是负数）
+const plotWidth = computed(() => Math.max(0, width.value - LEFT - rightPad.value))
+const ready = computed(() => range.value && plotWidth.value > 0)
+const eventMarkers = computed(() => (ready.value
+  ? faultEventMarkers(events.value.filter(node => node.core || showEvents.value), viewRange.value, plotWidth.value)
   : NO_MARKERS))
-// 轨道按上下用到的行数撑高，轴线落在摊开后居中的那一行
-const trackStyle = computed(() => {
-  const { above, below } = eventMarkers.value
-  return {
-    '--axis': `${above * MARKER_ROW + 9}px`,
-    height: above || below ? `${(above + below + 1) * MARKER_ROW}px` : '20px',
-  }
+const NO_CALLOUTS = Object.freeze({ list: [], above: 0, below: 0, axisTop: 0, height: 20, dropped: [] })
+// 内容浮窗默认摊开；关掉时只按标记带排高度（layoutCallouts 不给浮窗就是这个结果）
+const showCallouts = ref(true)
+const callouts = computed(() => {
+  const markers = eventMarkers.value
+  if (!markers.list.length) return NO_CALLOUTS
+  const bare = { range: viewRange.value, width: plotWidth.value, aboveRows: markers.above, belowRows: markers.below }
+  return showCallouts.value ? faultEventCallouts(markers, viewRange.value, plotWidth.value, props.narrative) : layoutCallouts([], bare)
 })
-// 离开轴线的标记用细线连回轴线：长度的两个常数是轴线在行内的位置（9px）和标记自身的高度（20px）
+// 轨道的高度和轴线位置由浮窗布局给：标记以轴线那一行为中心上下错行，浮窗排在标记带的外侧
+const trackStyle = computed(() => ({
+  '--axis': `${callouts.value.axisTop + 9}px`,
+  height: `${callouts.value.height}px`,
+}))
+// 标记按离轴线的行数落位；离开轴线的标记用细线连回轴线：长度的两个常数是轴线在行内的位置（9px）和标记自身的高度（20px）
+const rowOf = group => `${callouts.value.axisTop + group.row * MARKER_ROW}px`
 const stemOf = row => (row < 0 ? `${-row * MARKER_ROW - 11}px` : `${row * MARKER_ROW - 9}px`)
+// 连线折点连成 SVG 折线
+const linePoints = item => (item.points || [[item.fromX, item.fromY], [item.toX, item.toY]]).map(point => point.join(',')).join(' ')
+const calloutLabel = item => [
+  fmtDayClock(item.at), item.title, item.text, item.count > 1 ? `共 ${item.count} 条` : '', '查看详情',
+].filter(Boolean).join(' ')
 const outsideEvents = computed(() => range.value ? events.value.filter(node => isOutside(node) && !tailIds.value.has(node.id)) : [])
 const tailGroup = node => ({ id: `tail:${node.id}`, nodes: [node], lead: node, at: node.at })
 const tailLabel = node => [fmtDayClock(node.at), displayTitle(node), node.resultText].filter(Boolean).join(' ')
 // 节点分类图标与图例：不点开浮窗也能认出节点类型
 const iconOf = faultNodeIcon
 const nodeLegend = FAULT_NODE_LEGEND
-// 节点显示名与工单流程的节点定义一致：创建工单 / 运维审核 / 省中心审核；
-// 平台「故障处理」步骤是运维填报记录，不是实际处置起止，显示为运维填报
-const CHAIN_DISPLAY_TITLES = {
-  created: '创建工单', retest: '运维审核', closed: '省中心审核',
-  'fix-start': '运维填报开始', 'fix-end': '运维填报结束',
-}
-const displayTitle = node => {
-  if (node.kind === 'process' && /^故障处理/.test(String(node.title || ''))) return '运维填报'
-  return CHAIN_DISPLAY_TITLES[iconOf(node).kind] || node.title
-}
+const displayTitle = faultDisplayTitle
 const rowHeight = computed(() => {
   const rows = Math.max(visibleTracks.value.length, 1)
   // 行多（工单点名了全站指标）时压低每一行，少滚动一些；58 = 共享刻度条 28 + 时间滑条 30
@@ -461,6 +531,8 @@ const popupEvents = computed(() => {
   const lead = point.lead || point.nodes[0]
   return [lead, ...point.nodes.filter(node => node !== lead && props.narrative[node.id])].filter(Boolean)
 })
+// 固定看全文时成串的安防抓拍折叠成组；悬停保持单条摘要
+const popupItems = computed(() => faultPopupItems(popupEvents.value, pinned.value))
 const nodeDetail = node => {
   if (node.kind === 'door') return [node.doorName, node.eventType, node.personName ? `人员 ${node.personName}` : ''].filter(Boolean).join(' · ')
   if (node.kind === 'video') return [node.cameraIndexCode, node.processResult, node.processUserName].filter(Boolean).join(' · ')
@@ -472,21 +544,25 @@ async function loadVideoImage(node) {
   const code = props.entry?.working_order_code
   if (!node || node.kind !== 'video' || !code || node.alarmId === undefined || node.alarmId === null) return
   if (videoImages.value[node.id] || videoImagePending.value[node.id] || videoImageErrors.value[node.id]) return
+  const generation = videoGeneration
   videoImagePending.value = { ...videoImagePending.value, [node.id]: true }
   try {
     const query = new URLSearchParams({ alarm_id: String(node.alarmId) })
     const response = await authFetch(`/api/jiangsu/work-order-reviews/${encodeURIComponent(code)}/video-image?${query.toString()}`)
     if (!response.ok) throw new Error(`image ${response.status}`)
-    const url = URL.createObjectURL(await response.blob())
+    const blob = await response.blob()
+    if (generation !== videoGeneration || code !== props.entry?.working_order_code) return
+    const url = URL.createObjectURL(blob)
     videoObjectUrls.push(url)
     videoImages.value = { ...videoImages.value, [node.id]: url }
   } catch {
-    videoImageErrors.value = { ...videoImageErrors.value, [node.id]: true }
+    if (generation === videoGeneration) videoImageErrors.value = { ...videoImageErrors.value, [node.id]: true }
   } finally {
-    videoImagePending.value = { ...videoImagePending.value, [node.id]: false }
+    if (generation === videoGeneration) videoImagePending.value = { ...videoImagePending.value, [node.id]: false }
   }
 }
 function clearVideoImages() {
+  videoGeneration += 1
   videoObjectUrls.forEach(url => {
     try { URL.revokeObjectURL(url) } catch { /* ignore */ }
   })
@@ -495,6 +571,37 @@ function clearVideoImages() {
   videoImageErrors.value = {}
   videoImagePending.value = {}
 }
+// 抓拍图片按需加载：浮窗只取每串的首条；固定弹窗里成组的抓拍展开后才逐条加载，一次最多 VIDEO_IMAGE_LIMIT 张
+const VIDEO_IMAGE_LIMIT = 24
+// 从浮窗点开成串的记录时，弹窗里的组一律展开，不用再点一次
+const ALL_GROUPS = '*'
+const openGroups = ref({})
+const groupOpen = key => Boolean(openGroups.value[key] ?? openGroups.value[ALL_GROUPS])
+const onGroupToggle = (key, event) => {
+  openGroups.value = { ...openGroups.value, [key]: event.target.open }
+}
+const videoWanted = computed(() => {
+  const ids = new Set()
+  if (!pinned.value || !current.value) return ids
+  for (const item of popupItems.value) {
+    if (item.kind === 'videoGroup') {
+      if (groupOpen(item.key)) item.nodes.slice(0, VIDEO_IMAGE_LIMIT).forEach(node => ids.add(node.id))
+    } else if (item.node.kind === 'video') ids.add(item.node.id)
+  }
+  return ids
+})
+const videoWantedNode = node => videoWanted.value.has(node.id)
+const popupVideoNodes = computed(() => (current.value
+  ? popupItems.value.flatMap(item => item.nodes || [item.node]).filter(node => node.kind === 'video')
+  : []))
+watch(videoWanted, ids => {
+  popupVideoNodes.value.forEach(node => {
+    if (node.imageAvailable && ids.has(node.id)) loadVideoImage(node)
+  })
+}, { immediate: true })
+watch(callouts, layout => layout.list.forEach(item => {
+  if (item.image) loadVideoImage(item.image)
+}), { immediate: true })
 // 悬停摘要：只截一行左右，全文点开固定后看
 const narrativeBrief = id => {
   const text = props.narrative[id]?.text || ''
@@ -581,6 +688,7 @@ function pin(point, target) {
   collab?.human(point)
   trigger = target
   impactNoteOpen.value = false
+  openGroups.value = point.openGroups || {}
   current.value = point
   pinned.value = true
   nextTick(() => closePoint.value?.focus({ preventScroll: true }))
@@ -610,6 +718,11 @@ const tailPoint = (node, event) => {
 const intervalPoint = (interval, event) => ({ at: interval.start, nodes: [], interval, y: yAt(event) })
 const previewGroup = (group, event) => preview(groupPoint(group, event))
 const pinGroup = (group, event) => pin(groupPoint(group, event), event.currentTarget)
+// 点内容浮窗固定它那一条：看全文与成串记录的全部明细
+const pinCallout = (item, event) => pin({
+  at: item.at, lead: item.lead, nodes: item.nodes, groupId: item.id, y: yAt(event),
+  openGroups: item.count > 1 ? { [ALL_GROUPS]: true } : {},
+}, event.currentTarget)
 const previewInterval = (interval, event) => preview(intervalPoint(interval, event))
 const pinInterval = (interval, event) => pin(intervalPoint(interval, event), event.currentTarget)
 const previewTail = (node, event) => preview(tailPoint(node, event))
@@ -635,7 +748,7 @@ function pointAtPointer(event) {
 }
 const hourPoint = (at, y = 76) => ({ at, nodes: events.value.filter(node => node.at === at), y })
 function onPointerMove(event) {
-  if (event.pointerType === 'touch' || event.target.closest('[data-evidence-point]') || !event.target.closest('.fault-plot, .fault-event-track')) return
+  if (event.pointerType === 'touch' || event.target.closest('[data-evidence-point], .fault-callout') || !event.target.closest('.fault-plot, .fault-event-track')) return
   const point = pointAtPointer(event)
   if (point) preview(point)
   else deferClose()
@@ -763,16 +876,11 @@ onMounted(() => {
   measure()
 })
 watch([showPeers, showBand, weatherChoice, showEvents, zoomChoice], clearPreview, { deep: true })
-watch([current, pinned], () => {
-  if (!pinned.value || !current.value) return
-  popupEvents.value.forEach(node => {
-    if (node.kind === 'video' && node.imageAvailable) loadVideoImage(node)
-  })
-})
 watch(() => props.entry?.working_order_code, () => {
+  closeEvidence()
   clearVideoImages()
   previewImageUrl.value = ''
-})
+}, { flush: 'sync' })
 onBeforeUnmount(() => {
   document.removeEventListener('keydown', dismissHoverOutside)
   observer?.disconnect()
@@ -842,7 +950,7 @@ button.is-marked { outline: 3px solid #d97706; outline-offset: 2px; }
   box-shadow: 0 0 0 2px #d8e8f9;
   text-decoration: none;
 }
-/* 轨道的高度和轴线位置由 trackStyle 给：标记上下错行后，轴线落在居中的那一行 */
+/* 轨道的高度和轴线位置由 trackStyle 给：标记以轴线那一行为中心上下错行，内容浮窗排在标记带外侧 */
 .fault-event-track { position: relative; height: 20px; }
 .fault-event-track::before { content: ''; position: absolute; inset: var(--axis, 9px) 0 auto; height: 1px; background: #d6e1ed; }
 .fault-event {
@@ -859,10 +967,10 @@ button.is-marked { outline: 3px solid #d97706; outline-offset: 2px; }
   min-height: 20px;
   padding: 0 4px;
   transform: translateX(-50%);
-  border: 1px solid #bad0e7;
+  border: 1px solid var(--tone-border, #bad0e7);
   border-radius: 12px;
-  color: #2c649c;
-  background: #f0f6fe;
+  color: var(--tone, #2c649c);
+  background: var(--tone-bg, #f0f6fe);
   font: 600 10px var(--font-mono, monospace);
   cursor: pointer;
 }
@@ -871,21 +979,75 @@ button.is-marked { outline: 3px solid #d97706; outline-offset: 2px; }
 .fault-event-icon { font-style: normal; font-size: 12px; line-height: 1; }
 .fault-event-count { margin-left: 2px; font-size: 10px; }
 .fault-event .fault-event-icon { font-size: 12px; }
-/* 错开到轴线上下的标记用细线连回轴线，看得出它属于哪个时刻；细线画在自己的标记和靠内各层标记之下 */
-.fault-event.is-above::before, .fault-event.is-below::before { content: ''; position: absolute; left: 50%; width: 1px; background: #c9d7e6; z-index: -1; }
-.fault-event.is-above::before { inset-block-end: 100%; height: var(--stem, 11px); }
-.fault-event.is-below::before { inset-block-start: 100%; height: var(--stem, 13px); }
-.fault-event[data-kind="fault"] { color: #b03a2e; border-color: #e7b6ad; background: #fdf1ee; }
-.fault-event[data-kind="created"] { color: #2c649c; border-color: #bad0e7; background: #f0f6fe; }
-.fault-event[data-kind="fix"], .fault-event[data-kind="fix-start"] { color: #aa6a1e; border-color: #e8cda1; background: #fdf6ea; }
-.fault-event[data-kind="fix-end"], .fault-event[data-kind="recovered"] { color: #0c7668; border-color: #a9d8cf; background: #ecf7f4; }
-.fault-event[data-kind="retest"] { color: #725bb5; border-color: #cfc3ea; background: #f4f0fc; }
-.fault-event[data-kind="closed"] { color: #4b6478; border-color: #c3d0dc; background: #f0f4f8; }
-.fault-event[data-kind="alarm"] { color: #ad6800; border-color: #ecd3a0; background: #fff8e8; }
-.fault-event[data-kind="door"] { color: #4b6478; border-color: #c3d0dc; background: #f0f4f8; }
-.fault-event[data-kind="video"] { color: #6b3fa0; border-color: #d3c1ea; background: #f7f2fd; }
-.fault-event[data-kind="qc-fail"] { color: #aa3730; border-color: #e7b6ad; background: #fff1ee; }
-.fault-event[data-kind="qc"] { color: #0c7668; border-color: #a9d8cf; background: #ecf7f4; }
+/* 错开到轴线上下的标记用细线连回轴线，看得出它属于哪个时刻；细线从标记朝轴线的一面伸出，
+   画在自己的标记和靠内各层标记之下 */
+.fault-event.is-above::before, .fault-event.is-below::before { content: ''; position: absolute; left: 50%; width: 1px; background: #c9d7e6; z-index: -1; pointer-events: none; }
+.fault-event:not(.is-above):not(.is-below) { z-index: 3; }
+.fault-event.is-above::before { inset-block-start: 100%; height: var(--stem, 11px); }
+.fault-event.is-below::before { inset-block-end: 100%; height: var(--stem, 13px); }
+/* 节点类型配色：图标即类型。类型色记在自定义属性上，标记（整枚上色）与内容浮窗（色条与图标）共用 */
+:is(.fault-event, .fault-callout)[data-kind="fault"] { --tone: #b03a2e; --tone-border: #e7b6ad; --tone-bg: #fdf1ee; }
+:is(.fault-event, .fault-callout)[data-kind="created"] { --tone: #2c649c; --tone-border: #bad0e7; --tone-bg: #f0f6fe; }
+:is(.fault-event, .fault-callout)[data-kind="fix"], :is(.fault-event, .fault-callout)[data-kind="fix-start"] { --tone: #aa6a1e; --tone-border: #e8cda1; --tone-bg: #fdf6ea; }
+:is(.fault-event, .fault-callout)[data-kind="fix-end"], :is(.fault-event, .fault-callout)[data-kind="recovered"] { --tone: #0c7668; --tone-border: #a9d8cf; --tone-bg: #ecf7f4; }
+:is(.fault-event, .fault-callout)[data-kind="retest"] { --tone: #725bb5; --tone-border: #cfc3ea; --tone-bg: #f4f0fc; }
+:is(.fault-event, .fault-callout)[data-kind="closed"] { --tone: #4b6478; --tone-border: #c3d0dc; --tone-bg: #f0f4f8; }
+:is(.fault-event, .fault-callout)[data-kind="alarm"] { --tone: #ad6800; --tone-border: #ecd3a0; --tone-bg: #fff8e8; }
+:is(.fault-event, .fault-callout)[data-kind="door"] { --tone: #4b6478; --tone-border: #c3d0dc; --tone-bg: #f0f4f8; }
+:is(.fault-event, .fault-callout)[data-kind="video"] { --tone: #6b3fa0; --tone-border: #d3c1ea; --tone-bg: #f7f2fd; }
+:is(.fault-event, .fault-callout)[data-kind="qc-fail"] { --tone: #aa3730; --tone-border: #e7b6ad; --tone-bg: #fff1ee; }
+:is(.fault-event, .fault-callout)[data-kind="qc"] { --tone: #0c7668; --tone-border: #a9d8cf; --tone-bg: #ecf7f4; }
+/* 关键节点的内容浮窗：白底卡片，类型色只上在左侧色条与图标上，标题一行、正文最多两行，高度由布局按同一套尺寸算好 */
+.fault-callout-lines { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+ .fault-callout-lines polyline { fill: none; stroke: #9db4cc; stroke-width: 1; stroke-linejoin: round; }
+.fault-callout-lines circle { fill: var(--bg-container, #fff); stroke: #9db4cc; }
+.fault-callout {
+  position: absolute;
+  z-index: 2;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 5px 6px 5px 8px;
+  overflow: hidden;
+  border: 1px solid #d5e0ec;
+  border-left: 3px solid var(--tone, currentColor);
+  border-radius: 6px;
+  background: var(--bg-container, #fff);
+  box-shadow: 0 1px 4px #1e3d6014;
+  color: var(--tone, var(--text-2, #41546b));
+  font: inherit;
+  font-size: 12px;
+  line-height: 16px;
+  text-align: left;
+  cursor: pointer;
+}
+.fault-callout > strong { display: flex; flex: none; align-items: center; gap: 4px; min-width: 0; white-space: nowrap; }
+.fault-callout > strong .fault-event-icon { font-size: 13px; flex: none; }
+.fault-callout-title { flex: 1 1 auto; min-width: 0; overflow: hidden; color: var(--text-1); text-overflow: ellipsis; }
+.fault-callout-count { flex: none; font-weight: 600; }
+.fault-callout > p {
+  display: -webkit-box;
+  margin: 0;
+  overflow: hidden;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.fault-callout > img, .fault-callout-image-empty {
+  display: block;
+  flex: none;
+  box-sizing: border-box;
+  width: 100%;
+  height: 62px;
+  border: 1px solid var(--border-2);
+  border-radius: 4px;
+  background: #0e1726;
+  object-fit: cover;
+}
+.fault-callout-image-empty { display: grid; place-items: center; background: #f3f6fa; color: var(--text-3); font-size: 11px; }
+.fault-callout:hover, .fault-callout:focus-visible { border-color: currentColor; border-left-color: currentColor; box-shadow: 0 0 0 2px #d8e8f9; }
 /* 图例：事件带标题行左侧，图标+简称 */
 .fault-node-legend { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
 .fault-node-legend-item { display: inline-flex; align-items: center; gap: 3px; color: var(--text-3); white-space: nowrap; }
@@ -919,6 +1081,19 @@ button.is-marked { outline: 3px solid #d97706; outline-offset: 2px; }
 .fault-ai-tag { display: inline-block; margin-right: 6px; padding: 1px 5px; border-radius: 3px; background: #e8f1fb; color: #2b5f9e; font-size: 10px; vertical-align: 1px; }
 .fault-popup .fault-text-button { margin: 4px 10px 2px 0; }
 .fault-popup-hint { color: var(--text-3); }
+/* 时序证据浮窗里成串抓拍的折叠组：默认收起，展开后逐条列抓拍 */
+.fault-video-group > summary { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; cursor: pointer; list-style: none; color: var(--text-2); }
+.fault-video-group > summary::-webkit-details-marker { display: none; }
+.fault-group-arrow { flex: none; color: var(--text-3); font-size: 10px; transition: transform 0.12s; }
+.fault-video-group[open] > summary .fault-group-arrow { transform: rotate(90deg); }
+.fault-video-group > summary strong { color: var(--text-1); }
+.fault-group-count { color: var(--text-3); font-size: 11px; }
+.fault-group-hint { margin-left: auto; color: var(--text-3); font-size: 11px; }
+.fault-video-group .when-open { display: none; }
+.fault-video-group[open] .when-open { display: inline; }
+.fault-video-group[open] .when-closed { display: none; }
+.fault-group-member { margin: 5px 0 0 4px; padding-left: 9px; border-left: 2px solid #ddd0ee; }
+.fault-group-member > small { margin-left: 5px; color: var(--text-3); }
 .fault-video-evidence { margin: 6px 0 4px; }
 .fault-video-evidence img { display: block; max-width: 100%; max-height: 220px; border: 1px solid var(--border-2); border-radius: 6px; background: #0e1726; object-fit: contain; cursor: zoom-in; }
 .fault-image-preview { position: fixed; inset: 0; z-index: 60; display: flex; align-items: center; justify-content: center; background: rgba(0, 0, 0, 0.6); }

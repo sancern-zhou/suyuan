@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   OPERATION_ACTION_LABELS, SMART_EVENT_NODE_LEGEND, buildSmartEventNodes, clueTitle,
-  foldClueNodes, operationActionLabel, pollutantMeta, smartEventChainEvents, smartEventEvidenceWindow,
+  foldClueNodes, foldPopupNodes, operationActionLabel, pollutantMeta, smartEventCallouts, smartEventChainEvents,
+  smartEventEvidenceWindow,
   smartEventGroups, smartEventMarkers, smartEventNarrative, smartEventNodeIcon, smartEventRange, smartEventReviewRange,
   smartEventTargetCodes, smartEventTracks, smartEventWindow, targetPollutant,
 } from './jiangsuSmartEventTimeline.js'
@@ -453,6 +454,89 @@ test('事件带标记：簇里的关键节点按类型摊开、上下错行，�
   const apart = smartEventMarkers([onset, judgment], range, 700)
   assert.deepEqual(apart.list.map(marker => [marker.row, marker.at]), [[0, onset.at], [0, judgment.at]])
   assert.deepEqual([apart.above, apart.below], [0, 0])
+})
+
+test('foldPopupNodes：同类线索与成串抓拍各折成一组，其余节点逐条、顺序不变', () => {
+  const nodes = [
+    { id: 'clue:1', kind: 'clue', type: '仪器状态超上下限报警' },
+    { id: 'video:1', kind: 'video' },
+    { id: 'judgment:1', kind: 'judgment' },
+    { id: 'clue:2', kind: 'clue', type: '仪器状态超上下限报警' },
+    { id: 'video:2', kind: 'video' },
+    { id: 'door:1', kind: 'door' },
+  ]
+  const items = foldPopupNodes(nodes)
+  assert.deepEqual(items.map(item => [item.kind, item.key]), [
+    ['clueGroup', 'clues:仪器状态超上下限报警:clue:1'], ['videoGroup', 'videos:video:1'], ['node', 'judgment:1'], ['node', 'door:1'],
+  ])
+  assert.deepEqual(items[1].nodes.map(node => node.id), ['video:1', 'video:2'])
+  // 单条抓拍不折叠
+  assert.deepEqual(foldPopupNodes([{ id: 'video:1', kind: 'video' }, { id: 'door:1', kind: 'door' }]).map(item => item.kind), ['node', 'node'])
+})
+
+test('smartEventCallouts：关键标记各出一条内容浮窗（AI 解读、研判结论、操作摘要、条数与首条抓拍），线索簇不出浮窗', () => {
+  const range = { start: new Date('2026-12-07T00:00:00').getTime(), end: new Date('2026-12-07T23:59:59').getTime() }
+  const at = time => new Date(`2026-12-07T${time}`).getTime()
+  const mutation = { id: 'acquisition:1', kind: 'acquisition', at: at('08:59:00'), title: 'PM2.5污染物浓度值突变' }
+  const clue = { id: 'clue:1', kind: 'clue', at: at('09:00:00'), title: '告警线索', trigger: true }
+  const onset = { id: `chain:onset:${at('09:00:30')}`, kind: 'chain', at: at('09:00:30'), title: '异常开始' }
+  const videos = [1, 2].map(index => ({
+    id: `video:${index}`, kind: 'video', at: at(`09:0${index}:00`), title: '人脸抓拍告警 · 站房内', eventTypeLabel: '人脸抓拍告警',
+    cameraName: '站房内', imageAvailable: index === 1, alarmId: index,
+  }))
+  const doors = [1, 2].map(index => ({ id: `door:${index}`, kind: 'door', at: at(`09:0${index + 2}:00`), title: `王五 ${index === 1 ? '入' : '出'}`, doorName: '站房门', eventType: '正常' }))
+  const dispatch = { id: 'operation:1', kind: 'operation', action: 'dispatch_order', at: at('09:05:00'), title: '派单处置', summary: '派单处置：靖江监测站智能事件处置工单', who: '审核员' }
+  const judgment = { id: 'judgment:1', kind: 'judgment', at: at('11:00:00'), title: '第 1 轮研判', response: '综合判断为合规运维。\n依据：门禁记录与抓拍都在场。' }
+
+  const markers = smartEventMarkers([mutation, clue, onset, ...videos, ...doors, dispatch, judgment], range, 700)
+  const narrative = { [onset.id]: { title: '异常开始', text: '09:00 起 PM2.5 小时值降到 1μg/m³，采样流量同步偏低。' } }
+  const callouts = smartEventCallouts(markers, range, 700, narrative)
+  const byKind = Object.fromEntries(callouts.list.map(item => [item.kind, item]))
+  // 数采突变与告警线索留成簇标记、不出浮窗；其余关键标记各一条
+  assert.deepEqual(callouts.list.map(item => item.kind).sort(), ['dispatch', 'door', 'judgment', 'onset', 'video'])
+  assert.deepEqual([byKind.onset.title, byKind.onset.text], ['异常开始', narrative[onset.id].text])
+  // 成串的抓拍并成一条：条数 + 首条的抓拍图；成串的门禁给条数
+  assert.deepEqual([byKind.video.count, byKind.video.image?.id, byKind.video.text, byKind.video.title], [2, 'video:1', '点开看全部抓拍', '人脸抓拍告警'])
+  assert.deepEqual([byKind.door.count, byKind.door.text, byKind.door.title], [2, '等 2 条门禁记录', '王五 入'])
+  // 单条门禁：标题留人名与方向，正文只给门；平台只给事件类型代码时标题不拖代码
+  const coded = { id: 'door:9', kind: 'door', at: at('09:03:00'), title: '赵六 acs.eventType.successCard', doorName: '站房门', eventType: 'acs.eventType.successCard' }
+  const single = smartEventCallouts(smartEventMarkers([clue, coded], range, 700), range, 700, {})
+  const singleDoor = single.list.find(item => item.kind === 'door')
+  assert.deepEqual([singleDoor.title, singleDoor.text], ['赵六', '站房门'])
+  assert.deepEqual([byKind.dispatch.text, byKind.judgment.text], ['派单处置：靖江监测站智能事件处置工单 · 审核员', '综合判断为合规运维。 依据：门禁记录与抓拍都在场。'])
+  // 浮窗跟着标记同侧：异常开始、研判在上方，抓拍、门禁、派单在下方；同簇下方的三条按行排开，最外一条正对自己的标记
+  assert.deepEqual([byKind.onset.side, byKind.judgment.side, byKind.video.side, byKind.door.side, byKind.dispatch.side],
+    ['above', 'above', 'below', 'below', 'below'])
+  // 同簇同侧：抓拍与门禁并排在最里层（横向错开），派单叠在最里层卡片后面（最里层放不下了）
+  assert.deepEqual([byKind.video.lane, byKind.door.lane, byKind.dispatch.lane], [1, 1, 2])
+  // 浮窗都在标记带外侧，同一行的浮窗互不压到
+  assert.ok(byKind.onset.top + byKind.onset.height <= callouts.axisTop - markers.above * 22)
+  for (const item of callouts.list.filter(entry => entry.side === 'below')) assert.ok(item.top >= callouts.axisTop + 20 + markers.below * 22)
+  for (const [first, second] of callouts.list.flatMap((item, index) => callouts.list.slice(index + 1).map(other => [item, other]))) {
+    if (first.side === second.side && first.lane === second.lane) {
+      assert.ok(first.left + first.width <= second.left || second.left + second.width <= first.left)
+    }
+  }
+  // 没有关键节点时不出浮窗，只给标记带的高度
+  const bare = smartEventCallouts(smartEventMarkers([mutation, clue], range, 700), range, 700, narrative)
+  assert.deepEqual([bare.list, bare.height], [[], 20])
+
+  // 最新一轮研判有结构化结论：浮窗直接给「事件类型；数据影响；等级」；同一簇两轮并成一条时取最新一轮
+  const rounds = [1, 2].map(round => ({ id: `judgment:${round}`, kind: 'judgment', at: at(`11:0${round}:00`), title: `第 ${round} 轮研判`, response: `第${round}轮正文。` }))
+  const mergedMarkers = smartEventMarkers([mutation, clue, onset, ...rounds], range, 700)
+  const full = smartEventNarrative([{ title: '事件结论', fields: [
+    { key: 'event_type', label: '类型', value: '合规运维' },
+    { key: 'data_impact', value: '无' }, { key: 'suggested_level', value: 'P3' },
+  ] }], rounds)
+  const mergedJudgment = smartEventCallouts(mergedMarkers, range, 700, full).list.find(item => item.kind === 'judgment')
+  assert.deepEqual(
+    [mergedJudgment.count, mergedJudgment.lead.id, mergedJudgment.title, mergedJudgment.text],
+    [2, 'judgment:2', '第 2 轮研判', '事件类型：合规运维；数据影响：无；等级：P3'],
+  )
+  // 没有「事件结论」区块（存量记录）：退回最新一轮的正文开头
+  const legacyJudgment = smartEventCallouts(mergedMarkers, range, 700, { byNode: { 'judgment:2': { title: '第 2 轮研判', text: '解读' } } })
+    .list.find(item => item.kind === 'judgment')
+  assert.equal(legacyJudgment.text, '第2轮正文。')
 })
 
 test('timeline range covers the evidence natural day; ongoing days clip at now', () => {

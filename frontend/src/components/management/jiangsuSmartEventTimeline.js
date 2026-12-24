@@ -14,7 +14,10 @@
 import { dataImpactLabel } from '../../services/jiangsuWorkOrderReviewLabels.js'
 import { normalizeReviewPoints } from '../visualization/reviewTimeSeriesData.js'
 import { eventAlarmRows } from './jiangsuEventAlarms.js'
-import { faultEventGroups, spreadEventMarkers } from './jiangsuFaultReviewTimeline.js'
+import {
+  calloutSize, doorCalloutTitle, faultEventGroups, foldNodes, layoutCallouts,
+  recordCalloutText, spreadEventMarkers, videoGroupOf,
+} from './jiangsuFaultReviewTimeline.js'
 import {
   DAY, IMPACT_TONES, TIMELINE_SIDES, fmtDayClock, isDataAnomalyAlarm, qcOutcome, timelineRange, toTime,
 } from './jiangsuWorkOrderTimeline.js'
@@ -91,32 +94,14 @@ export function smartEventAlarms(event, range) {
 
 // 时序证据浮窗：同一告警类型的多条线索折叠为一组，默认收起；单条或没有类型的线索保持原样，
 // 其余节点仍在首次出现的位置按时间顺序穿插。
+const clueGroupOf = node => (node?.kind === 'clue' && String(node.type || '').trim() ? `clue:${String(node.type).trim()}` : '')
 export function foldClueNodes(nodes = []) {
-  const list = Array.isArray(nodes) ? nodes : []
-  const cluesByType = new Map()
-  for (const node of list) {
-    if (node?.kind !== 'clue') continue
-    const type = String(node.type || '').trim()
-    if (!type) continue
-    const rows = cluesByType.get(type) || []
-    rows.push(node)
-    cluesByType.set(type, rows)
-  }
-  const grouped = new Map([...cluesByType].filter(([, rows]) => rows.length > 1))
-  const emitted = new Set()
-  const items = []
-  for (const node of list) {
-    const type = node?.kind === 'clue' ? String(node.type || '').trim() : ''
-    const rows = type ? grouped.get(type) : null
-    if (!rows) {
-      items.push({ kind: 'node', key: node.id, node })
-      continue
-    }
-    if (emitted.has(type)) continue
-    emitted.add(type)
-    items.push({ kind: 'clueGroup', key: `clues:${type}:${rows[0].id}`, type, nodes: rows })
-  }
-  return items
+  return foldNodes(nodes, clueGroupOf)
+}
+
+// 固定弹窗的条目：同类线索折成组，成串的安防抓拍也折成一组（展开后才逐条加载图片）
+export function foldPopupNodes(nodes = []) {
+  return foldNodes(nodes, node => clueGroupOf(node) || videoGroupOf(node))
 }
 
 const clueRows = event => eventAlarmRows(event).map(row => {
@@ -643,17 +628,18 @@ export function smartEventNarrative(sections = [], events = []) {
     if (!group) rest.push(group = { title, fields: [] })
     group.fields.push({ label: String(field.label || '').trim(), value: String(field.value).trim() })
   }
+  const latestJudgment = events.filter(node => node.kind === 'judgment').at(-1)
+  const conclusion = conclusionText(live.find(section => section.title === '事件结论')?.fields || [])
   const structured = live.some(section => section.fields.some(field => NARRATIVE_KEY.test(String(field.key).trim())))
   if (!structured) {
     for (const section of live) for (const field of section.fields) keep(section.title, field)
-    return { byNode, rest, nodes: [], structured: false }
+    return { byNode, rest, nodes: [], structured: false, judgmentId: latestJudgment?.id, conclusion }
   }
 
   const attach = (node, text) => {
     if (!byNode[node.id]) byNode[node.id] = { title: node.title, text }
     else if (!byNode[node.id].text.includes(text)) byNode[node.id].text += `\n${text}`
   }
-  const latestJudgment = events.filter(node => node.kind === 'judgment').at(-1)
   const nodes = []
   for (const section of live) {
     for (const field of section.fields) {
@@ -679,7 +665,7 @@ export function smartEventNarrative(sections = [], events = []) {
     }
   }
   nodes.sort((left, right) => left.at - right.at)
-  return { byNode, rest, nodes, structured: true }
+  return { byNode, rest, nodes, structured: true, judgmentId: latestJudgment?.id, conclusion }
 }
 
 // 事件带的全部节点：记录节点 + AI 脉络合成的节点，按时间排序。
@@ -727,6 +713,62 @@ export function smartEventMarkers(events, range, width) {
     sideOf: node => (SMART_BELOW_KINDS.has(kindOf(node)) ? 'below' : 'above'),
     width,
   })
+}
+
+// 最新一轮的结构化结论按契约字段取值，不依赖标签名或是否有事件脉络解读。
+const CONCLUSION_FIELDS = [['event_type', '事件类型'], ['data_impact', '数据影响'], ['suggested_level', '等级']]
+function conclusionText(fields) {
+  const values = new Map(fields.map(field => [String(field.key).trim(), String(field.value).trim()]))
+  return CONCLUSION_FIELDS.map(([key, label]) => values.get(key) ? `${label}：${values.get(key)}` : '').filter(Boolean).join('；')
+}
+
+// 关键节点的内容浮窗：摊开的每个关键标记各出一条，并进簇标记的关键节点按类型各出一条（连线从簇
+// 标记出发）。异常开始/数据恢复给 AI 解读，研判给最新一轮的结论（多轮并成一条时以最新一轮为准，
+// 没有结构化结论时给正文开头），处置操作给摘要与操作人；成串的门禁、抓拍并成一条带条数，抓拍带
+// 首条图片。narrative 是 smartEventNarrative 的结果（byNode 与 rest）。
+export function smartEventCallouts(markers, range, width, narrative = {}) {
+  const byNode = narrative.byNode || narrative
+  const callouts = []
+  const rankOf = node => LEAD_PRIORITY[smartEventNodeIcon(node).kind] ?? 9
+  const pick = nodes => nodes.reduce((best, node) => (rankOf(node) < rankOf(best) ? node : best))
+  const sideOfKind = kind => (SMART_BELOW_KINDS.has(kind) ? 'below' : 'above')
+  const push = (kind, nodes, marker) => {
+    // 研判按时间取最后一轮；其余按领头优先级选
+    const lead = kind === 'judgment'
+      ? nodes.reduce((latest, node) => (node.at >= latest.at ? node : latest))
+      : pick(nodes)
+    const count = nodes.length
+    const image = kind === 'video' && lead.imageAvailable ? lead : null
+    let text = ''
+    if (kind === 'onset' || kind === 'recovered') text = byNode[lead.id]?.text || ''
+    else if (kind === 'judgment') {
+      text = (narrative.judgmentId === lead.id ? narrative.conclusion : '')
+        || String(lead.response || '').replace(/\s+/g, ' ').trim().slice(0, 70)
+    } else if (kind === 'door' || kind === 'video') text = recordCalloutText(kind, lead, count)
+    else if (kind !== 'disposition') text = [lead.summary, lead.who].filter(Boolean).join(' · ')
+    callouts.push({
+      id: `callout:${marker.kind ? '' : `${kind}:`}${marker.id}`, kind, nodes, lead, count, image, text,
+      title: kind === 'video' ? lead.eventTypeLabel || '安防告警'
+        : kind === 'door' ? doorCalloutTitle(lead) : lead.title,
+      at: lead.at, markerAt: marker.at, row: marker.row,
+      side: marker.row < 0 ? 'above' : marker.row > 0 ? 'below' : sideOfKind(kind),
+      cluster: marker.cluster || marker.id, ...calloutSize({ text, image }),
+    })
+  }
+  for (const marker of markers.list) {
+    if (marker.kind) {
+      if (SMART_KEY_KINDS.has(marker.kind)) push(marker.kind, marker.nodes, marker)
+      continue
+    }
+    const byKind = new Map()
+    for (const node of marker.nodes) {
+      const kind = smartEventNodeIcon(node).kind
+      if (SMART_KEY_KINDS.has(kind)) byKind.set(kind, [...(byKind.get(kind) || []), node])
+    }
+    for (const [kind, nodes] of byKind) push(kind, nodes, marker)
+  }
+  callouts.sort((left, right) => left.at - right.at)
+  return layoutCallouts(callouts, { range, width, aboveRows: markers.above, belowRows: markers.below })
 }
 
 // 时序图的横轴：证据包的事件自然日窗口；没有窗口时退到事件时间所在自然日（smartEventRange）。

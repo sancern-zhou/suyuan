@@ -1200,7 +1200,7 @@ test('AI 梳理挂到事件节点：浮窗 AI 解读、工作台无 AI 梳理页
     await page.mouse.move(4, 4)
     await page.waitForTimeout(320)
   }
-  const faultNode = timeline.getByRole('button', { name: /故障开始/ })
+  const faultNode = timeline.locator('button.fault-event').and(timeline.getByRole('button', { name: /故障开始/ }))
   await faultNode.click()
   const faultDialog = timeline.getByRole('dialog', { name: '时序证据', exact: true })
   await expect(faultDialog).toContainText('12-04 08:20')
@@ -1227,7 +1227,7 @@ test('AI 梳理挂到事件节点：浮窗 AI 解读、工作台无 AI 梳理页
 
   // 门禁人员姓名与安防告警抓拍照片作为关键证据节点显示在事件带上：门禁节点给出进站人员
   // 姓名/门禁点/事件类型，安防告警节点固定后直接显示抓拍照片并支持放大预览
-  const doorNode = timeline.getByRole('button', { name: /12-04 10:20 王五 入/ })
+  const doorNode = timeline.locator('button.fault-event').and(timeline.getByRole('button', { name: /12-04 10:20 王五 入/ }))
   await doorNode.click()
   const doorDialog = timeline.getByRole('dialog', { name: '时序证据', exact: true })
   await expect(doorDialog).toContainText('王五 入')
@@ -1235,7 +1235,7 @@ test('AI 梳理挂到事件节点：浮窗 AI 解读、工作台无 AI 梳理页
   await expect(doorDialog).toContainText('合法卡比对通过')
   await page.keyboard.press('Escape')
   await expect(doorDialog).toBeHidden()
-  const videoNode = timeline.getByRole('button', { name: /12-04 09:15 人脸抓拍告警 · 站房门人脸抓拍摄像机/ })
+  const videoNode = timeline.locator('button.fault-event').and(timeline.getByRole('button', { name: /12-04 09:15 人脸抓拍告警 · 站房门人脸抓拍摄像机/ }))
   await videoNode.click()
   const videoDialog = timeline.getByRole('dialog', { name: '时序证据', exact: true })
   const videoImage = videoDialog.locator('.fault-video-evidence img')
@@ -1287,7 +1287,9 @@ test('时间滑条：默认聚焦故障开始→数据恢复，事件带随缩�
   await expect(timeline.locator('.fault-node-legend')).toContainText('门禁记录')
   await expect(timeline.locator('.fault-node-legend')).toContainText('安防告警')
 
-  // 图上滚轮放大：视野收窄，右侧的数据恢复被挤出事件带，故障开始仍在
+  // 图上滚轮放大：视野收窄，右侧的数据恢复被挤出事件带，故障开始仍在。
+  // 关键节点浮窗展开后事件带更高，先把图滚进默认 720px 视口，保证滚轮落点可见
+  await plot.scrollIntoViewIfNeeded()
   const box = await plot.boundingBox()
   await page.mouse.move(box.x + 60, box.y + box.height * 0.4)
   for (let index = 0; index < 8; index += 1) {
@@ -1296,7 +1298,7 @@ test('时间滑条：默认聚焦故障开始→数据恢复，事件带随缩�
   }
   await expect.poll(async () => Number(await plot.getAttribute('data-view-end')))
     .toBeLessThan(Date.parse('2026-12-04T12:30:00+08:00'))
-  await expect(timeline.getByRole('button', { name: /数据恢复/ })).toHaveCount(0)
+  await expect(timeline.locator('button.fault-event').and(timeline.getByRole('button', { name: /数据恢复/ }))).toHaveCount(0)
   await expect(timeline.getByRole('button', { name: '12-04 08:20 故障开始', exact: true })).toBeVisible()
 
   // 反向滚轮缩小：视野放宽后数据恢复节点回来
@@ -1905,7 +1907,7 @@ test('视觉验收：智能事件详情两栏——左栏事件档案、右栏�
   expect(paneBox.width).toBeGreaterThan(420)
   expect(paneBox.width).toBeLessThan(460)
   const timeline = page.getByRole('region', { name: '事件脉络', exact: true })
-  await expect(timeline.locator('.sev-node-legend')).toContainText('11:00')
+  await expect(timeline.locator('.sev-callout[data-kind="judgment"]')).toContainText('第 1 轮研判')
   await expect(timeline.locator('.sev-event')).not.toHaveCount(0)
   const plot = timeline.locator('[aria-label="本站小时趋势"]')
   await expect(plot.locator('.fault-track-heading strong').first()).toHaveText('PM2.5')
