@@ -206,10 +206,10 @@ def delivery(final, review, event, package, hours, continuity, rule):
         elif not issues and (hours or not stamps):
             checks['narrative_time_valid'] = all(hours[0] <= t <= hours[-1] for t in stamps)
         diagnostics['narrative_times'] = [t.isoformat() for t in stamps]
-    if package and not (j.event_type in rules.PENDING_EVENT_TYPES and not j.rebuttals):
+    # 待研判类型不做在场一致性核对；结构化反证已下线（SmartEventJudgment 无 rebuttals）
+    if package and j.event_type not in rules.PENDING_EVENT_TYPES:
         alignment = presence.align(package.get('sources'), package)
         if alignment:
             checks['onsite_compliance_consistency'] = not presence.review_problem(
-                alignment, event_type=j.event_type, compliance=j.compliance_explanation_result,
-                rebuttals=j.rebuttals)
+                alignment, event_type=j.event_type, compliance=j.compliance_explanation_result)
     return checks, diagnostics
