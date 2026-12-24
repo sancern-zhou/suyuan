@@ -152,6 +152,8 @@ COMPLIANCE_TAG_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("维修记录", ("维修", "更换", "故障处理", "备件", "检修")),
     ("进站记录", ("进站", "巡检", "现场检查", "保养", "例行", "维护")),
 )
+# 与 JiangsuFaultWorkOrdersTool._MAX_STATIONS、JiangsuQcTaskHistoryTool._MAX_STATIONS 一致。
+_COMPLIANCE_BATCH_STATIONS = 10
 
 DEFAULT_CONFIG: dict[str, Any] = {
     **AUTOMATION_DEFAULTS,
@@ -295,10 +297,18 @@ def _alarm_label(record: dict[str, Any]) -> tuple[str, str]:
 
 
 def _primary_tag(tags: list[dict[str, Any]], priority: list[str]) -> dict[str, Any] | None:
-    """按初始命名优先级选出主线索标签（同优先级取开始时间更早者）。"""
+    """按初始命名优先级选出主线索标签（同优先级取开始时间更早者）。
+
+    合规线索（工单/质控/门禁/偏差告警）只挂靠已有事件、不触发事件，不参与评选：
+    它们与未列入优先级的报警标签并列，而挂靠的偏差线索常早于真实告警，会把
+    主线索和事件名抢走（2026-12-23 实测 212 条事件的主线索是偏差报警）。
+    没有报警标签时返回 None，调用方保留原有主线索。
+    """
     best: dict[str, Any] | None = None
     best_key: tuple[Any, ...] | None = None
     for index, tag in enumerate(tags):
+        if not isinstance(tag, dict) or tag.get("tag_category") == "合规" or tag.get("tag_source") == "合规记录":
+            continue
         name = str(tag.get("tag_name") or "")
         naming = NAMING_LABELS.get(name, name)
         rank = priority.index(naming) if naming in priority else len(priority)
@@ -354,12 +364,17 @@ def _event_fingerprint(event: dict[str, Any]) -> str:
     )
     return hashlib.sha256(material.encode("utf-8")).hexdigest()
 def normalize_compliance_tag(record: dict[str, Any], *, source_hint: str = "工单") -> dict[str, Any] | None:
-    """把运维工单/质控/门禁记录归一为 V3.0 合规线索标签。"""
+    """把运维工单/质控/门禁记录归一为 V3.0 合规线索标签。
+
+    工单列表行的中文类型在 ``orderTypeStr``（``orderType`` 是枚举码，如 Check），
+    正文在 ``orderContent``；只读 ``orderType`` 时「巡检单」也命中不了「巡检」。
+    """
     if not isinstance(record, dict):
         return None
     text = " ".join(
         str(record.get(key) or "")
-        for key in ("orderType", "orderTitle", "title", "missionName", "name", "content", "eventType")
+        for key in ("orderTypeStr", "orderType", "orderTitle", "orderContent", "qcType",
+                    "title", "missionName", "name", "content", "eventType")
     )
     label = None
     for candidate, keywords in COMPLIANCE_TAG_RULES:
@@ -394,6 +409,19 @@ def normalize_compliance_tag(record: dict[str, Any], *, source_hint: str = "工�
         "tag_display_text": f"合规：{label}（{note}）",
         "compliance_source": source_hint,
     }
+
+
+def _compliance_rows(result: Any) -> list[dict[str, Any]]:
+    """工单/质控工具返回行列表；门禁适配器返回分页对象，行在 ``data["list"]``。"""
+    data = result.get("data") if isinstance(result, dict) else None
+    if isinstance(data, dict):
+        data = data.get("list")
+    return [row for row in (data or []) if isinstance(row, dict)] if isinstance(data, list) else []
+
+
+def _compliance_station_code(row: dict[str, Any]) -> str:
+    """工单列表行的站点编码在 ``stationCodeStr``，质控行在 ``stationCode``。"""
+    return str(row.get("stationCodeStr") or row.get("stationCode") or row.get("code") or "").strip()
 
 
 def normalize_alarm_event(record: dict[str, Any]) -> dict[str, Any]:
@@ -1628,61 +1656,101 @@ class JiangsuSmartEventService:
         if not buckets_by_site:
             return {"status": "no_buckets", "attached": 0, "stations": 0, "date": day_text}
         station_codes = list(buckets_by_site)
-        day_start = datetime.combine(day, datetime.min.time()).astimezone().isoformat()
-        day_end = datetime.combine(day, datetime.max.time().replace(microsecond=0)).astimezone().isoformat()
+        # 工单/质控工具约定的是不带时区的本地时间：带时区的 ISO 串会让质控查询在
+        # asyncpg 绑定时报 naive/aware 相减错误（2026-12-23 实测 10 个站全部失败）。
+        day_start = datetime.combine(day, datetime.min.time()).strftime("%Y-%m-%d %H:%M:%S")
+        day_end = datetime.combine(day, datetime.max.time().replace(microsecond=0)).strftime("%Y-%m-%d %H:%M:%S")
         clues: list[tuple[str, dict[str, Any]]] = []
+        sources: dict[str, dict[str, int]] = {}
+        errors: list[str] = []
+
+        def _account(source: str, fetched: int, matched: int) -> None:
+            stat = sources.setdefault(source, {"fetched": 0, "matched": 0})
+            stat["fetched"] += fetched
+            stat["matched"] += matched
+
+        def _note_failure(source: str, result: Any) -> bool:
+            """失败结果不能当空列表：记下原因，整批失败时返回 True。"""
+            if not isinstance(result, dict):
+                errors.append(f"{source}：返回格式异常")
+                return True
+            if result.get("success") is False:
+                errors.append(f"{source}：{str(result.get('error') or result.get('summary') or '查询失败')[:200]}")
+                return True
+            if result.get("error"):
+                errors.append(f"{source}：{str(result['error'])[:200]}")
+            return False
 
         async def collect_orders() -> None:
-            try:
-                result = await self.evidence_fetcher.work_order_tool.execute(
-                    station_codes=list(station_codes),
-                    start_time=day_start,
-                    end_time=day_end,
-                    workflow_statuses=["ToAssign", "ToAccept", "Doing", "Finish"],
-                    order_statuses=["Wait", "Doing", "Finish"],
-                    fetch_all=True,
-                    page_size=50,
-                )
-            except Exception:  # noqa: BLE001 - 合规挂靠失败不阻塞告警同步
-                return
-            for row in (result.get("data") or []) if isinstance(result, dict) else []:
-                if not isinstance(row, dict):
+            # 不传 order_types 时工具默认只查故障单；巡检等计划工单同样是合规依据。
+            # 平台列表接口单次最多 10 个站，超出时工具直接返回失败而不是少查。
+            for offset in range(0, len(station_codes), _COMPLIANCE_BATCH_STATIONS):
+                try:
+                    result = await self.evidence_fetcher.work_order_tool.execute(
+                        station_codes=station_codes[offset:offset + _COMPLIANCE_BATCH_STATIONS],
+                        order_types=[],
+                        start_time=day_start,
+                        end_time=day_end,
+                        workflow_statuses=["ToAssign", "ToAccept", "Doing", "Finish"],
+                        order_statuses=["Wait", "Doing", "Finish"],
+                        fetch_all=True,
+                        page_size=50,
+                    )
+                except Exception as exc:  # noqa: BLE001 - 单个来源失败不阻塞其余来源，但必须留痕
+                    errors.append(f"工单：{exc}")
                     continue
-                station = str(row.get("stationCode") or row.get("code") or "").strip()
-                tag = normalize_compliance_tag(row, source_hint="工单")
-                if station and tag:
-                    clues.append((station, tag))
+                if _note_failure("工单", result):
+                    continue
+                rows = _compliance_rows(result)
+                matched = 0
+                for row in rows:
+                    station = _compliance_station_code(row)
+                    tag = normalize_compliance_tag(row, source_hint="工单")
+                    if station and tag:
+                        clues.append((station, tag))
+                        matched += 1
+                _account("工单", len(rows), matched)
 
         async def collect_qc() -> None:
-            try:
-                result = await self.evidence_fetcher.qc_history_tool.execute(
-                    station_codes=list(station_codes),
-                    start_time=day_start,
-                    end_time=day_end,
-                )
-            except Exception:  # noqa: BLE001
-                return
-            for row in (result.get("data") or []) if isinstance(result, dict) else []:
-                if not isinstance(row, dict):
+            for offset in range(0, len(station_codes), _COMPLIANCE_BATCH_STATIONS):
+                try:
+                    result = await self.evidence_fetcher.qc_history_tool.execute(
+                        station_codes=station_codes[offset:offset + _COMPLIANCE_BATCH_STATIONS],
+                        start_time=day_start,
+                        end_time=day_end,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    errors.append(f"质控：{exc}")
                     continue
-                station = str(row.get("stationCode") or row.get("code") or "").strip()
-                tag = normalize_compliance_tag(row, source_hint="质控")
-                if station and tag:
-                    clues.append((station, tag))
+                if _note_failure("质控", result):
+                    continue
+                rows = _compliance_rows(result)
+                matched = 0
+                for row in rows:
+                    station = _compliance_station_code(row)
+                    tag = normalize_compliance_tag(row, source_hint="质控")
+                    if station and tag:
+                        clues.append((station, tag))
+                        matched += 1
+                _account("质控", len(rows), matched)
 
         async def collect_doors() -> None:
+            fetched = matched = succeeded = 0
             for station in station_codes:
                 try:
                     result = await self.evidence_fetcher.legacy_adapter.door_records(
                         station_code=station, start_time=day_start, end_time=day_end
                     )
-                except Exception:  # noqa: BLE001
+                except Exception as exc:  # noqa: BLE001
+                    errors.append(f"门禁 {station}：{exc}")
                     continue
-                rows = (result.get("data") or []) if isinstance(result, dict) else []
-                seen: set[str] = set()
+                if _note_failure(f"门禁 {station}", result):
+                    continue
+                succeeded += 1
+                rows = _compliance_rows(result)
+                fetched += len(rows)
+                seen: set[tuple[str, str]] = set()
                 for row in rows:
-                    if not isinstance(row, dict):
-                        continue
                     person = str(row.get("personName") or "").strip()
                     if not person or (person, station) in seen:
                         continue
@@ -1690,6 +1758,10 @@ class JiangsuSmartEventService:
                     tag = normalize_compliance_tag(row, source_hint="门禁")
                     if tag:
                         clues.append((station, tag))
+                        matched += 1
+            # 全部站点都失败时不记全零统计，否则状态会被判成部分成功。
+            if succeeded:
+                _account("门禁", fetched, matched)
 
         await asyncio.gather(collect_orders(), collect_qc(), collect_doors())
         store = await self.aload_store()
@@ -1711,11 +1783,18 @@ class JiangsuSmartEventService:
                     attached += len(added)
                     attached_sites.add(station)
         now = datetime.now().astimezone().isoformat()
+        # 来源失败此前被当成空结果，合规挂靠自上线起恒为 0 而无人知晓（2026-12-23）。
+        status = "synced"
+        if errors:
+            status = "partial" if sources else "failed"
+            logger.warning("smart_event_compliance_source_failed", date=day_text, errors=errors[:5])
         store["last_compliance_sync"] = {
             "date": day_text,
             "clue_count": len(clues),
             "attached_count": attached,
             "stations": len(station_codes),
+            "sources": sources,
+            "errors": errors,
             "synced_at": now,
         }
         store["updated_at"] = now
@@ -1726,12 +1805,14 @@ class JiangsuSmartEventService:
         ]
         evidence_result = await self._collect_event_evidence(store, candidates) if fetch_evidence else {"collected": 0, "failed": 0}
         return {
-            "status": "synced",
+            "status": status,
             "date": day_text,
             "clues": len(clues),
             "attached": attached,
             "stations": len(station_codes),
             "attached_sites": sorted(attached_sites),
+            "sources": sources,
+            "errors": errors,
             "evidence": evidence_result,
         }
 

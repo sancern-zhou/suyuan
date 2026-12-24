@@ -1283,6 +1283,19 @@ def test_primary_tag_ranks_station_level_missing_above_instrument_alarm():
     assert primary["tag_name"] == "站点级断数"
 
 
+def test_primary_tag_ignores_compliance_clues_attached_before_the_alarm():
+    # 挂靠的偏差合规线索早于真实告警，且与它并列（都不在优先级表里）。
+    compliance = {"tag_id": "compliance:偏差告警:偏差报警:alarm:9", "tag_source": "合规记录",
+                  "tag_category": "合规", "tag_name": "偏差报警", "tag_start_time": "2026-12-23T00:20:01"}
+    alarm = {"tag_id": "alarm:192341:alarm", "tag_source": "子站报警", "tag_category": "报警",
+             "tag_name": "仪器状态超上下限报警", "tag_start_time": "2026-12-23T18:00:00"}
+    priority = ["人员进入采样区", "雾炮喷淋", "供电断数", "公共系统报警", "站房环境",
+                "仪器报警", "超限报警", "数据异常"]
+
+    assert _primary_tag([compliance, alarm], priority)["tag_name"] == "仪器状态超上下限报警"
+    assert _primary_tag([compliance], priority) is None
+
+
 def test_normalize_compliance_tag_work_order_matches_keywords():
     row = {"orderType": "维修", "orderTitle": "分析仪更换", "workingOrderCode": "WO-2026-001"}
     tag = normalize_compliance_tag(row, source_hint="工单")
@@ -1396,79 +1409,223 @@ def test_attach_tags_no_new_cards_when_active_card_exists(tmp_path):
 
 # ---------------------------------------------------------------------------
 # Phase 4: sync_compliance_clues
+#
+# 假工具按真实工具的返回契约造数据：工单列表行带 stationCodeStr / orderTypeStr，
+# 质控行带 stationCode / qcType，门禁适配器返回 {list, pageNo, pageSize, total} 分页对象。
+# 2026-12-23 前这里的假数据与被测代码的假设自洽、却与真实工具不符，合规挂靠上线后
+# 恒为 0 而测试全绿。
 # ---------------------------------------------------------------------------
 
 
-class FakeWorkOrderTool:
-    def __init__(self, rows=None):
+class FakeStationRowsTool:
+    """按请求的站点编码过滤行，与真实工具只返回所查站点记录的行为一致。"""
+
+    _station_key = "stationCodeStr"
+
+    def __init__(self, rows=None, result=None):
         self.rows = rows or []
+        self.result = result
+        self.calls = []
 
     async def execute(self, **kwargs):
-        return {"success": True, "data": self.rows, "metadata": {}}
+        self.calls.append(kwargs)
+        if self.result is not None:
+            return self.result
+        codes = set(kwargs.get("station_codes") or [])
+        rows = [row for row in self.rows if str(row.get(self._station_key) or "") in codes]
+        return {"status": "success", "success": True, "data": rows, "metadata": {}}
 
 
-class FakeQcTool:
-    def __init__(self, rows=None):
-        self.rows = rows or []
+class FakeWorkOrderTool(FakeStationRowsTool):
+    _station_key = "stationCodeStr"
 
-    async def execute(self, **kwargs):
-        return {"success": True, "data": self.rows, "metadata": {}}
+
+class FakeQcTool(FakeStationRowsTool):
+    _station_key = "stationCode"
+
+
+def paged_door_result(rows):
+    """JiangsuLegacyEvidenceAdapter.door_records 的真实形态：行在 data["list"]。"""
+    return {"status": "success" if rows else "empty", "success": True,
+            "data": {"list": rows, "pageNo": 1, "pageSize": 1000, "total": len(rows)}, "metadata": {}}
 
 
 class FakeDoorAdapter:
-    def __init__(self, rows=None):
+    def __init__(self, rows=None, result=None):
         self.rows = rows or []
+        self.result = result
+        self.calls = []
 
     async def door_records(self, **kwargs):
-        return {"success": True, "data": self.rows, "metadata": {}}
+        self.calls.append(kwargs)
+        if self.result is not None:
+            return self.result
+        return paged_door_result(self.rows)
 
 
 class FakeEvidenceFetcherWithTools(FakeEvidenceFetcher):
-    def __init__(self, work_orders=None, qc_rows=None, door_rows=None):
+    def __init__(self, work_orders=None, qc_rows=None, door_rows=None,
+                 work_order_result=None, qc_result=None, door_result=None):
         super().__init__()
-        self.work_order_tool = FakeWorkOrderTool(work_orders or [])
-        self.qc_history_tool = FakeQcTool(qc_rows or [])
-        self.legacy_adapter = FakeDoorAdapter(door_rows or [])
+        self.work_order_tool = FakeWorkOrderTool(work_orders or [], work_order_result)
+        self.qc_history_tool = FakeQcTool(qc_rows or [], qc_result)
+        self.legacy_adapter = FakeDoorAdapter(door_rows or [], door_result)
+
+
+def inspection_plan_row(station="A", code="IF20260909001"):
+    """平台工单列表行：orderType 是枚举码，中文类型在 orderTypeStr，站点在 stationCodeStr。"""
+    return {"workingOrderCode": code, "orderType": "Check", "orderTypeStr": "巡检单",
+            "orderTitle": "计划任务单", "stationCodeStr": station, "stationName": "示例站",
+            "createTime": "2026-09-09 09:55:00"}
+
+
+def door_row(person, event_time="2026-09-09 09:54:12", event_id="E1"):
+    """门禁适配器脱敏后的行（_DOOR_SAFE_KEYS）。"""
+    return {"eventId": event_id, "devName": "站房门", "doorName": "前门", "eventTime": event_time,
+            "eventName": "进站", "eventType": 1, "inAndOutType": 1, "personName": person}
+
+
+def _seed_buckets(service, station_codes, day="2026-09-09"):
+    store = service._load_store()
+    store["events"] = [
+        {"event_id": f"alarm:{code}", "site_id": code, "site_name": f"站点{code}",
+         "event_start_time": f"{day}T08:00:00+08:00", "event_end_time": f"{day}T08:00:00+08:00",
+         "clue_tags": [{"tag_id": f"alarm:{code}:alarm", "tag_source": "子站报警", "tag_category": "报警",
+                        "tag_name": "仪器状态超上下限报警", "tag_start_time": f"{day}T08:00:00+08:00"}],
+         "primary_clue_tag": "仪器状态超上下限报警", "clue_count": 1,
+         "event_status": "未研判", "created_at": f"{day}T08:00:00+08:00", "updated_at": f"{day}T08:00:00+08:00"}
+        for code in station_codes
+    ]
+    service._save_store(store)
+
+
+def test_normalize_compliance_tag_reads_platform_order_list_row():
+    # 平台工单列表行：orderType 是枚举码，中文类型在 orderTypeStr。
+    row = {"workingOrderCode": "IF20260909001", "orderType": "Check", "orderTypeStr": "巡检单",
+           "orderTitle": "计划任务单", "stationCodeStr": "3009A"}
+    tag = normalize_compliance_tag(row, source_hint="工单")
+    assert tag is not None
+    assert tag["tag_name"] == "进站记录"
+    assert "IF20260909001" in tag["tag_id"]
+
 
 @pytest.mark.asyncio
 async def test_sync_compliance_clues_attaches_to_matching_bucket(tmp_path):
-    work_orders = [
-        {"workingOrderCode": "WO-001", "orderType": "维修", "orderTitle": "分析仪维修", "stationCode": "A"},
-    ]
+    work_orders = [inspection_plan_row(station="A")]
     evidence = FakeEvidenceFetcherWithTools(work_orders=work_orders)
     service = JiangsuSmartEventService(SameDayAlarmsTool(), data_root=tmp_path, evidence_fetcher=evidence)
-    bucket = {
-        "event_id": "evt-comp", "site_name": "示例站", "site_id": "A",
-        "alarm_time": "2026-09-09T08:00:00+08:00",
-        "event_start_time": "2026-09-09T08:00:00+08:00", "event_end_time": "2026-09-09T08:00:00+08:00",
-        "clue_tags": [], "primary_clue_tag": None, "clue_count": 0,
-        "event_status": "未研判", "created_at": "2026-09-09T08:00:00+08:00", "updated_at": "2026-09-09T08:00:00+08:00",
-    }
-    store = service._load_store()
-    store["events"] = [bucket]
-    service._save_store(store)
+    _seed_buckets(service, ["A"])
 
-    await service.collect_event_evidence("evt-comp")
+    await service.collect_event_evidence("alarm:A")
     result = await service.sync_compliance_clues(date="2026-09-09")
+    assert result["status"] == "synced"
+    assert result["errors"] == []
     assert result["attached"] == 1
     assert result["stations"] == 1
+    assert result["sources"]["工单"] == {"fetched": 1, "matched": 1}
     assert result["evidence"] == {"collected": 1, "failed": 0}
-    assert evidence.fetched == ["evt-comp", "evt-comp"]
-    assert evidence.snapshots[-1]["clue_tags"][0]["tag_name"] == "维修记录"
+    assert evidence.fetched == ["alarm:A", "alarm:A"]
+    assert evidence.snapshots[-1]["clue_tags"][-1]["tag_name"] == "进站记录"
+    assert evidence.snapshots[-1]["primary_clue_tag"] == "仪器状态超上下限报警"
     repeated = await service.sync_compliance_clues(date="2026-09-09")
     assert repeated["evidence"]["collected"] == 0
 
     reloaded = service._load_store()
     reloaded_bucket = reloaded["events"][0]
-    assert len(reloaded_bucket["clue_tags"]) == 1
-    assert reloaded_bucket["clue_tags"][0]["tag_name"] == "维修记录"
+    assert len(reloaded_bucket["clue_tags"]) == 2
+    assert reloaded_bucket["clue_tags"][-1]["tag_name"] == "进站记录"
+    # 挂靠的合规线索不改写主线索与事件名。
+    assert reloaded_bucket["primary_clue_tag"] == "仪器状态超上下限报警"
+
+
+@pytest.mark.asyncio
+async def test_sync_compliance_clues_reads_paged_door_records_per_person(tmp_path):
+    door_rows = [door_row("张三", event_time="2026-09-09 09:54:12", event_id="E1"),
+                 door_row("张三", event_time="2026-09-09 11:20:40", event_id="E2"),
+                 door_row("李四", event_time="2026-09-09 10:05:00", event_id="E3")]
+    evidence = FakeEvidenceFetcherWithTools(door_rows=door_rows)
+    service = JiangsuSmartEventService(SameDayAlarmsTool(), data_root=tmp_path, evidence_fetcher=evidence)
+    _seed_buckets(service, ["A"])
+
+    result = await service.sync_compliance_clues(date="2026-09-09")
+
+    assert result["sources"]["门禁"] == {"fetched": 3, "matched": 2}
+    assert result["attached"] == 2
+    names = sorted(tag["tag_object"] for tag in service._load_store()["events"][0]["clue_tags"]
+                   if tag["tag_source"] == "合规记录")
+    assert names == ["张三", "李四"]
+
+
+@pytest.mark.asyncio
+async def test_sync_compliance_clues_batches_stations_and_uses_tool_time_format(tmp_path):
+    codes = [f"S{index:02d}" for index in range(1, 12)]
+    evidence = FakeEvidenceFetcherWithTools(
+        work_orders=[inspection_plan_row("S11", "IF20260909011")],
+        qc_rows=[{"id": 7, "stationCode": "S01", "qcType": "零点检查", "createTime": "2026-09-09 00:10:00"}],
+    )
+    service = JiangsuSmartEventService(SameDayAlarmsTool(), data_root=tmp_path, evidence_fetcher=evidence)
+    _seed_buckets(service, codes)
+
+    result = await service.sync_compliance_clues(date="2026-09-09")
+
+    # 工具单次最多 10 个站：11 个站要分两批，且不能漏站。
+    for tool in (evidence.work_order_tool, evidence.qc_history_tool):
+        batches = [call["station_codes"] for call in tool.calls]
+        assert [len(batch) for batch in batches] == [10, 1]
+        assert sorted(code for batch in batches for code in batch) == codes
+        assert all(call["start_time"] == "2026-09-09 00:00:00" for call in tool.calls)
+        assert all(call["end_time"] == "2026-09-09 23:59:59" for call in tool.calls)
+    # 不传 order_types 时工具默认只查故障单，巡检等计划工单会被漏掉。
+    assert all(call["order_types"] == [] for call in evidence.work_order_tool.calls)
+    assert sorted(call["station_code"] for call in evidence.legacy_adapter.calls) == codes
+    assert result["attached"] == 1
+    assert result["attached_sites"] == ["S11"]
+    # 自动质控任务名（零点/跨度检查）不在现行关键词规则内：如实计入取数、不挂靠。
+    assert result["sources"]["质控"] == {"fetched": 1, "matched": 0}
+
+
+@pytest.mark.asyncio
+async def test_sync_compliance_clues_reports_source_failures(tmp_path):
+    evidence = FakeEvidenceFetcherWithTools(
+        door_rows=[door_row("张三")],
+        work_order_result={"status": "failed", "success": False, "data": None, "summary": "故障工单查询失败：平台超时"},
+        qc_result={"status": "failed", "success": False, "data": None, "error": "3002A：naive/aware"},
+    )
+    service = JiangsuSmartEventService(SameDayAlarmsTool(), data_root=tmp_path, evidence_fetcher=evidence)
+    _seed_buckets(service, ["A"])
+
+    result = await service.sync_compliance_clues(date="2026-09-09")
+
+    assert result["status"] == "partial"
+    assert result["sources"] == {"门禁": {"fetched": 1, "matched": 1}}
+    assert any(error.startswith("工单：") and "平台超时" in error for error in result["errors"])
+    assert any(error.startswith("质控：") and "naive/aware" in error for error in result["errors"])
+    assert service._load_store()["last_compliance_sync"]["errors"] == result["errors"]
+
+
+@pytest.mark.asyncio
+async def test_sync_compliance_clues_all_sources_failed_is_not_reported_as_synced(tmp_path):
+    # 门禁适配器失败时只带 summary、不带 error（见 JiangsuLegacyEvidenceAdapter.door_records）。
+    evidence = FakeEvidenceFetcherWithTools(
+        work_order_result={"status": "failed", "success": False, "data": None, "summary": "平台不可用"},
+        qc_result={"status": "failed", "success": False, "data": None, "error": "naive/aware"},
+        door_result={"success": False, "status": "failed", "summary": "门禁记录查询失败：超时",
+                     "record_count": 0, "data": None},
+    )
+    service = JiangsuSmartEventService(SameDayAlarmsTool(), data_root=tmp_path, evidence_fetcher=evidence)
+    _seed_buckets(service, ["A"])
+
+    result = await service.sync_compliance_clues(date="2026-09-09")
+
+    assert result["status"] == "failed"
+    assert result["sources"] == {}
+    assert result["attached"] == 0
+    assert sorted(error.split("：", 1)[0] for error in result["errors"]) == ["工单", "质控", "门禁 A"]
 
 
 @pytest.mark.asyncio
 async def test_sync_compliance_clues_skips_missing_buckets(tmp_path):
-    work_orders = [
-        {"workingOrderCode": "WO-002", "orderType": "维修", "orderTitle": "维修", "stationCode": "Z"},
-    ]
+    work_orders = [inspection_plan_row(station="Z")]
     evidence = FakeEvidenceFetcherWithTools(work_orders=work_orders)
     service = JiangsuSmartEventService(SameDayAlarmsTool(), data_root=tmp_path, evidence_fetcher=evidence)
     result = await service.sync_compliance_clues(date="2026-09-09")
@@ -1478,24 +1635,15 @@ async def test_sync_compliance_clues_skips_missing_buckets(tmp_path):
 
 @pytest.mark.asyncio
 async def test_sync_compliance_clues_unmatched_orders_not_attached(tmp_path):
-    work_orders = [
-        {"workingOrderCode": "WO-003", "orderType": "其他", "orderTitle": "随机任务", "stationCode": "A"},
-    ]
+    work_orders = [{"workingOrderCode": "WO-003", "orderType": "Fault", "orderTypeStr": "故障单",
+                    "orderTitle": "随机任务", "stationCodeStr": "A"}]
     evidence = FakeEvidenceFetcherWithTools(work_orders=work_orders)
     service = JiangsuSmartEventService(SameDayAlarmsTool(), data_root=tmp_path, evidence_fetcher=evidence)
-    bucket = {
-        "event_id": "evt-unk", "site_name": "示例站", "site_id": "A",
-        "alarm_time": "2026-09-09T08:00:00+08:00",
-        "event_start_time": "2026-09-09T08:00:00+08:00", "event_end_time": "2026-09-09T08:00:00+08:00",
-        "clue_tags": [], "primary_clue_tag": None, "clue_count": 0,
-        "event_status": "未研判", "created_at": "2026-09-09T08:00:00+08:00", "updated_at": "2026-09-09T08:00:00+08:00",
-    }
-    store = service._load_store()
-    store["events"] = [bucket]
-    service._save_store(store)
+    _seed_buckets(service, ["A"])
 
     result = await service.sync_compliance_clues(date="2026-09-09")
     assert result["attached"] == 0
+    assert result["sources"]["工单"] == {"fetched": 1, "matched": 0}
 
 
 # ---------------------------------------------------------------------------
