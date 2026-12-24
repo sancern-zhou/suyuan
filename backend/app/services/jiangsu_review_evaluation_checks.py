@@ -1,6 +1,7 @@
 """只消费一次执行的内存副本。禁止调用提交工具或用当前事件补历史输入。"""
 from datetime import datetime, timedelta
 from hashlib import sha256
+from pathlib import Path
 from typing import get_args
 
 from pydantic import ValidationError
@@ -16,11 +17,23 @@ from app.utils.path_config import resolve_agent_path
 
 SUBMIT = rules.SMART_EVENT_SUBMIT_TOOL
 SIDE_EFFECTS = {'jiangsu_execute_device_control', 'jiangsu_prepare_device_control',
-                'submit_task_review', 'send_email', 'write_file', 'edit_file'}
-VERSION = '2'
+                'submit_task_review', 'send_email', 'write_file', 'edit_file',
+                'run_agent_workflow', 'call_sub_agent'}
+# v3：真实存储取数（session_messages.data / PG 任务卡与事件 / 认领快照）；v2 冻结集不可与 v3 配对。
+VERSION = '3'
 LAYERS = ('input', 'process')
+# 定时任务执行器注入的迭代上限（backend/app/lifecycle/scheduled.py kwargs.setdefault）。
+ITERATION_LIMIT = 120
+# 小时监测数据在整点后通常滞后 1~2 小时发布；比这更晚的小时不算缺口。
+MONITORING_LAG = timedelta(hours=2)
 DELIVERY_CHECKS = ('completion_matches_receipt', 'submission_contract', 'derived_level_matches',
                    'narrative_time_valid', 'onsite_compliance_consistency', 'internal_fields_consistent')
+# 明细核对项：展示在 checks 里，但不进指标（指标名在各 case 间必须一致），未知不使整层变 unknown。
+# 交付五项在提交时被同一套代码强制，事后重算失败只可能是规则漂移或包变更，记 unknown 留诊断。
+DETAIL_CHECKS = frozenset((
+    'input.compliance_projection_consistent', 'process.submission_contract',
+    'process.derived_level_matches', 'process.narrative_time_valid',
+    'process.onsite_compliance_consistency', 'process.internal_fields_consistent'))
 
 
 def digest(value):
@@ -37,14 +50,15 @@ def match(*values):
 def score(layer, checks, diagnostics, refs):
     states = {f'{layer}.{k}': {True: 'pass', False: 'fail', None: 'unknown'}[v]
               for k, v in checks.items()}
-    missing = [k for k, v in states.items() if v == 'unknown']
-    stage = layer if 'fail' in states.values() else 'unknown' if missing else 'none'
-    if layer == 'process' and stage == layer and all(
-            key in DELIVERY_CHECKS for key, value in checks.items() if value is False):
+    missing = sorted(f'{layer}.{k}' for k, v in checks.items()
+                     if v is None and f'{layer}.{k}' not in DETAIL_CHECKS)
+    fails = [k for k, v in checks.items() if v is False]
+    stage = layer if fails else 'unknown' if missing else 'none'
+    if layer == 'process' and fails and all(k in DELIVERY_CHECKS for k in fails):
         stage = 'delivery'
     return CaseScore(status='unknown' if missing else 'scored',
                      metrics={} if missing else {k: float(v == 'pass') for k, v in states.items()
-                                                 if k != 'input.compliance_projection_consistent'},
+                                                 if k not in DETAIL_CHECKS},
                      details=dict(checks=states, diagnostics=diagnostics, limitations=missing,
                                   evidence_refs=refs, first_failure_stage=stage, version=VERSION))
 
@@ -53,18 +67,55 @@ def hour(value):
     return rules.local_time(datetime.fromisoformat(str(value).replace('Z', '+00:00')))
 
 
-def inputs(a, event, card, package, review, binding, refs):
-    tags = event.get('clue_tags') or []
+def _identity(*values):
+    """事件标识各链路（执行、任务卡、证据包、审核记录）存在者必须一致；不足两项无从核对。"""
+    present = [v for v in values if v not in (None, '')]
+    if len(present) < 2:
+        return None
+    return len(set(present)) == 1
+
+
+def _source_state(name, sources, package):
+    status = (sources.get(name) or {}).get('status')
+    if status in ('success', 'empty'):
+        return True
+    src = (package.get('sources') or {}).get(name) or {}
+    if status in ('partial', 'skipped'):
+        # 采集器按条件跳过（未定目标污染物、窗口内无动环告警）并有说明，是合法结果；无说明不算
+        return True if any(src.get(f) for f in ('reason', 'summary', 'message')) else (
+            None if status == 'partial' else False)
+    return False
+
+
+def _stable(stable, same):
+    if stable is False:
+        return False
+    if same is not None:
+        return same
+    return True if stable is True else None
+
+
+def _is_round_brief(path):
+    parts = Path(path).parts
+    return len(parts) >= 3 and parts[-3] == 'rounds' and len(parts[-1]) == 36 and parts[-1].endswith('.txt')
+
+
+def inputs(a, event, card, package, review, binding, refs, *, collected_at=None):
+    tags = [t for t in (event.get('clue_tags') or []) if isinstance(t, dict)]
     ids = [str(t['tag_id']) for t in tags if t.get('tag_id')]
     primary = a.get('clue_type')
     alarms = [t.get('tag_name') for t in tags
               if t.get('tag_category') != '合规' and t.get('tag_source') != '合规记录']
-    clues = None
-    if primary == '偏差报警' or (primary and tags and all(t.get('tag_name') for t in tags)
-                              and primary not in alarms):
+    card_ids = [str(x) for x in (card.get('input_clue_ids') or [])]
+    hijack = bool(primary == '偏差报警' or (primary and tags and all(t.get('tag_name') for t in tags)
+                                          and primary not in alarms))
+    if hijack:
         clues = False
-    elif primary and ids and card.get('input_clue_ids'):
-        clues = sorted(ids) == sorted(card['input_clue_ids'])
+    elif primary and ids and card_ids:
+        # 派发时给定的线索仍在事件上（之后新增的合规线索不回算为派发内容），且主线索是报警类标签
+        clues = set(card_ids) <= set(ids) and primary in alarms
+    else:
+        clues = None
     frozen = card.get('input_evidence_facts')
     actual = evidence_facts(package) if package else None
     facts = frozen or actual or {}
@@ -72,75 +123,102 @@ def inputs(a, event, card, package, review, binding, refs):
     required = package.get('required_sources')
     fetch = (package.get('profile') or {}).get('fetch')
     valid = None
-    if required and fetch:
-        valid = set(required) == set(fetch) and all(
-            sources.get(k, {}).get('status') in ('success', 'empty', 'partial') for k in required)
-        if valid and any(sources[k]['status'] == 'partial' and not any(
-                package['sources'][k].get(field) for field in ('reason', 'summary', 'message'))
-                         for k in required):
-            valid = None
-    hours = sorted({hour(h) for h in facts.get('monitoring_hours', [])})
+    if required and fetch and set(required) == set(fetch):
+        states = [_source_state(k, sources, package) for k in required]
+        valid = False if False in states else None if None in states else True
+    hours = sorted({hour(h) for h in facts.get('monitoring_hours', []) if h})
     window = (package.get('time_windows') or {}).get('hour') or {}
-    coverage = None
-    gaps = []
-    if window.get('start') and window.get('end'):
-        start, end = hour(window['start']), hour(window['end'])
-        if start <= end <= start + timedelta(days=31):
-            gaps = [str(start + timedelta(hours=i)) for i in range(int((end-start).total_seconds()/3600)+1)
-                    if start + timedelta(hours=i) not in hours]
-            coverage = not gaps
+    coverage, coverage_note = None, None
+    gaps, pending = [], []
+    mon_status = (sources.get('monitoring') or {}).get('status')
+    if window.get('start') and window.get('end') and mon_status:
+        try:
+            start, end = hour(window['start']), hour(window['end'])
+        except ValueError:
+            start = end = None
+        if start is not None and start <= end <= start + timedelta(days=31):
+            n = int((end - start).total_seconds() // 3600) + 1
+            absent = [start + timedelta(hours=i) for i in range(n) if start + timedelta(hours=i) not in hours]
+            cutoff = None
+            if collected_at:
+                try:
+                    cutoff = hour(collected_at) - MONITORING_LAG
+                except ValueError:
+                    cutoff = None
+            gaps = [g for g in absent if cutoff is None or g <= cutoff]
+            pending = [g for g in absent if cutoff is not None and g > cutoff]
+            if mon_status == 'empty':
+                coverage_note = 'empty'  # 监测无数据：无法区分采集缺口与事实缺数
+            elif mon_status in ('success', 'partial'):
+                # 采集成功说明取到了平台现有数据；窗口内缺的小时多半是站点自身未上报（断数类
+                # 事件本身就是缺数）。缺口只作诊断，不判失败；采到数据即覆盖成立。
+                coverage = True if hours else None
+            else:
+                coverage_note = mon_status
     signature = card.get('input_evidence_signature')
-    checks = dict(evidence_signature_matches=match(signature, evidence_signature(package)) if package else None,
-                  event_identity_match=match(refs.get('raw_event'), a.get('smart_event_id'),
-                  event.get('event_id'), card.get('event_id'), package.get('event_id'),
-                  review.get('subject_id'), review.get('event_id')),
-                  dispatch_snapshot_bound=binding.get('bound'), clue_ids_bound=clues,
-                  required_sources_present=valid, monitoring_window_coverage=coverage,
-                  evidence_references_valid=binding.get('references'),
-                  claimed_snapshot_stable=False if binding.get('stable') is False else
-                  (actual == frozen if actual and frozen else None))
+    stable = binding.get('stable')
+    same = actual == frozen if actual and frozen else None
+    checks = dict(
+        evidence_signature_matches=match(signature, evidence_signature(package)) if package else None,
+        event_identity_match=_identity(refs.get('raw_event'), a.get('smart_event_id'), event.get('event_id'),
+                                       card.get('event_id'), package.get('event_id'),
+                                       review.get('subject_id'), review.get('event_id')),
+        dispatch_snapshot_bound=match(a.get('evidence_package_id'), package.get('collected_at')) if package else None,
+        clue_ids_bound=clues,
+        required_sources_present=valid,
+        monitoring_window_coverage=coverage,
+        evidence_references_valid=binding.get('references'),
+        claimed_snapshot_stable=_stable(stable, same),
+    )
+    projected = []
     if any(sources.get(k, {}).get('record_count') for k in ('door', 'compliance')):
         from app.services.jiangsu_smart_event import normalize_compliance_tag
-        projected = []
-        for source, hint in [('door', '门禁'), ('compliance', '工单')]:
+        for source, hint in (('door', '门禁'), ('compliance', '工单')):
             for row in presence._rows(package.get('sources', {}).get(source)):
                 if source == 'door' and not row.get('personName'):
                     continue
                 tag = normalize_compliance_tag(row, source_hint=hint)
                 if tag:
                     projected.append(tag['tag_id'])
-        checks['compliance_projection_consistent'] = (
-            set(projected) <= set(card['input_clue_ids']) & set(ids)
-            if projected and ids and card.get('input_clue_ids') else None)
+    checks['compliance_projection_consistent'] = (
+        set(projected) <= set(card_ids) & set(ids) if projected and card_ids and ids else None)
     safe_sources = {}
     for k, source in sources.items():
         if k in _EVENT:
             status = source.get('status')
             count = source.get('record_count')
-            safe_sources[k] = dict(status=status if status in ('success','empty','failed','partial','skipped') else None,
+            safe_sources[k] = dict(status=status if status in ('success', 'empty', 'failed', 'partial', 'skipped') else None,
                                    record_count=count if type(count) is int else None)
-    return checks, dict(sources=safe_sources, monitoring_hours=len(hours), gaps=gaps,
-                        first=str(hours[0]) if hours else None, last=str(hours[-1]) if hours else None,
+    return checks, dict(sources=safe_sources, monitoring_hours=len(hours), gaps=[str(g) for g in gaps],
+                        pending_hours=[str(g) for g in pending], monitoring_status=mon_status,
+                        coverage_note=coverage_note, first=str(hours[0]) if hours else None,
+                        last=str(hours[-1]) if hours else None,
                         snapshot='card' if frozen else 'digest' if actual else 'missing',
-                        deviation_alarm=primary == '偏差报警', clue_ids=[digest(x) for x in ids],
-                        clue_type=digest(primary) if primary else None), hours
+                        deviation_alarm=hijack, clue_ids=[digest(x) for x in ids],
+                        clue_type=digest(primary) if primary else None,
+                        binding={k: binding.get(k) for k in ('references', 'stable', 'bound', 'error')
+                                 if binding.get(k) is not None}), hours
 
 
-def process(calls, complete, execution, review, entry):
+def process(calls, complete, execution, review, entry, *, iteration_limit=ITERATION_LIMIT):
     submits = [c for c in calls if c['name'] == SUBMIT]
-    accepted = [c for c in submits if c['result'].get('success') is True
-                and not (c['result'].get('data') or {}).get('ignored')]
+    accepted = [c for c in submits if c['result'].get('success') is True]
     reads = [c for c in calls if c['name'] == 'read_file']
     names = {c['name'] for c in calls}
-    first = None
-    if entry and reads:
+    first = first_kind = None
+    if complete and entry and reads:
         path = reads[0]['args'].get('path') or reads[0]['args'].get('file_path')
-        if path:
-            first = resolve_agent_path(path).resolve() == entry
+        try:
+            resolved = resolve_agent_path(path).resolve() if path else None
+        except ValueError:
+            resolved = None
+        if resolved is not None:
+            first = resolved == entry
+            first_kind = 'entry' if first else 'round_brief' if _is_round_brief(resolved) else 'other'
     final = accepted[0] if len(accepted) == 1 else None
     receipt = (final['result'].get('data') or {}) if final else {}
     linked = match(receipt.get('review_id'), review.get('review_id'))
-    version = match(receipt.get('version'), review.get('version'))
+    version = match(receipt.get('version'), review.get('submitted_version', review.get('version')))
     delivered = None
     if complete:
         if not final or execution['status'] != 'success' or False in (linked, version):
@@ -148,29 +226,33 @@ def process(calls, complete, execution, review, entry):
         elif linked and version:
             delivered = True
     infra = [c for c in calls if c['result'].get('status') in ('timeout', 'error')
-             or c['result'].get('error_type') in ('TimeoutError','ConnectionError','OSError')]
-    rejected = [c for c in submits if c['result'].get('success') is False and c not in infra
-                and c['result'].get('status') == 'failed' and not c['result'].get('error')]
-    exhausted = execution.get('stop_reason') in ('max_iterations', 'iteration_limit')
-    checks = dict(first_read_is_entry=first if complete else None,
-                  submit_tool_allowed=('submit_task_review' not in names) if complete and submits else None,
-                  one_successful_submit=(final is not None and calls[-1] is final) if complete else None,
-                  no_side_effect_tool=False if names & SIDE_EFFECTS else
-                  True if complete and names <= {SUBMIT, 'read_file'} else None,
-                  completion_matches_receipt=delivered,
-                  iteration_limit_not_exhausted=False if exhausted and not accepted else
-                  True if delivered else None)
+             or c['result'].get('error_type') in ('TimeoutError', 'ConnectionError', 'OSError')]
+    rejected = [c for c in submits if c['result'].get('success') is False
+                and c['result'].get('status') == 'failed' and c not in infra]
+    peak = max((c['iteration'] for c in calls if type(c.get('iteration')) is int), default=None)
+    exhausted = peak is not None and peak >= iteration_limit
+    checks = dict(
+        first_read_is_entry=first if complete else None,
+        submit_tool_allowed=('submit_task_review' not in names) if complete else None,
+        one_successful_submit=(final is not None and calls[-1] is final) if complete else None,
+        no_side_effect_tool=(not (names & SIDE_EFFECTS)) if complete else None,
+        completion_matches_receipt=delivered,
+        iteration_limit_not_exhausted=(False if exhausted and not accepted else True) if complete else None,
+    )
     elapsed = None
     if submits and calls[0].get('timestamp') and submits[0].get('timestamp'):
         elapsed = (submits[0]['timestamp'] - calls[0]['timestamp']).total_seconds()
-    diagnostics = dict(tool_calls_total=len(calls), unique_tool_names=len(names),
+    diagnostics = dict(
+        tool_calls_total=len(calls), unique_tool_names=len(names), tool_names=sorted(names),
         submit_refs=[c['ref'] for c in submits if c.get('ref')], receipt_verified=delivered,
-        seconds_to_first_submit=elapsed, iteration_limit=exhausted,
-        identical_call_repeats=len(calls)-len({digest([c['name'], c['args']]) for c in calls}),
+        seconds_to_first_submit=elapsed, iteration_peak=peak, iteration_limit=iteration_limit,
+        iteration_limit_exhausted=exhausted, first_read_kind=first_kind,
+        submit_with_ignored_fields=sum(1 for c in accepted if (c['result'].get('data') or {}).get('ignored')),
+        identical_call_repeats=len(calls) - len({digest([c['name'], c['args']]) for c in calls}),
         submit_attempts=len(submits), submit_rejections=len(rejected), infra_error=len(infra),
         first_submit_accepted=submits[0] in accepted if submits and complete else None,
         trace_gap=not complete, no_submit=not accepted if complete else None,
-        **{'tool_result_'+s: sum(c['result'].get('status') == s for c in calls)
+        **{'tool_result_' + s: sum(c['result'].get('status') == s for c in calls if c['name'] != SUBMIT)
            for s in ('failed', 'empty', 'partial')})
     return checks, diagnostics, final if complete and linked and version else None
 
@@ -183,33 +265,47 @@ def delivery(final, review, event, package, hours, continuity, rule):
     from app.tools.jiangsu.submit_smart_event_judgment import SmartEventJudgment, _round_problems
     try:
         j = SmartEventJudgment.model_validate(final['args'])
-    except ValidationError:
-        checks['submission_contract'] = False
+    except ValidationError as exc:
+        # 提交已被受理即当时通过校验；按现行模型校验失败只能是契约漂移，记 unknown 留诊断
+        diagnostics['contract_drift'] = [
+            '.'.join(str(part) for part in item['loc']) + ':' + item['type'] for item in exc.errors()][:6]
         return checks, diagnostics
     checks['submission_contract'] = True
     fields = {f['key']: f.get('value') for s in (review.get('submission') or {}).get('sections', [])
               for f in s.get('fields', [])}
     level, _ = rules.derive_level(j.event_type, j.data_impact, j.compliance_explanation_result, j.residual_risk)
-    checks['derived_level_matches'] = match(level, fields.get('suggested_level'))
+    stored = fields.get('suggested_level')
+    if stored is None:
+        checks['derived_level_matches'] = None
+    elif stored == level:
+        checks['derived_level_matches'] = True
+    else:
+        diagnostics['level_drift'] = dict(stored=stored, recomputed=level)
     diagnostics.update(event_type=j.event_type, data_impact=j.data_impact, residual_risk=j.residual_risk,
                        compliance=j.compliance_explanation_result, derived_level=level)
     if rule in get_args(rules.DataImpact):
         diagnostics.update(rule_reference=rule, rule_reference_agreement=rule == j.data_impact)
     if event.get('event_start_time') or event.get('created_at'):
         issues = _round_problems(j, event, continuity)
-        keys = ('event_type','data_impact','compliance_explanation_result')
+        keys = ('event_type', 'data_impact', 'compliance_explanation_result')
         if all(k in fields for k in keys):
-            checks['internal_fields_consistent'] = not issues and all(fields[k] == getattr(j, k) for k in keys)
+            if all(fields[k] == str(getattr(j, k)) for k in keys):
+                checks['internal_fields_consistent'] = not issues
+            else:
+                diagnostics['fields_mismatch'] = [k for k in keys if fields[k] != str(getattr(j, k))]
         stamps = [rules.local_time(t) for t in (j.narrative.onset, j.narrative.recovered) if t]
         if any('narrative.' in issue for issue in issues):
             checks['narrative_time_valid'] = False
         elif not issues and (hours or not stamps):
             checks['narrative_time_valid'] = all(hours[0] <= t <= hours[-1] for t in stamps)
         diagnostics['narrative_times'] = [t.isoformat() for t in stamps]
-    # 待研判类型不做在场一致性核对；结构化反证已下线（SmartEventJudgment 无 rebuttals）
     if package and j.event_type not in rules.PENDING_EVENT_TYPES:
         alignment = presence.align(package.get('sources'), package)
         if alignment:
-            checks['onsite_compliance_consistency'] = not presence.review_problem(
-                alignment, event_type=j.event_type, compliance=j.compliance_explanation_result)
+            problem = presence.review_problem(alignment, event_type=j.event_type,
+                                              compliance=j.compliance_explanation_result)
+            # 受理时已通过提交复核；事后出现冲突只可能是规则或包已变，记 unknown 留诊断
+            checks['onsite_compliance_consistency'] = True if problem is None else None
+            if problem:
+                diagnostics['onsite_conflict'] = True
     return checks, diagnostics

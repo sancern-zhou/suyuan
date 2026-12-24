@@ -11,6 +11,11 @@ from app.services.jiangsu_smart_event_store import JiangsuEventPackages, encoded
 from app.utils.path_config import get_data_registry, resolve_agent_path
 
 
+def _db_mode():
+    from app.services.jiangsu_smart_event_db import smart_event_db_enabled
+    return smart_event_db_enabled()
+
+
 def package_for(root, event_id, attrs, payload, card):
     binding = {}
     ref = attrs.get('evidence_package_path')
@@ -23,77 +28,77 @@ def package_for(root, event_id, attrs, payload, card):
                 or not index.parent.name.startswith('evidence-')
                 or (payload.get('evidence_package_path') and
                     resolve_agent_path(payload['evidence_package_path']).resolve() != index)):
-            return {}, {'bound': False}, None
+            return {}, {'bound': False, 'references': False, 'error': 'path'}, None
         package = json.loads(index.read_text(encoding='utf-8'))
-        if package.get('event_id') != event_id:
-            return {}, {'bound': False, 'references': False}, None
-        for name, source in package['sources'].items():
+        if not isinstance(package, dict) or package.get('event_id') != event_id:
+            return {}, {'bound': False, 'references': False, 'error': 'identity'}, None
+        for name, source in (package.get('sources') or {}).items():
             path = (index.parent / 'sources' / source_file_name(name)).resolve()
             if path.parent != index.parent / 'sources':
-                return {}, {'references': False}, None
+                return {}, {'references': False, 'error': 'source_path'}, None
             if path.exists():
                 data = json.loads(path.read_text(encoding='utf-8'))
                 if data.get('event_id') != event_id or data.get('source') != name:
-                    return {}, {'references': False}, None
+                    return {}, {'references': False, 'error': 'source_identity'}, None
                 source['data'] = data['data']
         guide = package.pop('digest', None)
         package.pop('persisted_path', None)
         fingerprint = sha256(encoded(package)).hexdigest()
         if index.parent.name != 'evidence-' + fingerprint:
-            return {}, {'stable': False, 'bound': False}, None
+            # 目录名是写盘时的包摘要；不一致说明包被改动或外置来源缺失
+            return {}, {'stable': False, 'bound': False, 'references': False, 'error': 'digest'}, None
         binding.update(references=True, stable=True, digest=fingerprint)
-        if card and attrs.get('smart_event_dispatch_token'):
-            binding['bound'] = checks.match(attrs.get('evidence_package_id'), package.get('collected_at'))
+        binding['bound'] = checks.match(attrs.get('evidence_package_id'), package.get('collected_at'))
         entry = None
         if guide:
             candidate = resolve_agent_path(guide[0]['path']).resolve()
             if candidate.parent == index.parent and candidate.name == 'digest-00-index.txt' and candidate.is_file():
                 entry = candidate
         return package, binding, entry
-    except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError):
-        return {}, {'references': False}, None
+    except FileNotFoundError:
+        return {}, {'bound': False, 'references': False, 'error': 'missing'}, None
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return {}, {'bound': False, 'references': False, 'error': 'json'}, None
+    except ValueError:
+        return {}, {'bound': False, 'references': False, 'error': 'path'}, None
+    except (OSError, KeyError, IndexError, TypeError, AttributeError) as exc:
+        # 结构假设不成立是评测器无法解析，不是被测失败
+        return {}, {'bound': None, 'references': None, 'error': type(exc).__name__}, None
 
 
 def trace(messages):
+    """从 session_messages 的结构化 data 还原工具调用；content 列只是展示文本，不参与解析。"""
     calls = {}
     gap = False
     for message in messages:
-        blocks = message['content']
-        if not isinstance(blocks, list):
-            blocks = [blocks] if isinstance(blocks, dict) else []
-        if message.get('msg_type') in ('tool_use','tool_result','action','observation') and not blocks:
+        kind = message.get('msg_type')
+        if kind not in ('tool_use', 'tool_result'):
+            continue
+        data = message.get('data')
+        if not isinstance(data, dict):
             gap = True
-        for block in blocks:
-            if not isinstance(block, dict):
+            continue
+        if kind == 'tool_use':
+            key = data.get('tool_use_id')
+            if not key or key in calls:
+                gap = True
                 continue
-            if block.get('type') == 'tool_use':
-                key = block.get('id')
-                if not key or key in calls:
-                    gap = True
-                    continue
-                calls[key] = dict(name=block.get('name'), args=block.get('input') or {}, result={},
-                                  ref=checks.digest(key), timestamp=message.get('timestamp'))
-            if block.get('type') == 'tool_result':
-                call = calls.get(block.get('tool_use_id'))
-                if not call or call['result']:
-                    gap = True
-                    continue
-                value = block.get('content')
-                call['content_ref'] = checks.digest(value)
-                if isinstance(value, list) and value:
-                    value = value[0].get('text')
-                if isinstance(value, str):
-                    try:
-                        value = json.loads(value)
-                    except ValueError:
-                        value = None
-                if not isinstance(value, dict) or not value:
-                    if call['name'] == checks.SUBMIT:
-                        gap = True
-                    value = {'status': 'error' if block.get('is_error') else 'opaque'}
-                if call['name'] == checks.SUBMIT and type(value.get('success')) is not bool:
-                    gap = True
-                call['result'] = value
+            calls[key] = dict(name=data.get('tool_name'), args=data.get('input') if isinstance(data.get('input'), dict) else {},
+                              result={}, ref=checks.digest(key), timestamp=message.get('timestamp'),
+                              iteration=data.get('iteration'))
+            continue
+        call = calls.get(data.get('tool_use_id'))
+        if not call or call['result']:
+            gap = True
+            continue
+        value = data.get('result')
+        if not isinstance(value, dict) or not value:
+            if call['name'] == checks.SUBMIT:
+                gap = True
+            value = {'status': 'error' if data.get('is_error') else 'opaque'}
+        if call['name'] == checks.SUBMIT and type(value.get('success')) is not bool:
+            gap = True
+        call['result'] = value
     return list(calls.values()), bool(calls) and not gap and all(c['result'] for c in calls.values())
 
 
@@ -126,35 +131,53 @@ def feedback_for(review, card, outcomes, row):
     return signals
 
 
-def observe(row, cards, reviews, messages, root, outcomes=()):
+def _submitted(review):
+    """审核记录 version 会随人工确认/退回 +1；按提交时的版本核对回执，身份不随反馈变化。"""
+    if not review:
+        return {}
+    version = review.get('version')
+    operations = [op for op in (review.get('operations') or []) if isinstance(op, dict)]
+    if type(version) is int and version > len(operations):
+        return {**review, 'submitted_version': version - len(operations)}
+    return review
+
+
+def observe(row, cards, reviews, messages, root, outcomes=(), *, claim=None, event=None):
     execution = row['data']
     attrs = execution.get('event_attributes') or {}
-    payload = (execution.get('event_snapshot') or {}).get('payload') or {}
-    event = payload.get('smart_event') or {}
     token = attrs.get('smart_event_dispatch_token')
     card = cards.get((attrs.get('smart_event_task_id'), token), {}) if token else {}
-    review = reviews[0] if len(reviews) == 1 else {}
+    snapshot = None
+    if (claim and claim.execution_id == row['execution_id']
+            and (claim.event_snapshot or {}).get('event_id') == row['event_id']):
+        snapshot = claim.event_snapshot
+    payload = (snapshot or {}).get('payload') or {}
+    dispatched = payload.get('smart_event') if isinstance(payload.get('smart_event'), dict) else None
+    event_ctx = dispatched or event or {}
+    review = _submitted(reviews[0] if len(reviews) == 1 else {})
     event_id = row['event_id']
     package, binding, entry = package_for(root, event_id, attrs, payload, card)
     calls, complete = trace(messages)
     refs = {k: checks.digest(v) for k, v in dict(event=event_id, execution=row['execution_id'],
             session=row['session_id'], dispatch=token, review=review.get('review_id'),
             task=attrs.get('smart_event_task_id'), signature=card.get('input_evidence_signature')).items() if v}
-    refs.update(version=review.get('version'), package=binding.get('digest'))
+    refs.update(version=review.get('submitted_version', review.get('version')), package=binding.get('digest'))
     if row.get('completed_at'):
         refs['completed_at'] = row['completed_at'].isoformat()
-    inp, facts, hours = checks.inputs(attrs, event, card, package, review, binding, {'raw_event':event_id})
+    inp, facts, hours = checks.inputs(attrs, event_ctx, card, package, review, binding, {'raw_event': event_id},
+                                      collected_at=package.get('collected_at'))
     context_checks, context = context_quality(row['session_id'], calls)
     inp.update(context_checks)
-    facts['context'] = context
-    proc, diagnostic, final = checks.process(calls, complete, {**execution, 'status':row['status']}, review, entry)
+    facts.update(context=context, event_source='claim' if snapshot else 'store' if event else 'missing',
+                 card_bound=bool(card), entry_found=entry is not None)
+    proc, diagnostic, final = checks.process(calls, complete, {**execution, 'status': row['status']}, review, entry)
     diagnostic['execution_status'] = row['status'] if row['status'] in (
         'success', 'failed', 'timeout', 'cancelled', 'partial') else 'unknown'
     if type(row.get('duration_seconds')) in (int, float) and row['duration_seconds'] >= 0:
         diagnostic['duration_seconds'] = row['duration_seconds']
     diagnostic['usage'] = context.get('usage')
-    delivery, output = checks.delivery(final, review, event, package, hours, payload.get('continuity_context'),
-                                       event.get('system_data_impact'))
+    delivery, output = checks.delivery(final, review, event_ctx, package, hours,
+                                       payload.get('continuity_context'), event_ctx.get('system_data_impact'))
     proc.update(delivery)
     diagnostic['delivery'] = output
     feedback = feedback_for(review, card, outcomes, row)
@@ -175,51 +198,83 @@ async def _page(after, limit):
                   E.duration_seconds).where(
         E.task_id == task, E.completed_at.is_not(None), E.execution_id > after)
     async with session_db_session() as db:
-        rows = (await db.execute(stmt.order_by(E.execution_id).limit(limit))).mappings().all()
+        rows = [dict(r) for r in (await db.execute(stmt.order_by(E.execution_id).limit(limit))).mappings()]
         if not rows:
-            return [], {}, {}
+            return [], {}, {}, {}, {}
         sessions = [r['session_id'] for r in rows if r['session_id']]
         messages = defaultdict(list)
         from sqlalchemy import func
         unique = select(E.session_id).where(E.session_id.in_(sessions)).group_by(E.session_id).having(func.count() == 1)
-        query = select(M.session_id, M.msg_type, M.content, M.timestamp).where(M.session_id.in_(unique)).order_by(
+        query = select(M.session_id, M.msg_type, M.content, M.data, M.timestamp).where(M.session_id.in_(unique)).order_by(
             M.session_id, M.sequence_number, M.id)
         for m in (await db.execute(query)).mappings():
-            messages[m['session_id']].append(m)
+            messages[m['session_id']].append(dict(m))
     reviews = defaultdict(list)
+    cards, events = {}, {}
     async with bridge_session() as db:
         query = select(R.review_id, R.version, R.execution_id, R.event_id, R.subject_id, R.submission,
                        R.operations, R.human_decision, R.history, R.data_impact).where(
             R.task_id == task, R.event_id.in_([r['event_id'] for r in rows]))
         for review in (await db.execute(query)).mappings():
-            for version in [review, *(review['history'] or [])]:
+            for version in [dict(review), *(review['history'] or [])]:
                 reviews[version.get('execution_id')].append(version)
-    return rows, reviews, messages
+        if _db_mode():
+            from app.db.models.jiangsu_smart_event_db import SmartEventDB, SmartEventTaskDB
+            event_ids = sorted({r['event_id'] for r in rows if r['event_id']})
+            task_q = select(SmartEventTaskDB.data).where(SmartEventTaskDB.event_id.in_(event_ids))
+            for (data,) in (await db.execute(task_q)).all():
+                card = dict(data) if isinstance(data, dict) else {}
+                cards[(card.get('task_id'), card.get('dispatch_token'))] = card
+            event_q = select(SmartEventDB.event_id, SmartEventDB.data).where(SmartEventDB.event_id.in_(event_ids))
+            for event_id, data in (await db.execute(event_q)).all():
+                if isinstance(data, dict):
+                    events[event_id] = dict(data)
+    return rows, reviews, messages, cards, events
 
 
 def history():
     from app.db.sync_bridge import run_db
+    from app.scheduled_tasks.storage.event_claim_storage import EventClaimStorage
     root = (get_data_registry() / 'jiangsu_smart_events').resolve()
-    manifest = JiangsuEventPackages(root / 'store.json').read_manifest()
-    cards = {(c.get('task_id'), c.get('dispatch_token')):c for c in manifest.get('tasks', [])}
-    outcomes = defaultdict(list)
-    for card in manifest.get('tasks', []):
-        continuity = card.get('continuity') or {}
-        item = continuity.get('feedback') or {}
-        if (continuity.get('base_task_id') and item.get('source') == 'platform_sync'
-                and item.get('work_order_code') and item.get('submitted_at')):
-            outcomes[card.get('event_id'), continuity['base_task_id']].append(item)
+    db_mode = _db_mode()
+    file_cards = {}
+    if not db_mode:
+        manifest = JiangsuEventPackages(root / 'store.json').read_manifest()
+        file_cards = {(c.get('task_id'), c.get('dispatch_token')): c
+                      for c in manifest.get('tasks', []) if isinstance(c, dict)}
+    claims = EventClaimStorage()
     after = ''
     while True:
-        rows, reviews, messages = run_db(_page(after, 25))
+        rows, reviews, messages, cards, events = run_db(_page(after, 25))
         if not rows:
             break
+        if not db_mode:
+            cards = file_cards
+            try:
+                for item in JiangsuEventPackages(root / 'store.json').load(
+                        event_ids={r['event_id'] for r in rows if r['event_id']}).get('events', []):
+                    if isinstance(item, dict) and item.get('event_id'):
+                        events[item['event_id']] = item
+            except (OSError, ValueError, KeyError, TypeError):
+                pass
+        outcomes = defaultdict(list)
+        for card in cards.values():
+            continuity = card.get('continuity') or {}
+            item = continuity.get('feedback') or {}
+            if (continuity.get('base_task_id') and item.get('source') == 'platform_sync'
+                    and item.get('work_order_code') and item.get('submitted_at')):
+                outcomes[card.get('event_id'), continuity['base_task_id']].append(item)
         for row in rows:
             after = row['execution_id']
             try:
+                claim = claims.get(_TASK['event'], row['event_id']) if row['event_id'] else None
+            except Exception:
+                claim = None
+            try:
                 task = (row['data'].get('event_attributes') or {}).get('smart_event_task_id')
                 yield observe(row, cards, reviews.get(after, []), messages.get(row['session_id'], []), root,
-                              outcomes.get((row['event_id'], task), ()))
+                              outcomes.get((row['event_id'], task), ()),
+                              claim=claim, event=events.get(row['event_id']))
             except Exception as exc:
-                yield dict(id=checks.digest(['execution', after]), refs={'execution':checks.digest(after)},
+                yield dict(id=checks.digest(['execution', after]), refs={'execution': checks.digest(after)},
                            feedback=[], error=type(exc).__name__)
