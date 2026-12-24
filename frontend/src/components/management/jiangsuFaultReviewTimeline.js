@@ -672,35 +672,36 @@ export function faultNarrativeByNode(sections = [], events = []) {
 export function faultNodeIcon(node = {}) {
   const id = String(node.id || '')
   const title = String(node.title || '')
-  if (id.startsWith('chain:fault:')) return { kind: 'fault', icon: '⚡', label: '故障开始' }
-  if (id.startsWith('chain:fix_start:')) return { kind: 'fix-start', icon: '🔧', label: '运维填报开始' }
-  if (id.startsWith('chain:fix_end:')) return { kind: 'fix-end', icon: '✔', label: '运维填报结束' }
-  if (id.startsWith('chain:recovered:')) return { kind: 'recovered', icon: '📈', label: '数据恢复' }
+  // icon 取智能事件同款的线性 SVG 键（SMART_EVENT_ICON_PATHS），两条时间线共用同一套形状
+  if (id.startsWith('chain:fault:')) return { kind: 'fault', icon: 'zap', label: '故障开始' }
+  if (id.startsWith('chain:fix_start:')) return { kind: 'fix-start', icon: 'wrench', label: '运维填报开始' }
+  if (id.startsWith('chain:fix_end:')) return { kind: 'fix-end', icon: 'check', label: '运维填报结束' }
+  if (id.startsWith('chain:recovered:')) return { kind: 'recovered', icon: 'trending', label: '数据恢复' }
   if (node.kind === 'qc') {
     return node.outcome === 'fail'
-      ? { kind: 'qc-fail', icon: '✕', label: '质控不合格' }
-      : { kind: 'qc', icon: '✓', label: '质控合格' }
+      ? { kind: 'qc-fail', icon: 'x', label: '质控不合格' }
+      : { kind: 'qc', icon: 'check', label: '质控合格' }
   }
-  if (node.kind === 'alarm') return { kind: 'alarm', icon: '⚠', label: '站房/设备告警' }
-  if (node.kind === 'door') return { kind: 'door', icon: '🚪', label: '门禁记录' }
-  if (node.kind === 'video') return { kind: 'video', icon: '📷', label: '安防告警' }
-  if (id === 'closed' || /办结|完结/.test(title)) return { kind: 'closed', icon: '🏁', label: '省中心审核' }
-  if (id === 'created' || /创建|建单/.test(title)) return { kind: 'created', icon: '📄', label: '创建工单' }
-  if (/复测|恢复|复核/.test(title)) return { kind: 'retest', icon: '🔍', label: '运维审核' }
-  return { kind: 'fix', icon: '🛠', label: '运维填报' }
+  if (node.kind === 'alarm') return { kind: 'alarm', icon: 'alert', label: '站房/设备告警' }
+  if (node.kind === 'door') return { kind: 'door', icon: 'door', label: '门禁记录' }
+  if (node.kind === 'video') return { kind: 'video', icon: 'video', label: '安防告警' }
+  if (id === 'closed' || /办结|完结/.test(title)) return { kind: 'closed', icon: 'archive', label: '省中心审核' }
+  if (id === 'created' || /创建|建单/.test(title)) return { kind: 'created', icon: 'clipboard', label: '创建工单' }
+  if (/复测|恢复|复核/.test(title)) return { kind: 'retest', icon: 'table', label: '运维审核' }
+  return { kind: 'fix', icon: 'wrench', label: '运维填报' }
 }
 
 // 事件带标题行的图例：脉络节点的图标与简称（与工单流程的节点定义一致；告警/质控在「更多事件」里，不占这行）
 export const FAULT_NODE_LEGEND = [
-  { kind: 'fault', icon: '⚡', short: '故障开始' },
-  { kind: 'created', icon: '📄', short: '创建工单' },
-  { kind: 'fix-start', icon: '🔧', short: '运维填报开始' },
-  { kind: 'fix-end', icon: '✔', short: '运维填报结束' },
-  { kind: 'recovered', icon: '📈', short: '数据恢复' },
-  { kind: 'retest', icon: '🔍', short: '运维审核' },
-  { kind: 'closed', icon: '🏁', short: '省中心审核' },
-  { kind: 'door', icon: '🚪', short: '门禁记录' },
-  { kind: 'video', icon: '📷', short: '安防告警' },
+  { kind: 'fault', icon: 'zap', short: '故障开始' },
+  { kind: 'created', icon: 'clipboard', short: '创建工单' },
+  { kind: 'fix-start', icon: 'wrench', short: '运维填报开始' },
+  { kind: 'fix-end', icon: 'check', short: '运维填报结束' },
+  { kind: 'recovered', icon: 'trending', short: '数据恢复' },
+  { kind: 'retest', icon: 'table', short: '运维审核' },
+  { kind: 'closed', icon: 'archive', short: '省中心审核' },
+  { kind: 'door', icon: 'door', short: '门禁记录' },
+  { kind: 'video', icon: 'video', short: '安防告警' },
 ]
 
 // 默认聚焦视野：故障开始 → 数据恢复。没有明确故障开始时（如质控跨度不合格单），从第一个

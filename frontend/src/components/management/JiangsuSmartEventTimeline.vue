@@ -267,12 +267,12 @@ import { authFetch } from '@/auth/http'
 import JiangsuTimelineCollaboration from './JiangsuTimelineCollaboration.vue'
 import { useTimelineCollaboration } from './jiangsuTimelineCollaboration.js'
 import { useCalloutHeights } from './jiangsuCalloutHeights.js'
-import { computed, h, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import JiangsuFaultReviewPlot from './JiangsuFaultReviewPlot.vue'
+import { TimelineNodeIcon as NodeIcon } from './jiangsuTimelineNodeIcon.js'
 import { faultWeatherTracks, layoutCallouts, MARKER_ROW } from './jiangsuFaultReviewTimeline.js'
 import { fmtClock, fmtDayClock, fmtDuration, fmtSpanFull, toTime } from './jiangsuWorkOrderTimeline.js'
 import {
-  SMART_EVENT_ICON_PATHS,
   buildSmartEventNodes,
   foldPopupNodes,
   smartEventCallouts,
@@ -373,20 +373,8 @@ const skippedText = computed(() => !range.value ? ''
   : tracks.value.main.length || restTracks.value.length ? ''
     : sources.value.monitoring?.status === 'success' ? '本日设备未返回小时观测，时序图无曲线可画' : '未采集本站小时监测数据')
 const iconOf = smartEventNodeIcon
-// 节点图标：单色线性 SVG（currentColor 描边），形状随 icon 键取自 SMART_EVENT_ICON_PATHS，
-// 颜色随节点类型的 data-kind 配色走（图例、节点、浮窗共用同一套形状）
-const NodeIcon = props => h('svg', {
-  viewBox: '0 0 24 24',
-  class: 'sev-event-icon',
-  'data-kind': props.kind,
-  'aria-hidden': 'true',
-  fill: 'none',
-  stroke: 'currentColor',
-  'stroke-width': 2,
-  'stroke-linecap': 'round',
-  'stroke-linejoin': 'round',
-}, [h('path', { d: SMART_EVENT_ICON_PATHS[props.icon] || SMART_EVENT_ICON_PATHS.dot })])
-NodeIcon.props = { icon: { type: String, required: true }, kind: String }
+// 节点图标：单色线性 SVG（currentColor 描边），形状随节点类型取自 SMART_EVENT_ICON_PATHS，
+// 颜色随 data-kind 配色走（图例、节点、浮窗共用同一套形状）；组件与工单时间线共用（NodeIcon 由共享模块导入）
 const rowHeight = computed(() => {
   const rows = Math.max(visibleTracks.value.length, 1)
   return Math.max(rows > 4 ? 84 : 100, Math.floor((availableHeight.value - eventBandHeight.value - 58) / rows))

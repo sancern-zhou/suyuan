@@ -40,7 +40,7 @@
               <!-- 节点图例：不同节点不同图标与颜色，不点开也能认出类型 -->
               <span class="fault-node-legend" aria-label="节点图例">
                 <span v-for="item in nodeLegend" :key="item.kind" class="fault-node-legend-item">
-                  <i class="fault-event-icon" :data-kind="item.kind">{{ item.icon }}</i>{{ item.short }}
+                  <NodeIcon :icon="item.icon" :kind="item.kind" icon-class="fault-event-icon"/>{{ item.short }}
                 </span>
               </span>
               <!-- 取证窗口外的主干流转节点（复核、办结多发生在窗口之后）：时间轴画不到，列在标题行里，
@@ -62,7 +62,7 @@
                   @blur="deferClose"
                   @click.stop="pinTail(node, $event)"
                 >
-                  <i class="fault-event-icon" :data-kind="iconOf(node).kind">{{ iconOf(node).icon }}</i>{{ displayTitle(node) }} <time>{{ fmtDayClock(node.at) }}</time>
+                  <NodeIcon :icon="iconOf(node).icon" :kind="iconOf(node).kind" icon-class="fault-event-icon"/>{{ displayTitle(node) }} <time>{{ fmtDayClock(node.at) }}</time>
                 </button>
               </span>
               <button v-if="hasMoreEvents" type="button" :aria-expanded="showEvents" @click="showEvents = !showEvents">
@@ -91,7 +91,7 @@
                 @click.stop="pinCallout(item, $event)"
               >
                 <strong>
-                  <i class="fault-event-icon" :data-kind="item.kind">{{ iconOf(item.lead).icon }}</i>
+                  <NodeIcon :icon="iconOf(item.lead).icon" :kind="item.kind" icon-class="fault-event-icon"/>
                   <span class="fault-callout-title">{{ item.title }}</span>
                   <span v-if="item.count > 1" class="fault-callout-count">×{{ item.count }}</span>
                 </strong>
@@ -122,9 +122,9 @@
                 @click.stop="pinGroup(group, $event)"
               >
                 <template v-if="group.nodes.length > 1">
-                  <i class="fault-event-icon" :data-kind="iconOf(group.lead).kind">{{ iconOf(group.lead).icon }}</i><span class="fault-event-count">{{ group.nodes.length }}</span>
+                  <NodeIcon :icon="iconOf(group.lead).icon" :kind="iconOf(group.lead).kind" icon-class="fault-event-icon"/><span class="fault-event-count">{{ group.nodes.length }}</span>
                 </template>
-                <i v-else class="fault-event-icon" :data-kind="iconOf(group.lead).kind">{{ iconOf(group.lead).icon }}</i>
+                <NodeIcon v-else :icon="iconOf(group.lead).icon" :kind="iconOf(group.lead).kind" icon-class="fault-event-icon"/>
               </button>
             </div>
             <div v-if="!eventMarkers.list.length" class="fault-no-event">当前视野内暂无带时间的事件</div>
@@ -191,7 +191,7 @@
             >
               <summary :aria-label="`安防告警 ${item.nodes.length} 条抓拍，展开逐条查看`">
                 <span class="fault-group-arrow" aria-hidden="true">▸</span>
-                <i class="fault-event-icon" data-kind="video">{{ iconOf(item.nodes[0]).icon }}</i>
+                  <NodeIcon icon="video" kind="video" icon-class="fault-event-icon"/>
                 <strong>安防告警</strong>
                 <span class="fault-group-count">×{{ item.nodes.length }}</span>
                 <small class="fault-group-hint"><span class="when-closed">展开抓拍</span><span class="when-open">收起</span></small>
@@ -212,7 +212,7 @@
               </div>
             </details>
             <div v-else class="fault-popup-event">
-              <strong><i class="fault-event-icon" :data-kind="iconOf(item.node).kind">{{ iconOf(item.node).icon }}</i> {{ displayTitle(item.node) }}<template v-if="item.node.resultText"> · {{ item.node.resultText }}</template></strong>
+              <strong><NodeIcon :icon="iconOf(item.node).icon" :kind="iconOf(item.node).kind" icon-class="fault-event-icon"/> {{ displayTitle(item.node) }}<template v-if="item.node.resultText"> · {{ item.node.resultText }}</template></strong>
               <small v-if="pinned && item.node.at !== current.at">{{ fmtDayClock(item.node.at) }}</small>
               <!-- AI 梳理挂到节点的解读：悬停给摘要，固定看全文 -->
               <p v-if="narrative[item.node.id]" class="fault-popup-ai" :class="{ 'is-full': pinned }">
@@ -331,6 +331,7 @@ import { useTimelineCollaboration } from './jiangsuTimelineCollaboration.js'
 import { useCalloutHeights } from './jiangsuCalloutHeights.js'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import JiangsuFaultReviewPlot from './JiangsuFaultReviewPlot.vue'
+import { TimelineNodeIcon as NodeIcon } from './jiangsuTimelineNodeIcon.js'
 import ReviewTimeSeriesChart from '../visualization/ReviewTimeSeriesChart.vue'
 import QcTaskDetailPanel from '../visualization/QcTaskDetailPanel.vue'
 import { buildFiveMinuteSeries, supportsFiveMinutePollutant } from '../visualization/reviewFiveMinuteData.js'
@@ -989,9 +990,9 @@ button.is-marked { outline: 3px solid #d97706; outline-offset: 2px; }
 }
 .fault-event-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
 /* 节点分类图标：图标即类型，颜色随类别 */
-.fault-event-icon { font-style: normal; font-size: 12px; line-height: 1; }
+.fault-event-icon { width: 13px; height: 13px; flex: none; vertical-align: -2px; }
 .fault-event-count { margin-left: 2px; font-size: 10px; }
-.fault-event .fault-event-icon { font-size: 12px; }
+.fault-event .fault-event-icon { width: 15px; height: 15px; }
 /* 错开到轴线上下的标记用细线连回轴线，看得出它属于哪个时刻；细线从标记朝轴线的一面伸出，
    画在自己的标记和靠内各层标记之下 */
 .fault-event.is-above::before, .fault-event.is-below::before { content: ''; position: absolute; left: 50%; width: 1px; background: #c9d7e6; z-index: -1; pointer-events: none; }
@@ -1035,7 +1036,7 @@ button.is-marked { outline: 3px solid #d97706; outline-offset: 2px; }
   cursor: pointer;
 }
 .fault-callout > strong { display: flex; flex: none; align-items: center; gap: 4px; min-width: 0; white-space: normal; }
-.fault-callout > strong .fault-event-icon { font-size: 13px; flex: none; }
+.fault-callout > strong .fault-event-icon { width: 13px; height: 13px; flex: none; }
 .fault-callout-title { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; color: var(--text-1); }
 .fault-callout-count { flex: none; font-weight: 600; }
 .fault-callout > p {
@@ -1049,7 +1050,7 @@ button.is-marked { outline: 3px solid #d97706; outline-offset: 2px; }
 /* 图例：事件带标题行左侧，图标+简称 */
 .fault-node-legend { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
 .fault-node-legend-item { display: inline-flex; align-items: center; gap: 3px; color: var(--text-3); white-space: nowrap; }
-.fault-node-legend-item .fault-event-icon { font-size: 11px; }
+.fault-node-legend-item .fault-event-icon { width: 11px; height: 11px; }
 .fault-event.is-fail { color: #aa3730; border-color: #e7b6ad; background: #fff1ee; }
 .fault-event:hover, .fault-event.is-active, .fault-event:focus-visible { border-color: currentColor; box-shadow: 0 0 0 2px #d8e8f9; }
 .fault-no-event { position: absolute; left: 64px; top: 26px; background: var(--bg-container); padding: 0 5px; font-size: 11px; color: var(--text-3); pointer-events: none; }

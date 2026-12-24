@@ -1274,11 +1274,11 @@ test('时间滑条：默认聚焦故障开始→数据恢复，事件带随缩�
   // 取证窗口 06:00~20:00；故障开始 08:20、数据恢复 11:30，边距 1h → 默认视野 07:20~12:30
   await expect(plot).toHaveAttribute('data-view-start', String(Date.parse('2026-12-04T07:20:00+08:00')))
   await expect(plot).toHaveAttribute('data-view-end', String(Date.parse('2026-12-04T12:30:00+08:00')))
-  // 默认视野内：故障开始与数据恢复都在事件带上，各自带分类图标（不点开也能认出节点类型）
+  // 默认视野内：故障开始与数据恢复都在事件带上，各自带分类 SVG 图标（不点开也能认出节点类型）
   const faultStart = timeline.getByRole('button', { name: '12-04 08:20 故障开始', exact: true })
   await expect(faultStart).toBeVisible()
-  await expect(faultStart.locator('.fault-event-icon')).toHaveText('⚡')
-  await expect(timeline.getByRole('button', { name: '12-04 11:30 数据恢复', exact: true }).locator('.fault-event-icon')).toHaveText('📈')
+  await expect(faultStart.locator('svg.fault-event-icon')).toBeVisible()
+  await expect(timeline.getByRole('button', { name: '12-04 11:30 数据恢复', exact: true }).locator('svg.fault-event-icon')).toBeVisible()
   // 事件带标题行有图例；复核统一显示为「运维审核」
   await expect(timeline.locator('.fault-node-legend')).toContainText('故障开始')
   await expect(timeline.locator('.fault-node-legend')).toContainText('数据恢复')
