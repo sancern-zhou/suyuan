@@ -58,12 +58,17 @@ agent 在一台 Windows 电脑上常驻轮询队列，用 wechatauto 驱动个�
 3. nginx 转发：把 `projects/jiangsu-ops/deploy/nginx-locations.conf` 里的
    `/api/jiangsu-wechat-push/` 转发块并入 server {}。共享模板没有这条前缀，
    不转发的话请求会落到前端页面。验证：不带令牌 401、带令牌 200。
+   外网入口（8183 的 `/suyuan/`）2026-12-24 已并入
+   `/suyuan/api/jiangsu-wechat-push/` 转发块（备份
+   `conf/site/bak/8183.conf.bak-20261224-pre-wechat-ext`）。
 4. 线下运营：按运维单位建群、拉推送账号入群、群名唯一并置顶。
 
 ## 推送机
 
-- 江苏实例在内网（`http://11.54.200.200:5175`），推送机要先连 VPN。VPN 断开时
-  agent 会报「后端不可达：timed out」并每 30~60 秒重试，不影响同一 agent 轮询的其他后端。
+- 江苏实例的 `base_url` 二选一：内网 `http://11.54.200.200:5175`（推送机要先连 VPN），或
+  外网入口 `http://sdwan.suncereltd.cn:26013/suyuan/`（12-24 起外网 8183 已放行
+  `/suyuan/api/jiangsu-wechat-push/`，无需 VPN）。后端不可达时 agent 会报
+  「后端不可达：timed out」并每 30~60 秒重试，不影响同一 agent 轮询的其他后端。
 - 配置照 `config.example.toml` 填。**和许昌共用一台推送机时**，把这段 `[[backend]]`
   追加到那台机器已有的 `config.toml` 里即可：一个 agent 轮询两个后端，由同一个
   微信账号发送，所以这个账号要同时在两边的目标群里。
@@ -93,7 +98,7 @@ agent 在一台 Windows 电脑上常驻轮询队列，用 wechatauto 驱动个�
 | 401 token 不正确 | 核对 `config.toml` 与后端 `MACHINE_ACCESS_TOKEN` |
 | 403 wechat_push_disabled | 后端未配置 `MACHINE_API_PREFIX` / `MACHINE_ACCESS_TOKEN`，或漏重启 web |
 | 请求落到前端页面（非 JSON） | nginx 没并入 `/api/jiangsu-wechat-push/` 转发块 |
-| 后端不可达：timed out | 推送机没连 VPN |
+| 后端不可达：timed out | 内网地址没连 VPN；外网地址查公网网络（26013 偶发抖动 agent 会自动重试） |
 
 派单侧先看派单接口响应的 `wechat_push` 字段（`queued` / `skipped` + 原因 / `failed`）；
 后端侧看 `/api/jiangsu-wechat-push/status` 的积压与 agent 心跳。其余见共享 README 的排障表。

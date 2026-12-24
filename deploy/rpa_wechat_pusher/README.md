@@ -72,8 +72,11 @@ agent 只在启动时读配置，改完要重启。缺字段、重名、令牌�
   `/api/xuchang-wechat-push`。
 - **江苏**：后端 `.env.jiangsu-ops` 配置 `MACHINE_API_PREFIX=/api/jiangsu-wechat-push` 与
   `MACHINE_ACCESS_TOKEN`（部署级机器令牌，缺省为空即接口禁用），并在 data registry 建
-  `jiangsu_wechat_push/config.json` 配置运维单位到微信群的映射。地址在内网，推送机要先
-  连 VPN。细节见江苏分支的 `projects/jiangsu-ops/rpa_wechat_pusher/README.md`。
+  `jiangsu_wechat_push/config.json` 配置运维单位到微信群的映射。base_url 二选一：
+  内网 `http://11.54.200.200:5175`（推送机连 VPN），或外网入口
+  `http://sdwan.suncereltd.cn:26013/suyuan/`（机器令牌接口已在外网 8183 的
+  `/suyuan/api/jiangsu-wechat-push/` 放行，无需 VPN）。细节见江苏分支的
+  `projects/jiangsu-ops/rpa_wechat_pusher/README.md`。
 
 ## 目标机要求
 

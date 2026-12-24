@@ -19,9 +19,10 @@ message_prefix = "【站点告警】"
 
 [[backend]]
 name = "jiangsu"
-base_url = "http://11.54.200.200:5175"
+# 内网地址（推送机连 VPN）或外网入口（机器令牌接口已在外网 8183 放行，无需 VPN），二选一
+# base_url = "http://11.54.200.200:5175"
+base_url = "http://sdwan.suncereltd.cn:26013/suyuan/"
 # 与江苏后端 backend/.env.jiangsu-ops 的 MACHINE_ACCESS_TOKEN 保持一致。
-# 这个地址在内网，推送机需要先连上 VPN
 token = "change-me"
 prefix = "/api/jiangsu-wechat-push"
 # 江苏派单消息自带 target_group（按站点解析出的运维单位群），这里只是兜底
