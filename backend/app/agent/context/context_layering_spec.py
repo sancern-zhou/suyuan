@@ -189,10 +189,6 @@ def test_exam_mode_has_no_user_profile_layer():
     "graph",
     "custom",
     "memory_consolidator",
-    "deliberation_meteorology",
-    "deliberation_monitoring",
-    "deliberation_chemistry",
-    "deliberation_reviewer",
 ])
 def test_long_term_memory_uses_the_same_layer_in_every_mode(mode):
     builder = SimplifiedContextBuilder(Mock(), Mock(), {})

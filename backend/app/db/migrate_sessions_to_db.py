@@ -105,9 +105,6 @@ async def migrate_sessions_to_db(
             if session_data.get("current_step"):
                 update_data["current_step"] = session_data["current_step"]
 
-            if session_data.get("current_expert"):
-                update_data["current_expert"] = session_data["current_expert"]
-
             if session_data.get("error"):
                 update_data["error"] = session_data["error"]
 

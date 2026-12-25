@@ -42,7 +42,10 @@ def test_assistant_and_office_roles_cannot_be_expanded_by_project_tools(monkeypa
     assert forbidden.isdisjoint(get_tools_by_mode("office"))
 
 
-def test_office_is_a_leaf_child_of_assistant_and_retains_explicit_session_reuse():
+def test_office_is_a_leaf_child_of_assistant_and_retains_explicit_session_reuse(monkeypatch):
+    # 本用例验证默认部署的共享边界；项目声明的 assistant_sub_agent_modes
+    # （如江西空清单关闭单次委派）由项目侧测试守护。
+    monkeypatch.setattr(settings, "project_id", "default")
     from app.tools.agent_tools.call_sub_agent import CallSubAgentTool
 
     assert "office" in target_mode_values()

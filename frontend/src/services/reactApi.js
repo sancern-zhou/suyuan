@@ -31,7 +31,6 @@ class ReactAgentAPI {
       sessionId = null,
       enhanceWithHistory = true,
       maxIterations = null,
-      assistantMode = null,  // 助手模式
       agentMode = 'expert',  // ✅ 双模式架构：assistant | expert
       knowledgeBaseIds = null,  // ✅ 知识库ID列表
       modelTier = 'auto',
@@ -60,7 +59,6 @@ class ReactAgentAPI {
       sessionId,
       enhanceWithHistory,
       maxIterations,
-      assistantMode,
       agentMode,
       knowledgeBaseIds,
       modelTier,

@@ -622,7 +622,7 @@ const allModules = [
     id: 'expert-analysis',
     name: '专家分析',
     abbr: '专家',
-    desc: '进入专家会商分析对话',
+    desc: '进入专家分析对话',
     badge: '专家',
     isAction: true,
     requiredModule: 'legacy'

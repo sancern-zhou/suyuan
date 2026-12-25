@@ -22,22 +22,53 @@ def scope_delegation_schema(schema, parent_mode):
     """Expose only the configured child roles to a project orchestrator."""
     policy = parent_policy(parent_mode)
     if policy is None:
-        # 无项目父策略时枚举仍须与运行时 delegation_error 同集合：有共享父边界
-        # 的父模式（query/expert）只列其精简子集合；其余父模式（ops 等复核用法）
-        # 排除 assistant 专属 office 与项目工作流子模式（运行时同样拒绝）。
+        # 无项目父策略时枚举仍须与运行时 delegation_error 同集合：
+        # - call_sub_agent：assistant 有声明白名单时只列声明场景；有共享父边界的
+        #   父模式（query/expert）只列其精简子集合；其余父模式（ops 等复核用法）
+        #   排除 assistant 专属 office 与项目工作流子模式（运行时同样拒绝）。
+        # - DAG（run_agent_workflow）：只列当前父模式运行时可编排的叶子。有共享
+        #   父边界时取该边界与叶子集合的交集；其余父模式排除项目工作流子模式
+        #   （无父策略时运行时会拒绝项目子模式）。
         # 否则照全量枚举提交清单外目标会白跑一轮校验才知道边界。
-        if schema["name"] == "call_sub_agent":
-            from app.agent.workflow.delegation import PARENT_CHILD_MODES
-            from app.agent.workflow.target_mode_contract import target_mode_values
+        from app.agent.workflow.delegation import (
+            DAG_LEAF_MODES,
+            PARENT_CHILD_MODES,
+            assistant_sub_agent_mode_list,
+            is_leaf_mode,
+        )
+        from app.agent.workflow.target_mode_contract import target_mode_values
 
-            allowed = PARENT_CHILD_MODES.get(parent_mode)
-            if allowed is not None:
-                enum = [mode for mode in target_mode_values() if mode in allowed]
+        schema = deepcopy(schema)
+        registered = target_mode_values()
+        allowed = PARENT_CHILD_MODES.get(parent_mode)
+        if schema["name"] == "call_sub_agent":
+            declared = assistant_sub_agent_mode_list() if parent_mode == "assistant" else None
+            if is_leaf_mode(parent_mode):
+                enum = []
+            elif declared is not None:
+                enum = list(declared)
+            elif allowed is not None:
+                enum = [mode for mode in registered if mode in allowed]
             else:
                 excluded = {"office", *child_modes()}
-                enum = [mode for mode in target_mode_values() if mode not in excluded]
-            schema = deepcopy(schema)
+                enum = [mode for mode in registered if mode not in excluded]
             schema["parameters"]["properties"]["target_mode"]["enum"] = enum
+        else:
+            if is_leaf_mode(parent_mode):
+                enum = []
+            elif allowed is not None:
+                enum = [
+                    mode for mode in registered
+                    if mode in DAG_LEAF_MODES and mode in allowed
+                ]
+            else:
+                excluded = set(child_modes())
+                enum = [
+                    mode for mode in registered
+                    if mode in DAG_LEAF_MODES and mode not in excluded
+                ]
+            target = schema["parameters"]["properties"]["workflow"]["properties"]["nodes"]["items"]["properties"]["target_mode"]
+            target["enum"] = enum
         return schema
     schema = deepcopy(schema)
     properties = schema["parameters"]["properties"]

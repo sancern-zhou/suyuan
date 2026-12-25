@@ -109,7 +109,6 @@ class SessionManagerDB:
                     query=session.query,
                     mode=metadata.get("mode"),
                     current_step=session.current_step,
-                    current_expert=session.current_expert,
                     error=session.error,
                     metadata=metadata
                 )
@@ -299,8 +298,7 @@ class SessionManagerDB:
                 conversation_history=session_dict["conversation_history"],
                 metadata=session_dict["metadata"],
                 error=session_dict["error"],
-                current_step=session_dict.get("current_step"),
-                current_expert=session_dict.get("current_expert")
+                current_step=session_dict.get("current_step")
             )
 
             # 加载到内存缓存
@@ -347,8 +345,7 @@ class SessionManagerDB:
             ),
             metadata=metadata,
             error=session_dict["error"],
-            current_step=session_dict.get("current_step"),
-            current_expert=session_dict.get("current_expert")
+            current_step=session_dict.get("current_step")
         )
 
     @staticmethod
@@ -607,8 +604,7 @@ class SessionManagerDB:
                 conversation_history=session_dict["conversation_history"],  # 只包含最新N条
                 metadata=session_dict["metadata"],
                 error=session_dict["error"],
-                current_step=session_dict.get("current_step"),
-                current_expert=session_dict.get("current_expert")
+                current_step=session_dict.get("current_step")
             )
 
             # Do not cache this partial Session. Continuation paths use load_session()

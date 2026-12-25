@@ -10,74 +10,6 @@
     ]"
     :style="resolvedPanelStyle"
   >
-    <!-- 报告生成专家 -->
-    <template v-if="assistantMode === 'report-generation-expert'">
-      <div class="right-panel-tabs" role="tablist" aria-label="报告资源面板">
-        <button v-if="trajectoryAvailable" :class="['tab-btn', { active: activeTab === 'trajectory' }]" role="tab" :aria-selected="activeTab === 'trajectory'" @click="handleTabChange('trajectory')"><span>调用轨迹</span></button>
-        <button
-          v-if="documentAvailable"
-          :class="['tab-btn', { active: activeTab === 'document' }]"
-          role="tab"
-          :aria-selected="activeTab === 'document'"
-          @click="handleTabChange('document')"
-        >
-          <span>报告</span>
-          <span v-if="documentCount > 0" class="tab-count">{{ documentCount }}</span>
-        </button>
-        <button
-          v-if="fileProductCount > 0 || explicitTarget"
-          :class="['tab-btn', { active: activeTab === 'files' }]"
-          role="tab"
-          :aria-selected="activeTab === 'files'"
-          @click="handleTabChange('files')"
-        >
-          <span>文件产物</span>
-          <span v-if="fileProductCount > 0" class="tab-count">{{ fileProductCount }}</span>
-        </button>
-        <button
-          v-if="workflowAvailable"
-          :class="['tab-btn', { active: activeTab === 'workflow' }]"
-          @click="handleTabChange('workflow')"
-        >
-          <span>工作流</span>
-        </button>
-        <button
-          v-if="feedbackAvailable"
-          :class="['tab-btn', { active: activeTab === 'feedback' }]"
-          role="tab"
-          :aria-selected="activeTab === 'feedback'"
-          @click="handleTabChange('feedback')"
-        >
-          <span>待确认</span>
-          <span class="tab-count">{{ feedbackCount }}</span>
-        </button>
-      </div>
-      <ResourceProductsPanel
-        v-if="activeTab === 'files' && sessionId"
-        class="panel-content workflow-panel-host files-panel-host"
-        @open-resource-tab="handleTabChange"
-      />
-      <WorkflowPanel
-        v-if="activeTab === 'workflow' && sessionId"
-        class="panel-content workflow-panel-host"
-        :session-id="sessionId"
-      />
-      <ReportGenerationPanel
-        v-else-if="!['feedback', 'workflow', 'files', 'trajectory'].includes(activeTab)"
-        :assistant-mode="assistantMode"
-      />
-      <HumanFeedbackPanel
-        v-else-if="activeTab === 'feedback'"
-        class="panel-content"
-        :feedback="humanFeedback"
-        :submitting="humanFeedbackSubmitting"
-        :error="humanFeedbackError"
-        @submit="$emit('submit-human-feedback', $event)"
-      />
-    </template>
-
-    <!-- 其他模式：可视化面板 + Office文档预览面板 + 知识溯源面板 -->
-    <template v-else>
       <!-- 标签页切换按钮 -->
       <div v-if="showTabs" class="right-panel-tabs" role="tablist" aria-label="右侧资源面板">
         <button v-if="trajectoryAvailable" :class="['tab-btn', { active: activeTab === 'trajectory' }]" role="tab" :aria-selected="activeTab === 'trajectory'" @click="handleTabChange('trajectory')">
@@ -291,14 +223,12 @@
         :messages="messages"
         @close="$emit('close-device-control-panel')"
       />
-    </template>
     <ExecutionTrajectoryPanel v-if="activeTab === 'trajectory' && sessionId" class="panel-content" :session-id="sessionId" :messages="messages" />
   </div>
 </template>
 
 <script setup>
 import { onBeforeUnmount, onMounted, ref, computed, watch } from 'vue'
-import ReportGenerationPanel from '@/components/ReportGenerationPanel.vue'
 import KnowledgeSourcePanel from '@/components/visualization/panels/KnowledgeSourcePanel.vue'
 import ResourceProductsPanel from '@/components/resources/ResourceProductsPanel.vue'
 import ResourcePreviewHost from '@/components/resources/ResourcePreviewHost.vue'
@@ -317,6 +247,7 @@ import { visualizationGalleryItems } from '@/services/visualizationGallery.js'
 import { isTaskReviewVisual } from '@/services/visualizationTypes.js'
 
 const props = defineProps({
+  assistantMode: { type: String, default: 'general-agent' },
   workflowAvailable: { type: Boolean, default: false },
   trajectoryAvailable: { type: Boolean, default: false },
   visible: {
@@ -335,10 +266,6 @@ const props = defineProps({
     type: Object,
     default: () => ({})
   },
-  assistantMode: {
-    type: String,
-    default: 'general-agent'
-  },
   messages: {
     type: Array,
     default: () => []
@@ -350,10 +277,6 @@ const props = defineProps({
   sessionId: {
     type: String,
     default: ''
-  },
-  expertResults: {
-    type: Object,
-    default: null
   },
   knowledgeSources: {
     type: Array,

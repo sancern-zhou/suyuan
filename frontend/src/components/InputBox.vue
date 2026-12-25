@@ -662,10 +662,6 @@ const props = defineProps({
     type: Boolean,
     default: false
   },
-  assistantMode: {
-    type: String,
-    default: 'general-agent'
-  },
   agentMode: {
     type: String,
     default: 'assistant'
@@ -715,7 +711,7 @@ const BUILTIN_QUICK_PROMPTS = {
 }
 const runtimeQuickPrompts = ref(null)
 const quickPrompts = computed(() => {
-  const mode = props.agentMode || props.assistantMode
+  const mode = props.agentMode
   const items = Array.isArray(runtimeQuickPrompts.value)
     ? runtimeQuickPrompts.value
         .filter(item => item.mode === mode && item.enabled !== false)
@@ -2017,7 +2013,7 @@ const processFiles = async (files) => {
     // 上传文件（挂到当前输入框所属模式的会话：浮窗助手等场景不切换全局模式，
     // 全局 currentState 可能停在其他模式的会话，跨会话引用会被后端 409 拒绝）
     try {
-      const uploadMode = props.agentMode || props.assistantMode || reactStore.currentMode
+      const uploadMode = props.agentMode || reactStore.currentMode
       let uploadSessionId = props.sessionId
       if (!uploadSessionId) {
         selectionRestoreGuard.invalidate()

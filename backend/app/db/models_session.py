@@ -98,7 +98,6 @@ class SessionDB(Base):
     # 执行上下文
     mode = Column(String(50), nullable=True)  # 助手模式/专家模式
     current_step = Column(String(255), nullable=True)
-    current_expert = Column(String(100), nullable=True)
 
     # 错误信息
     error = Column(JSON, nullable=True)  # Dict[str, Any]

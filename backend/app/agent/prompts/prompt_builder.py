@@ -40,12 +40,6 @@ from .project_prompt import (
     load_project_prompt_switches,
 )
 from app.utils.path_config import format_agent_path, resolve_agent_path
-from .deliberation_prompt import (
-    build_deliberation_chemistry_prompt,
-    build_deliberation_meteorology_prompt,
-    build_deliberation_monitoring_prompt,
-    build_deliberation_reviewer_prompt,
-)
 from .tool_registry import get_tools_by_mode
 from .data_source_map import render_data_source_map
 import structlog
@@ -149,10 +143,6 @@ AgentMode = Literal[
     "graph",
     "custom",
     "memory_consolidator",
-    "deliberation_meteorology",
-    "deliberation_monitoring",
-    "deliberation_chemistry",
-    "deliberation_reviewer",
 ]
 
 
@@ -302,14 +292,6 @@ def _build_react_system_prompt(
         return _with_platform_contracts(build_ops_prompt(filtered_tools, memory_file_path))
     elif mode == "graph":
         return _with_platform_contracts(build_graph_prompt(filtered_tools, memory_file_path))
-    elif mode == "deliberation_meteorology":
-        return _with_platform_contracts(build_deliberation_meteorology_prompt(filtered_tools, memory_file_path))
-    elif mode == "deliberation_monitoring":
-        return _with_platform_contracts(build_deliberation_monitoring_prompt(filtered_tools, memory_file_path))
-    elif mode == "deliberation_chemistry":
-        return _with_platform_contracts(build_deliberation_chemistry_prompt(filtered_tools, memory_file_path))
-    elif mode == "deliberation_reviewer":
-        return _with_platform_contracts(build_deliberation_reviewer_prompt(filtered_tools, memory_file_path))
     elif mode == "memory_consolidator":
         from .memory_consolidator_prompt import build_memory_consolidator_prompt
         return _with_platform_contracts(build_memory_consolidator_prompt(filtered_tools))

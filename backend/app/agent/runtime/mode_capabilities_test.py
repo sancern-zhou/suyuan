@@ -17,7 +17,6 @@ from app.agent.runtime.mode_capabilities import supports_native_multimodal
         "graph",
         "custom",
         "memory_consolidator",
-        "deliberation_monitoring",
         "future_mode",
         "",
         None,

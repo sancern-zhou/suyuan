@@ -45,12 +45,8 @@ test('report mode keeps the permanent file-products tab', async () => {
     path.join(sourceRoot, 'components/reactAnalysis/RightPanelContainer.vue'),
     'utf8'
   )
-  const reportBranch = source.slice(
-    source.indexOf('assistantMode === \'report-generation-expert\''),
-    source.indexOf('<!-- 其他模式')
-  )
-  assert.match(reportBranch, /文件产物/)
-  assert.match(reportBranch, /ResourceProductsPanel/)
+  assert.match(source, /文件产物/)
+  assert.match(source, /ResourceProductsPanel/)
 })
 
 test('file products carry the standalone unified-resource build marker', async () => {

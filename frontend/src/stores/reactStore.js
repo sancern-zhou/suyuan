@@ -368,12 +368,6 @@ const createEmptyModeState = () => ({
   showReflexion: false,
   reflexionCount: 0,
 
-  // 多专家系统状态
-  expertSystemEnabled: false,
-  expertResults: {},
-  lastExpertResults: null,
-  selectedExperts: [],
-
   // 结果
   finalAnswer: '',
   finalAnswers: [],
@@ -508,11 +502,6 @@ export const useReactStore = defineStore('react', {
     // ✅ 向后兼容：hasResults
     hasResults() {
       return this.currentState?.hasResults || false
-    },
-
-    // ✅ 向后兼容：lastExpertResults
-    lastExpertResults() {
-      return this.currentState?.lastExpertResults || null
     },
 
     // ✅ 向后兼容：isComplete
@@ -863,10 +852,6 @@ export const useReactStore = defineStore('react', {
         maxIterations: modeState.maxIterations,
         showReflexion: modeState.showReflexion,
         reflexionCount: modeState.reflexionCount,
-        expertSystemEnabled: modeState.expertSystemEnabled,
-        expertResults: modeState.expertResults,
-        lastExpertResults: modeState.lastExpertResults,
-        selectedExperts: modeState.selectedExperts,
         finalAnswer: modeState.finalAnswer,
         finalAnswers: modeState.finalAnswers,
         hasResults: modeState.hasResults,
@@ -1013,14 +998,6 @@ export const useReactStore = defineStore('react', {
     },
 
     /**
-     * 设置当前模式的专家结果（用于会话恢复）
-     */
-    setLastExpertResults(results) {
-      this.currentState.lastExpertResults = results
-      console.log(`[setLastExpertResults] Set expert results for mode ${this.currentMode}`)
-    },
-
-    /**
      * 设置当前模式的完成状态（用于会话恢复）
      */
     setComplete(isComplete) {
@@ -1064,10 +1041,6 @@ export const useReactStore = defineStore('react', {
 
       this.setTodos(sessionData.todos)
       restoreMapScene(this.currentState, sessionData)
-
-      if (sessionData.last_result) {
-        this.currentState.lastExpertResults = sessionData.last_result
-      }
 
       if (sessionData.dashboardOverview) {
         this.currentState.dashboardOverview = sessionData.dashboardOverview
@@ -1118,17 +1091,6 @@ export const useReactStore = defineStore('react', {
     },
 
     // ========== 原有方法（适配多模式）==========
-
-    // 获取专家标签
-    getExpertLabel(expertType) {
-      const labelMap = {
-        'weather': '气象专家',
-        'component': '组分专家',
-        'viz': '可视化专家',
-        'report': '报告专家'
-      }
-      return labelMap[expertType] || expertType
-    },
 
     // 初始化
     async init() {
@@ -1871,7 +1833,6 @@ export const useReactStore = defineStore('react', {
           console.log('[event:complete] answer value:', data?.answer)
           console.log('[event:complete] has response:', !!data?.response)
           console.log('[event:complete] response value:', data?.response)
-          console.log('[event:complete] has expert_results:', !!data?.expert_results)
 
           // 【修复】使用targetState而不是currentState，确保状态更新到正确的模式
           targetState.isAnalyzing = false
@@ -1886,7 +1847,6 @@ export const useReactStore = defineStore('react', {
             iterations: data?.iterations,
             session_id: data?.session_id,
             timestamp: data?.timestamp,
-            expert_results: data?.expert_results || null,
             sources: data?.sources || null
           }, true)
           targetState.finalAnswers.push({
@@ -1894,15 +1854,6 @@ export const useReactStore = defineStore('react', {
             content: finalContent ?? (targetState.finalAnswer || '分析完成'),
             timestamp: new Date().toISOString()
           })
-
-          // 【关键修复】处理多专家系统的最终结果
-          if (data?.expert_results) {
-            // 【重要】同时存储完整的专家结果供前端使用
-            targetState.lastExpertResults = {
-              expert_results: data.expert_results
-            }
-            console.log('[event:complete] lastExpertResults已设置')
-          }
 
           // ✅ 处理sources字段（知识问答工作流返回的检索文档）
           if (data?.sources && Array.isArray(data.sources) && data.sources.length > 0) {
@@ -1948,8 +1899,7 @@ export const useReactStore = defineStore('react', {
           updateTerminalAnswer(finalContent, {
             iterations: data?.iterations,
             reason: data?.reason,
-            timestamp: data?.timestamp,
-            expert_results: data?.expert_results || null
+            timestamp: data?.timestamp
           })
           if (finalContent === undefined && !targetState.finalAnswer) targetState.finalAnswer = '分析未完成'
           targetState.finalAnswers.push({
@@ -1957,15 +1907,6 @@ export const useReactStore = defineStore('react', {
             content: targetState.finalAnswer,
             timestamp: new Date().toISOString()
           })
-
-          // 处理多专家系统的最终结果（即使未完成也可能有部分结果）
-          if (data?.expert_results) {
-            console.log('[incomplete] 处理多专家系统最终结果:', data.expert_results)
-            // 【重要】同时存储完整的专家结果供前端使用
-            targetState.lastExpertResults = {
-              expert_results: data.expert_results
-            }
-          }
 
           // 流式最终答案结束，重置状态
           targetState.streamingAnswerMessageId = null
@@ -2084,120 +2025,6 @@ export const useReactStore = defineStore('react', {
           this._persistModeState(targetMode)
           break
         }
-
-        case 'pipeline_started': {
-          // 流水线开始事件
-          addMessage('start', `开始多专家分析: ${data?.query || ''}`)
-          break
-        }
-
-        case 'query_parsed': {
-          // 查询解析完成事件
-          addMessage('tool_result', `查询解析完成 - 地点: ${data?.location || '未知'} | 分析类型: ${data?.analysis_type || '未知'}`, {
-            query_parsed: data
-          })
-          break
-        }
-
-        case 'experts_selected': {
-          // 专家选择完成事件
-          const experts = data?.selected_experts || []
-          addMessage('tool_result', `已选择 ${experts.length} 个专家: ${experts.map(e => this.getExpertLabel(e)).join('、')}`, {
-            selected_experts: experts
-          })
-          break
-        }
-
-        case 'expert_group_started': {
-          // 专家组开始事件
-          addMessage('tool_use', `启动专家组: ${data?.group?.map(e => this.getExpertLabel(e)).join('、')}`, {
-            group: data?.group
-          })
-          break
-        }
-
-        case 'expert_started': {
-          // 单个专家开始事件
-          const expertName = this.getExpertLabel(data?.expert_type)
-          addMessage('tool_use', `执行【${expertName}】专家任务 (工具数: ${data?.tool_count || 0})`, {
-            expert_type: data?.expert_type,
-            task_id: data?.task_id
-          })
-          break
-        }
-
-        case 'expert_completed': {
-          // 专家完成事件
-          const completedExpertName = this.getExpertLabel(data?.expert_type)
-          addMessage('tool_result', `【${completedExpertName}】专家完成 - 状态: ${data?.status} | 数据文件: ${(data?.file_paths || []).length}个`, {
-            expert_type: data?.expert_type,
-            status: data?.status,
-            file_paths: data?.file_paths
-          })
-          break
-        }
-
-        case 'expert_group_completed': {
-          // 专家组完成事件
-          addMessage('tool_result', `专家组执行完成: ${Object.entries(data?.results || {}).map(([k, v]) => `${this.getExpertLabel(k)}(${v})`).join('、')}`, {
-            group_results: data?.results
-          })
-          break
-        }
-
-        case 'expert_result': {
-          // 多专家系统结果事件
-          console.log('[event:expert_result] ========== 收到expert_result事件 ==========')
-          console.log('[event:expert_result] 完整数据:', JSON.stringify(data, null, 2))
-
-          // 【关键修改】在主对话框中显示专家结果
-          if (data && data.expert_results) {
-            console.log('[event:expert_result] expert_results keys:', Object.keys(data.expert_results))
-
-            const expertResultsText = Object.keys(data.expert_results)
-              .map(expertType => {
-                const expertData = data.expert_results[expertType]
-                const status = expertData.status || 'unknown'
-                const toolCount = expertData.tool_results?.length || 0
-                const summary = expertData.analysis?.summary || '无摘要'
-                const expertName = this.getExpertLabel(expertType)
-
-                return `【${expertName}】状态: ${status} | 执行工具: ${toolCount}个\n摘要: ${summary.substring(0, 150)}...`
-              })
-              .join('\n\n')
-
-            // 添加到主对话框显示
-            addMessage('tool_result', `多专家系统阶段性结果:\n\n${expertResultsText}`, {
-              expert_results: data.expert_results,
-              is_expert_result: true
-            })
-
-            // 【重要】确保lastExpertResults具有正确的结构
-            targetState.lastExpertResults = {
-              expert_results: data.expert_results
-            }
-            console.log('[event:expert_result] lastExpertResults已设置')
-          } else {
-            // 如果没有expert_results字段，直接存储data
-            console.log('[event:expert_result] 无expert_results，直接存储data')
-            targetState.lastExpertResults = data
-          }
-          break
-        }
-
-        case 'pipeline_error': {
-          // 流水线错误事件
-          addMessage('error', `多专家系统错误: ${data?.error || '未知错误'}`, data)
-          break
-        }
-
-        case 'expert_error': {
-          // 专家错误事件
-          const errorExpertName = this.getExpertLabel(data?.expert_type)
-          addMessage('error', `【${errorExpertName}】专家执行失败: ${data?.error || '未知错误'}`, data)
-          break
-        }
-
 
         case 'message_start': {
           // 原生 Anthropic 事件：消息开始（可扩展为 token 监控）
@@ -2875,7 +2702,6 @@ export const useReactStore = defineStore('react', {
     async startAnalysis(query, options = {}) {
       const accountEpoch = accountGeneration()
       const {
-        assistantMode = null,
         useFullChemistry = false,  // RACM2完整化学机理分析选项
         gridResolution = 21,  // 网格分辨率选项
         agentMode = this.agentMode,  // ✅ 双模式架构：assistant | expert
@@ -3140,7 +2966,6 @@ export const useReactStore = defineStore('react', {
           userIdentifier: this.userIdentifier,  // ✅ 传递用户标识（跨会话持久化）
           enhanceWithHistory: true,
           maxIterations: this.maxIterations,
-          assistantMode: assistantMode,  // 传递助手模式
           useFullChemistry: useFullChemistry,  // RACM2完整化学机理分析选项
           gridResolution: gridResolution,  // 网格分辨率选项
           isInterruption: isInterruption,  // ✅ 传递中断标志

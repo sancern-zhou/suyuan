@@ -639,15 +639,6 @@ class AgentAnalyzeRequest(BaseModel):
         description="Agent模式：assistant - 助手模式，office - 办公模式，ppt - 幻灯片，expert - 专家，query - 问数，knowledge - 知识问答，report - 报告，ops - 运维"
     )
     user_id: Optional[str] = Field(None, description="""用户标识；非社交长期记忆始终按模式共享，不随用户或 session 隔离""")
-    assistant_mode: Optional[str] = Field(
-        None,
-        description="""助手模式（旧版，已弃用，建议使用mode参数）：
-        'meteorology-expert' - 气象专家单专家模式
-        'data-visualization-expert' - 数据可视化专家单专家模式
-        'report-generation-expert' - 报告生成专家（预留）
-        'template-report-expert' - 模板报告生成专家（方案B，推荐使用 /api/report/generate-from-template-agent）
-        'general-agent' 或 None - 通用Agent单专家模式（支持ReAct循环）"""
-    )
     knowledge_base_ids: Optional[List[str]] = Field(
         None,
         description="选中的知识库ID列表，用于检索增强生成"
@@ -717,21 +708,12 @@ class AgentQueryRequest(BaseModel):
     max_iterations: Optional[int] = Field(DEFAULT_MAX_ITERATIONS, ge=1, le=MAX_ITERATIONS_CAP, description="最大迭代次数（可选兜底上限；默认不限制）")
     session_id: Optional[str] = Field(None, description="会话ID（可选，用于保持会话连续性和记忆）")
     user_identifier: Optional[str] = Field(None, description="用户标识（可选，用于跨会话记忆共享）")
-    assistant_mode: Optional[str] = Field(
-        None,
-        description="""助手模式：
-        'meteorology-expert' - 气象专家单专家模式
-        'data-visualization-expert' - 数据可视化专家单专家模式
-        'report-generation-expert' - 报告生成专家（预留，暂未实现）
-        'general-agent' 或 None - 通用Agent多专家模式"""
-    )
 
     class Config:
         json_schema_extra = {
             "example": {
                 "query": "查询广州今天的天气",
-                "max_iterations": 5,
-                "assistant_mode": "meteorology-expert"
+                "max_iterations": 5
             }
         }
 
@@ -818,24 +800,17 @@ class AgentQueryResponse(BaseModel):
 
 # 独立实例保留各自的工作记忆上限和会话状态。
 multi_expert_agent_instance = create_react_agent()
-meteorology_expert_agent_instance = create_react_agent(max_working_memory=25)
-data_viz_agent_instance = create_react_agent(max_working_memory=15)
 ppt_agent_instance = create_react_agent(max_working_memory=32)
 board_agent_instance = create_react_agent(max_working_memory=20)
 
 
 def select_agent_instance(request):
-    """流式请求的专属模式优先，简单查询只按助手类型选择。"""
+    """按请求模式选择 Agent 实例；通用与专业模式共用多专家实例。"""
     mode = getattr(request, "mode", None)
     if mode == "board":
         return board_agent_instance
     if mode == "ppt":
         return ppt_agent_instance
-    assistant_mode = getattr(request, "assistant_mode", None)
-    if assistant_mode == "meteorology-expert":
-        return meteorology_expert_agent_instance
-    if assistant_mode == "data-visualization-expert":
-        return data_viz_agent_instance
     return multi_expert_agent_instance
 
 
@@ -897,9 +872,7 @@ def get_custom_continuation_agent(tool_names: List[str]):
 
 logger.info(
     "agent_instances_created",
-    multi_expert_tools=len(multi_expert_agent_instance.get_available_tools()),
-    meteorology_expert_tools=len(meteorology_expert_agent_instance.get_available_tools()),
-    data_viz_tools=len(data_viz_agent_instance.get_available_tools())
+    multi_expert_tools=len(multi_expert_agent_instance.get_available_tools())
 )
 
 
@@ -954,10 +927,6 @@ async def analyze_stream(
       - execute_echarts_python - 交互式 ECharts 图表生成
       - create_business_chart - 特定业务图型和固定模板绘制
       - generate_map - 地图生成
-
-    **助手模式**:
-    - 'meteorology-expert': 气象专家单专家模式（专注气象 + 默认可视化）
-    - 'general-agent' 或 None: 多专家模式（天气+组分+可视化+报告）
 
     **事件类型**:
     - `start`: 分析开始
@@ -1021,28 +990,11 @@ async def analyze_stream(
                 session_id=request.session_id,
             )
 
-    # 针对报告生成专家模式：在进入 ReAct 之前，显式告知 LLM 这是基于已有模板报告的连续对话，
-    # 避免其误判为“首次对话、无历史上下文”。
-    original_query = request.query
-    if request.assistant_mode == "report-generation-expert" and request.session_id:
-        request.query = (
-            "【报告生成连续对话模式】\n"
-            "你正在与用户就之前已经生成的一份基于模板的空气质量报告进行后续对话。\n"
-            "该报告的完整 Markdown 内容以及相关数据已经保存在当前会话（session_id="
-            f"{request.session_id}）的记忆中，必须把它视为历史上下文的一部分，不要认为这是第一次对话。\n"
-            "后续所有用户提问（尤其包含“报告”“表格”“按模板”“修改”“补充”“为什么没按模板输出”等字样）"
-            "都应理解为对这份已生成报告的修改、解释或补充，而不是一个全新的独立任务。\n"
-            "在思考（Thought）时，请先简要回顾历史报告中与本问题相关的内容（尤其是表格和数据填充情况），"
-            "再决定是直接解释/修改，还是需要调用工具获取更多数据。\n"
-            f"当前用户的具体问题是：{original_query}"
-        )
-
     logger.info(
         "agent_analyze_request",
         query=request.query[:100],
         session_id=request.session_id,
         max_iterations=request.max_iterations,
-        assistant_mode=request.assistant_mode,
         knowledge_base_ids=request.knowledge_base_ids,
         is_interruption=request.is_interruption,
         model_tier=request.model_tier,
@@ -1052,14 +1004,9 @@ async def analyze_stream(
 
     active_context_request_started_at = datetime.now(timezone.utc)
     try:
-        if request.mode not in {"board", "ppt"} and request.assistant_mode == "template-report-expert":
-            raise HTTPException(
-                status_code=400,
-                detail="模板报告生成请调用 /api/report/generate-from-template-agent（需提供模板内容和时间范围）"
-            )
         agent = select_agent_instance(request)
         logger.info(
-            "agent_selected", mode=request.mode, assistant_mode=request.assistant_mode,
+            "agent_selected", mode=request.mode,
             session_id=request.session_id, agent_id=id(agent),
         )
 
@@ -1641,7 +1588,7 @@ async def analyze_stream(
                             elif is_workspace_approval_required(interaction_data):
                                 pending_request = bind_workspace_request_to_source_query(
                                     interaction_data["pending_request"],
-                                    original_query,
+                                    request.query,
                                 )
                                 interaction_id = f"interaction_{uuid.uuid4().hex}"
                                 interaction = {
@@ -2081,7 +2028,7 @@ async def analyze_stream(
                     from app.social.web_assistant import web_assistant_request
 
                     authority = (
-                        web_assistant_request(actual_session_id, user, original_query, uuid.uuid4().hex)
+                        web_assistant_request(actual_session_id, user, request.query, uuid.uuid4().hex)
                         if request.mode == "assistant" else nullcontext()
                     )
                     with authority:
@@ -2545,12 +2492,10 @@ async def simple_query(request: AgentQueryRequest):
     )
 
     try:
-        if request.assistant_mode == "report-generation-expert":
-            raise HTTPException(status_code=501, detail="报告生成专家尚未实现，敬请期待")
         agent = select_agent_instance(request)
         logger.info(
-            "agent_query_with_assistant_mode",
-            assistant_mode=request.assistant_mode or "general-agent",
+            "agent_query_routed",
+            mode=getattr(request, "mode", None) or "expert",
             agent_id=id(agent),
         )
 
@@ -2628,20 +2573,15 @@ async def agent_health():
                 "max_iterations": multi_expert_agent_instance.max_iterations,
                 "description": "通用Agent模式"
             },
-            "meteorology_expert": {
-                "tools_count": len(meteorology_expert_agent_instance.get_available_tools()),
-                "max_iterations": meteorology_expert_agent_instance.max_iterations,
-                "description": "气象专家模式"
+            "ppt": {
+                "tools_count": len(ppt_agent_instance.get_available_tools()),
+                "max_iterations": ppt_agent_instance.max_iterations,
+                "description": "PPT模式"
             },
-            "data_visualization_expert": {
-                "tools_count": len(data_viz_agent_instance.get_available_tools()),
-                "max_iterations": data_viz_agent_instance.max_iterations,
-                "description": "数据可视化专家模式"
-            },
-            "report_generation_expert": {
-                "tools_count": 0,
-                "max_iterations": 0,
-                "description": "报告生成专家（预留，暂未实现）"
+            "board": {
+                "tools_count": len(board_agent_instance.get_available_tools()),
+                "max_iterations": board_agent_instance.max_iterations,
+                "description": "画板模式"
             }
         }
     }

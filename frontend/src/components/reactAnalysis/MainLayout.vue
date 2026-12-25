@@ -79,7 +79,6 @@
         :selected-message-id="selectedMessageId"
         :show-reflexion="showReflexion"
         :reflexion-count="reflexionCount"
-        :assistant-mode="activeModule"
         :use-reranker="useReranker"
         :has-more-messages="hasMoreMessages"
         :total-message-count="totalMessageCount"
@@ -274,7 +273,6 @@
         :messages="messages"
         :selected-message-id="selectedMessageId"
         :session-id="sessionId"
-        :expert-results="expertResults"
         :human-feedback="humanFeedback"
         :human-feedback-submitting="humanFeedbackSubmitting"
         :human-feedback-error="humanFeedbackError"
@@ -517,10 +515,6 @@ const props = defineProps({
   sessionId: {
     type: String,
     default: ''
-  },
-  expertResults: {
-    type: Object,
-    default: null
   },
   humanFeedback: {
     type: Object,

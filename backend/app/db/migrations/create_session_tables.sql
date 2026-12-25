@@ -9,7 +9,6 @@ CREATE TABLE IF NOT EXISTS sessions (
     completed_at TIMESTAMP,
     mode VARCHAR(50),
     current_step VARCHAR(255),
-    current_expert VARCHAR(100),
     error JSONB,
     metadata JSONB
 );

@@ -50,10 +50,7 @@ _PUBLIC_PAGE_PATHS = {
     "/sso",
     "/fetchers",
     "/knowledge-base",
-    "/tools-management",
-    "/skills-management",
     "/social-accounts",
-    "/expert-deliberation",
 }
 _APP_GATEWAY_PREFIXES = ("/api/social/app/",)
 _PUBLIC_SHARE_PATTERNS = (re.compile(r"^/session/[^/]+$"),)

@@ -98,8 +98,8 @@ test('authenticated users leave login for a validated redirect', async () => {
   const guard = createAuthGuard(auth)
 
   assert.equal(
-    await guard({ path: '/login', fullPath: '/login', query: { redirect: '/tools-management' } }),
-    '/tools-management'
+    await guard({ path: '/login', fullPath: '/login', query: { redirect: '/knowledge-base' } }),
+    '/knowledge-base'
   )
   assert.equal(
     await guard({ path: '/login', fullPath: '/login', query: { redirect: '//evil.test' } }),
