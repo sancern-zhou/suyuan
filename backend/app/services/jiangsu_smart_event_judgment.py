@@ -40,15 +40,6 @@ ANALYSIS_KEYS = (
     ("logic_direction_check", "事件与数据逻辑方向校验"),
 )
 
-# 等级 → AI 建议：需处置、需人工确认正常结论、需人工补证。
-LEVEL_DECISIONS = {
-    "P0": "needs_action",
-    "P1": "needs_action",
-    "P2": "needs_action",
-    "P3": "approve",
-    "待确认": "needs_evidence",
-}
-
 CONCLUSION_TITLE = "事件结论"
 NARRATIVE_TITLE = "事件脉络"
 WORK_ORDER_TITLE = "待派发工单"

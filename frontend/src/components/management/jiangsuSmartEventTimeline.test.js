@@ -362,7 +362,8 @@ test('推送告警与运维故障单：建单、提交处理各成节点，群�
     event_start_time: '2026-12-07T11:00:00',
     clue_tags: [],
     alarm_pushes: [
-      { message_id: 'wx-alarm-aaa', queued_at: '2026-12-07T12:30:00+08:00', group: '江苏苏力', delivery: 'sent', count: 2, tag_ids: ['t1', 't2'], judgment: 'success' },
+      { message_id: 'wx-alarm-aaa', queued_at: '2026-12-07T12:30:00+08:00', group: '江苏苏力', delivery: 'sent', count: 2, tag_ids: ['t1', 't2'], judgment: 'success',
+        content: '【智能事件告警】江阴迎阳桥\n12-07 12:30 · 本次合并 2 条\nPM2.5 小时值连续 3 个时次低于 2μg/m³，判断为采样异常。' },
       { message_id: 'wx-alarm-bbb', queued_at: '2026-12-07T13:40:00+08:00', group: '江苏苏力', delivery: 'pending', count: 1, tag_ids: ['t3'] },
       { message_id: 'wx-alarm-ccc', queued_at: '2026-12-07T15:40:00+08:00', group: '江苏苏力', delivery: 'sent', count: 1, tag_ids: ['t4'], judgment: 'failed' },
     ],
@@ -386,6 +387,9 @@ test('推送告警与运维故障单：建单、提交处理各成节点，群�
   // 研判没成功时发的是告警原文：节点摘要里带出来
   assert.equal(byId['push:wx-alarm-ccc'].summary, '江苏苏力 · 已发送 · 研判未成功，发的是告警原文')
   assert.equal(byId['push:wx-alarm-ccc'].judgment, 'failed')
+  // 推送正文进节点 content（后端按 message_id 取回），点开固定弹窗展示；没有正文的条目留空
+  assert.equal(byId['push:wx-alarm-aaa'].content.includes('判断为采样异常'), true)
+  assert.equal(byId['push:wx-alarm-bbb'].content, '')
   assert.equal(byId['order:F1:create'].kind, 'app_order')
   assert.equal(byId['order:F1:create'].summary, 'F1 · 江阴迎阳桥故障单 · 已完成')
   assert.equal(byId['order:F1:create'].who, '王五')

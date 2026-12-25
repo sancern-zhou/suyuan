@@ -437,14 +437,19 @@ test('主工作面用定位命令嵌入现有详情视图，不带列表操作',
 })
 
 test('智能事件完整意见只展示一段话研判意见，不再堆叠过程分析区块', () => {
-  const panel = read('JiangsuSmartEventReviewPanel.vue')
-  const template = panel.slice(0, panel.indexOf('<script setup>'))
-  assert.match(panel, /const opinionText = computed\(\(\) => opinion\.value\.comment \|\| opinion\.value\.summary \|\| ''\)/)
-  assert.match(template, /<MarkdownRenderer v-if="opinionText" :content="opinionText" :streaming="false" \/>/)
-  for (const section of ['研判结论', '事件结论', '人工复核建议', '等级依据', '数据分析', '处置建议',
+  // 完整意见从面板弹窗移到时间线卡片顶部（原协作条位置）直接展示
+  const timeline = read('JiangsuSmartEventTimeline.vue')
+  const template = timeline.slice(0, timeline.indexOf('<script setup>'))
+  assert.match(template, /aria-label="完整意见"/)
+  assert.match(template, /<MarkdownRenderer v-if="opinionText" class="sev-opinion-body" :content="opinionText" :streaming="false" \/>/)
+  assert.match(timeline, /return opinion\.comment \|\| opinion\.summary \|\| ''/)
+  for (const section of ['研判结论', '人工复核建议', '等级依据', '数据分析', '处置建议',
     '核验记录', '历史对照', '连续性判断', '其他说明', '研判轮次记录']) {
     assert.doesNotMatch(template, new RegExp(section))
   }
+  // 面板不再有「完整意见」按钮与弹窗
+  const panel = read('JiangsuSmartEventReviewPanel.vue')
+  assert.doesNotMatch(panel, /完整意见|sep-dialog|openOpinion|sep-suggestion/)
 })
 
 test('智能事件工作台面板撑满工作区高度，左右两栏不随内容缩短', () => {

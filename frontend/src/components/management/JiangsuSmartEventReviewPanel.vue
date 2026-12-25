@@ -79,9 +79,7 @@
             <button type="button" role="tab" class="sep-tab is-active" aria-selected="true">事件脉络</button>
           </nav>
           <div class="sep-tab-meta">
-            <span class="sep-suggestion" :class="`is-${review?.decision || 'pending'}`">AI · {{ decisionLabel }}</span>
             <span class="sep-status" :class="statusClass" role="status">{{ statusLabel }}</span>
-            <button type="button" class="sep-opinion" @click="openOpinion">完整意见</button>
           </div>
         </div>
         <p v-if="error" class="sep-error" role="alert">{{ error }}</p>
@@ -93,43 +91,13 @@
         />
       </div>
     </div>
-
-    <!-- 完整意见：只展示一段话研判意见（同故障工单审核工作台的审核意见） -->
-    <Teleport to="body">
-      <div
-        v-if="opinionOpen"
-        class="sep-dialog-overlay"
-        @click.self="closeOpinion()"
-        @keydown.esc.stop.prevent="closeOpinion()"
-        @keydown.tab="trapOpinionFocus"
-      >
-        <section ref="opinionRoot" class="sep-dialog" role="dialog" aria-modal="true" aria-labelledby="sep-opinion-title" tabindex="-1">
-          <header class="sep-dialog-heading">
-            <div>
-              <strong id="sep-opinion-title">完整意见</strong>
-              <small>{{ event.event_name }} · {{ review ? `审核版本 v${review.version}` : '尚无审核记录' }}</small>
-            </div>
-            <button ref="opinionClose" type="button" class="sep-close" aria-label="关闭完整意见" @click="closeOpinion()">×</button>
-          </header>
-          <div class="sep-dialog-body">
-            <section class="sep-opinion-section">
-              <MarkdownRenderer v-if="opinionText" :content="opinionText" :streaming="false" />
-              <p v-else class="sep-empty">本轮研判没有留下完整意见。</p>
-            </section>
-          </div>
-        </section>
-      </div>
-    </Teleport>
   </section>
 </template>
 
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import MarkdownRenderer from '@/components/MarkdownRenderer.vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import WidthResizer from '@/components/reactAnalysis/WidthResizer.vue'
 import { getJiangsuSmartEventWorkbench } from '@/services/jiangsuSmartEventsApi.js'
-import { jiangsuOpinionGroups } from './jiangsuJudgmentPresentation.js'
-import { REVIEW_DECISION_LABELS } from './jiangsuReviewWorkbenchQueue.js'
 import JiangsuSmartEventTimeline from './JiangsuSmartEventTimeline.vue'
 import { fmtDayClock, toTime } from './jiangsuWorkOrderTimeline.js'
 import { createPaneWidthPreference } from './jiangsuWorkbenchPaneWidth.js'
@@ -157,11 +125,6 @@ const paneWidthStorage = (() => {
 const detail = ref(null)
 const loading = ref(false)
 const error = ref('')
-const opinionOpen = ref(false)
-const opinionRoot = ref(null)
-const opinionClose = ref(null)
-let opinionTrigger = null
-let opinionBodyOverflow = ''
 let loadSeq = 0
 
 const event = computed(() => detail.value?.event || {})
@@ -172,18 +135,10 @@ const dispatchRecord = computed(() => operationRecords.value.find(record => reco
 const dispatched = computed(() => Boolean(event.value.platform_order_code || dispatchRecord.value))
 const flowRecords = computed(() => operationRecords.value.filter(record => record !== dispatchRecord.value))
 const humanDecision = computed(() => review.value?.human_decision || null)
-const judgment = computed(() => event.value.ai_judgment || null)
-const judgmentText = computed(() => judgment.value?.final_response || '')
-const opinion = computed(() => jiangsuOpinionGroups(review.value, {
-  structured: event.value.ai_structured_judgment,
-  finalResponse: judgmentText.value,
-}))
-const opinionText = computed(() => opinion.value.comment || opinion.value.summary || '')
 const statusLabel = computed(() => props.item?.row?.status || event.value.event_status || '待复核')
 const statusClass = computed(() => ({
   review: 'is-pending', working: 'is-working', blocked: 'is-blocked', done: 'is-done',
 }[props.item?.stage] || 'is-pending'))
-const decisionLabel = computed(() => REVIEW_DECISION_LABELS[review.value?.decision] || review.value?.decision || '待研判')
 const humanDecisionLabel = computed(() => ({ confirm: '确认归档', reject: '退回重研' }[humanDecision.value?.action] || humanDecision.value?.action || '-'))
 const urgencyLabel = value => ({ Normal: '一般', Middle: '中等', Urgent: '紧急' }[value] || value || '-')
 const draft = computed(() => event.value.dispatch_draft || {})
@@ -237,43 +192,6 @@ async function load({ quiet = false } = {}) {
   }
 }
 
-function openOpinion(event) {
-  opinionTrigger = event?.currentTarget || document.activeElement
-  if (!opinionOpen.value) opinionBodyOverflow = document.body.style.overflow
-  opinionOpen.value = true
-  document.body.style.overflow = 'hidden'
-  nextTick(() => opinionClose.value?.focus({ preventScroll: true }))
-}
-function closeOpinion(restoreFocus = true) {
-  if (!opinionOpen.value) return
-  const trigger = opinionTrigger
-  opinionTrigger = null
-  opinionOpen.value = false
-  document.body.style.overflow = opinionBodyOverflow
-  if (restoreFocus) nextTick(() => trigger?.isConnected && trigger.focus({ preventScroll: true }))
-}
-function trapOpinionFocus(event) {
-  const root = opinionRoot.value
-  if (!root) return
-  const focusable = [...root.querySelectorAll('button:not([disabled]), summary, [href], [tabindex]:not([tabindex="-1"])')]
-    .filter(element => element.getClientRects().length > 0)
-  if (!focusable.length) {
-    event.preventDefault()
-    root.focus()
-    return
-  }
-  const first = focusable[0]
-  const last = focusable.at(-1)
-  const active = document.activeElement
-  if (event.shiftKey && (active === first || !root.contains(active))) {
-    event.preventDefault()
-    last.focus()
-  } else if (!event.shiftKey && (active === last || !root.contains(active))) {
-    event.preventDefault()
-    first.focus()
-  }
-}
-
 // 左栏宽度：拖拽调宽、双击恢复默认，宽度偏好落 localStorage
 const paneWidthValue = ref(paneWidth.read(paneWidthStorage))
 const paneDragging = ref(false)
@@ -317,10 +235,6 @@ watch(() => [
     return
   }
   void load({ quiet: true })
-})
-watch(opinionOpen, value => { if (!value) document.body.style.overflow = opinionBodyOverflow })
-onBeforeUnmount(() => {
-  if (opinionOpen.value) document.body.style.overflow = opinionBodyOverflow
 })
 </script>
 
@@ -400,7 +314,7 @@ onBeforeUnmount(() => {
 .sep-operation-head time { color: var(--text-3); font: 11px var(--font-mono, monospace); }
 .sep-operations p { white-space: pre-wrap; margin: 2px 0 0; color: var(--text-1); overflow-wrap: anywhere; }
 .sep-operations small { color: var(--text-3); }
-/* 页签行：左边页签，右边 AI 建议、状态与「完整意见」入口 */
+/* 页签行：左边页签，右边事件状态（意见内容在时间线卡片顶部展示） */
 .sep-tabbar { display: flex; flex: none; align-items: center; border-bottom: 1px solid var(--border-2); }
 .sep-tabs { display: flex; min-width: 0; gap: 2px; }
 .sep-tab {
@@ -415,78 +329,9 @@ onBeforeUnmount(() => {
 }
 .sep-tab.is-active { color: var(--color-primary); font-weight: 600; box-shadow: inset 0 -2px 0 var(--color-primary); }
 .sep-tab-meta { margin-left: auto; display: inline-flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px; min-width: 0; }
-.sep-suggestion { flex: none; padding: 2px 7px; border-radius: 4px; background: var(--bg-container); color: var(--text-2); font-size: 12px; font-weight: 600; white-space: nowrap; }
-.sep-suggestion.is-approve { background: #e5f3f7; color: #1a6582; }
-.sep-suggestion.is-reject { background: #fcece9; color: #a52e2a; }
-.sep-suggestion.is-needs_evidence, .sep-suggestion.is-needs_action { background: #fff3d9; color: #875509; }
 .sep-status { flex: none; padding: 2px 8px; border-radius: 999px; background: var(--bg-hover); color: var(--text-2); font-size: 12px; }
 .sep-status.is-pending { background: rgba(250, 173, 20, .16); color: #ad6800; }
 .sep-status.is-working { background: var(--color-primary-bg); color: var(--color-primary-active); }
 .sep-status.is-blocked { background: rgba(245, 34, 45, .12); color: #cf1322; }
 .sep-status.is-done { color: var(--text-3); }
-.sep-opinion {
-  height: 26px;
-  padding: 0 10px;
-  border: 1px solid var(--border-3);
-  border-radius: var(--radius-sm);
-  background: var(--bg-container);
-  color: var(--text-2);
-  font-size: 12px;
-  cursor: pointer;
-}
-.sep-opinion:hover { border-color: var(--color-primary); color: var(--color-primary); }
-.sep-dialog-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 10000;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 24px;
-  background: rgba(15, 35, 59, .46);
-}
-.sep-dialog {
-  display: flex;
-  flex-direction: column;
-  box-sizing: border-box;
-  width: min(880px, 100%);
-  max-height: calc(100vh - 48px);
-  overflow: hidden;
-  border: 1px solid #c8d7e8;
-  border-radius: 10px;
-  background: var(--bg-container, #fff);
-  box-shadow: 0 20px 60px rgba(15, 35, 59, .28);
-}
-.sep-dialog-heading {
-  display: flex;
-  flex: none;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 13px 18px;
-  border-bottom: 1px solid var(--border-2, #e3eaf2);
-}
-.sep-dialog-heading > div { display: grid; gap: 4px; min-width: 0; }
-.sep-dialog-heading strong { color: var(--text-1); font-size: 16px; }
-.sep-dialog-heading small { color: var(--text-3); font-size: 12px; overflow-wrap: anywhere; }
-.sep-close { display: grid; place-items: center; min-width: 26px; height: 26px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--text-2); font: 18px/1 sans-serif; cursor: pointer; }
-.sep-close:hover { background: var(--bg-muted); }
-.sep-dialog-body { min-height: 0; padding: 16px 18px 18px; overflow: auto; }
-.sep-opinion-section { margin-bottom: 16px; }
-.sep-opinion-section h4 { margin: 0 0 8px; color: var(--text-1); font-size: 14px; }
-.sep-opinion-section h5 { margin: 10px 0 4px; color: var(--text-2); font-size: 13px; }
-.sep-opinion-list { margin: 0; padding: 0 0 0 16px; color: var(--text-1); font-size: 12px; line-height: 20px; }
-.sep-missing { margin: 2px 0 0; color: #ad6800; font-size: 12px; }
-/* 其他说明：默认收起，展开后按原区块标题分组展示存量字段 */
-.sep-extras > summary { margin-bottom: 4px; color: var(--text-2); font-size: 12px; cursor: pointer; }
-.sep-extras > summary:hover { color: var(--color-primary); }
-.sep-history { margin: 0; padding: 0 0 0 16px; font-size: 12px; }
-.sep-history li { margin: 0 0 12px; }
-.sep-history time { margin-left: 8px; color: var(--text-3); }
-@media (max-width: 680px) {
-  .sep-dialog-overlay { padding: 8px; }
-  .sep-dialog { max-height: calc(100vh - 16px); }
-  .sep-dialog-heading { padding: 10px 12px; }
-  .sep-dialog-body { padding: 12px; }
-}
 </style>

@@ -23,7 +23,7 @@
         </div>
       </section>
 
-      <section v-if="!leanMode" class="review-section conclusion"><h3>AI 结论 <span>{{ decisions[review.decision] }}</span></h3><p class="text">{{ review.comment }}</p></section>
+      <section v-if="!leanMode" class="review-section conclusion"><h3>AI 结论 <span>{{ decisions[review.decision] || '—' }}</span></h3><p class="text">{{ review.comment }}</p></section>
       <section v-if="!leanMode && review.review_basis.length" class="review-section"><h3>审核依据</h3><ul><li v-for="basis in review.review_basis" :key="basis">{{ basis }}</li></ul></section>
       <section v-if="!compact" class="review-section"><h3>检查项</h3><article v-for="(check, index) in review.checks" :key="index"><strong>{{ check.name }} · {{ checkStatuses[check.status] }}</strong><p>{{ check.basis }}</p><p v-if="check.missing_evidence.length">缺少证据：{{ check.missing_evidence.join('、') }}</p></article></section>
       <template v-if="!leanMode"><section v-for="(section, index) in review.sections" :key="index" class="review-section"><h3>{{ section.title }}</h3><dl><template v-for="(field, n) in section.fields" :key="n"><dt>{{ field.label }}</dt><dd class="text">{{ field.value }}</dd></template></dl></section></template>
@@ -42,7 +42,7 @@
         </fieldset>
       </details>
 
-      <section v-if="leanMode" class="review-section conclusion"><h3>AI 结论 <span>{{ decisions[review.decision] }}</span></h3><p class="text">{{ review.comment }}</p></section>
+      <section v-if="leanMode" class="review-section conclusion"><h3>AI 结论 <span>{{ decisions[review.decision] || '—' }}</span></h3><p class="text">{{ review.comment }}</p></section>
       <p v-if="historicalFaultReview" class="lean-hint">
         此卡片仅展示历史审核记录。
         <button v-if="faultWorkbench?.available.value && review.subject_id" type="button" class="workbench-link" @click="faultWorkbench.open(review.subject_id)">前往故障工单审核工作台</button>

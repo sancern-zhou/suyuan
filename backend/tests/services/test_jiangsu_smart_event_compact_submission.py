@@ -58,7 +58,9 @@ def test_enum_and_output_contract():
         model, event_id="alarm:1", execution_event_id="alarm:1", site_name="甲站", continuity=None)
     validated = task_review.ReviewSubmission.model_validate(submission)
     fields = {f.key: f.value for s in validated.sections for f in s.fields}
-    assert level == "P2" and validated.decision == "needs_action"
+    assert level == "P2"
+    # 智能事件不再输出 AI 建议（decision 留空），等级与结论已说明处置方向
+    assert validated.decision is None
     assert fields["level_basis"] == basis
     assert fields["work_order_content"] == model.work_order_content
     assert any(section.title == rules.WORK_ORDER_TITLE for section in validated.sections)
@@ -134,7 +136,7 @@ async def test_actual_submission_is_derived_and_idempotent(running):
     assert second["data"]["version"] == first["data"]["version"] == 1
     record = task_review.load_review(first["data"]["review_id"])
     assert record["subject_id"] == record["event_id"] == "alarm:1"
-    assert record["decision"] == "needs_action"
+    assert record["decision"] is None
     changed = await submit.execute(context=context, **judgment(summary="修改后的结论"))
     assert changed["success"] is False and "本轮已提交" in changed["summary"]
     with pytest.raises(ValueError, match="jiangsu_submit_smart_event_judgment"):

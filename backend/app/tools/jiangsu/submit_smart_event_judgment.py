@@ -1,6 +1,6 @@
 """Compact judgment submission for the Jiangsu smart-event AI task.
 
-模型只判断事实，建议等级、AI 建议、标题与详情区块由系统推导（见
+模型只判断事实，建议等级、标题与详情区块由系统推导（见
 ``jiangsu_smart_event_judgment``）。事件编号取自可信执行上下文，模型不传。
 """
 from __future__ import annotations
@@ -27,7 +27,6 @@ from app.tools.base.tool_interface import LLMTool, ToolCategory
 logger = structlog.get_logger()
 
 SUBMIT_TOOL = rules.SMART_EVENT_SUBMIT_TOOL
-DECISION_LABELS = {"needs_action": "建议处置", "approve": "建议通过", "needs_evidence": "需人工补证"}
 ANALYSIS_HINT = "、".join(key for key, _ in rules.ANALYSIS_KEYS)
 
 
@@ -212,7 +211,8 @@ def _build_submission(judgment: SmartEventJudgment, *, event_id: str, execution_
         "title": f"{site_name}{judgment.event_type}（{judgment.data_impact}）",
         "summary": judgment.summary,
         "comment": judgment.advice,
-        "decision": rules.LEVEL_DECISIONS[level],
+        # 智能事件不再输出 AI 建议（decision 留空）：等级与结论已经说明处置方向，
+        # 展示面不再需要「建议通过/退回」这类标签。
         "sections": sections,
         # 智能事件只研判事件类型、原因与数据影响，不输出剔除时间段。
         "checks": [{
@@ -296,7 +296,7 @@ class SubmitSmartEventJudgmentTool(LLMTool):
     expects_submission = True
 
     def __init__(self):
-        description = "提交本轮智能事件研判结论。只填判断出的事实与解读；建议等级、AI 建议与标题由系统推导。"
+        description = "提交本轮智能事件研判结论。只填判断出的事实与解读；建议等级与标题由系统推导。"
         super().__init__(
             name=SUBMIT_TOOL, description=description, category=ToolCategory.TASK_MANAGEMENT,
             requires_context=True, function_schema={"name": SUBMIT_TOOL, "description": description,
@@ -313,8 +313,7 @@ class SubmitSmartEventJudgmentTool(LLMTool):
         return {
             "success": True, "status": record["status"],
             "summary": (
-                f"已提交人工审核：{judgment.event_type}，{judgment.data_impact}，"
-                f"建议 {result['level']}（{DECISION_LABELS[rules.LEVEL_DECISIONS[result['level']]]}）。"),
+                f"已提交人工审核：{judgment.event_type}，{judgment.data_impact}，建议等级 {result['level']}。"),
             "metadata": {"generator": self.name},
             "data": {
                 "review_id": record["review_id"], "version": record["version"],

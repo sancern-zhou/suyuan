@@ -15,10 +15,17 @@
         <!-- 关键节点的内容浮窗默认摊开；关掉只留标记，事件带回到一束标记的高度 -->
         <button type="button" :aria-pressed="showCallouts" @click="showCallouts = !showCallouts">内容浮窗</button>
       </div>
-      <span v-if="narrative.structured === false" class="sev-narrative-hint">本轮研判未包含「事件脉络」解读，完整研判内容在「完整意见」</span>
+      <span v-if="narrative.structured === false" class="sev-narrative-hint">本轮研判未包含「事件脉络」解读，研判内容见下方完整意见</span>
     </div>
 
-    <JiangsuTimelineCollaboration v-if="collab" :collaboration="collab" />
+    <!-- 完整意见：原「协作」条位置直接展示一段话研判意见（同原「完整意见」弹窗口径），
+         不再点开弹窗；协作逻辑（智能体定位命令、回执、节点高亮）保留在 useTimelineCollaboration，
+         只是协作条 UI 不再渲染——跟随/接管与草稿带入入口随之移除（工单工作台不受影响） -->
+    <div class="sev-opinion" aria-label="完整意见">
+      <strong class="sev-opinion-title">完整意见</strong>
+      <MarkdownRenderer v-if="opinionText" class="sev-opinion-body" :content="opinionText" :streaming="false" />
+      <p v-else class="sev-opinion-empty">本轮研判没有留下完整意见。</p>
+    </div>
     <div ref="shell" class="sev-scroll-shell">
       <div ref="viewport" class="sev-scroll" @scroll="clearPreview">
         <div
@@ -280,11 +287,12 @@
 
 <script setup>
 import { authFetch } from '@/auth/http'
-import JiangsuTimelineCollaboration from './JiangsuTimelineCollaboration.vue'
 import { useTimelineCollaboration } from './jiangsuTimelineCollaboration.js'
 import { useCalloutHeights } from './jiangsuCalloutHeights.js'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
+import MarkdownRenderer from '@/components/MarkdownRenderer.vue'
 import JiangsuFaultReviewPlot from './JiangsuFaultReviewPlot.vue'
+import { jiangsuOpinionGroups } from './jiangsuJudgmentPresentation.js'
 import { TimelineNodeIcon as NodeIcon } from './jiangsuTimelineNodeIcon.js'
 import { faultWeatherTracks, layoutCallouts, MARKER_ROW } from './jiangsuFaultReviewTimeline.js'
 import { fmtClock, fmtDayClock, fmtDuration, fmtSpanFull, toTime } from './jiangsuWorkOrderTimeline.js'
@@ -352,6 +360,14 @@ const nodes = computed(() => buildSmartEventNodes({
 const clock = ref(Date.now())
 const narrative = computed(() => smartEventNarrative(props.review?.sections || [], nodes.value))
 const events = computed(() => smartEventChainEvents(nodes.value, narrative.value))
+// 完整意见：与原「完整意见」弹窗同口径（review 意见优先，回退研判正文），随版本 key 重建时重算
+const opinionText = computed(() => {
+  const opinion = jiangsuOpinionGroups(props.review, {
+    structured: props.event?.ai_structured_judgment,
+    finalResponse: props.event?.ai_judgment?.final_response || '',
+  })
+  return opinion.comment || opinion.summary || ''
+})
 // 节点图例开关：默认全部选中；取消选中时该类型节点从时间轴（标记、浮窗、标题行与窗口外清单）隐藏，图例项保留可再选。
 const hiddenNodeKinds = ref(new Set())
 const isNodeKindVisible = kind => !hiddenNodeKinds.value.has(kind)
@@ -485,7 +501,8 @@ const nodeDetail = node => {
   if (node.kind === 'compliance') return [node.orderType, node.orderStatus, node.who].filter(Boolean).join(' · ')
   if (node.kind === 'door') return [node.doorName, node.eventType].filter(Boolean).join(' · ')
   if (node.kind === 'video') return [node.cameraIndexCode, node.processResult, node.processUserName].filter(Boolean).join(' · ')
-  if (node.kind === 'alarm_push') return node.summary || ''
+  // 推送告警：点开固定弹窗先给摘要行（群名 · 送达 · 合并数），随后是推送正文全文
+  if (node.kind === 'alarm_push') return [node.summary, node.content].filter(Boolean).join('\n')
   if (node.kind === 'app_order') return [node.summary, node.who, node.orderContent].filter(Boolean).join(' · ')
   if (node.kind === 'order_form') return [node.summary, node.who, node.changeDevice ? `更换设备 ${node.changeDevice}` : ''].filter(Boolean).join(' · ')
   if (node.kind === 'operation') return node.action === 'dispatch_order' ? '' : [node.summary, node.who].filter(Boolean).join(' · ')
@@ -787,6 +804,20 @@ button.is-marked { outline: 3px solid #d97706; outline-offset: 2px; }
 }
 .sev-controls button[aria-pressed='true'] { color: #215d9b; border-color: #85afd7; background: #edf5ff; }
 .sev-narrative-hint { color: var(--text-3); font-size: 11px; }
+/* 完整意见：固定高度条（原协作条位置），超出区域内滚动，不挤压下方曲线滚动区 */
+.sev-opinion {
+  flex: none;
+  max-height: 180px;
+  overflow: auto;
+  padding: 7px 12px 9px;
+  border-bottom: 1px solid var(--border-2);
+  background: #f7fafd;
+}
+.sev-opinion-title { display: block; margin-bottom: 3px; color: var(--text-3, #7d8ea3); font-size: 11px; font-weight: 600; }
+.sev-opinion-body { color: var(--text-1); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
+.sev-opinion-body :deep(p) { margin: 0 0 6px; }
+.sev-opinion-body :deep(p:last-child) { margin-bottom: 0; }
+.sev-opinion-empty { margin: 0; color: var(--text-3); font-size: 12px; }
 .sev-scroll-shell { position: relative; min-height: 0; flex: 1 1 0%; }
 .sev-scroll { height: 100%; overflow: auto; scrollbar-gutter: stable; }
 .sev-stage { position: relative; min-height: 100%; }

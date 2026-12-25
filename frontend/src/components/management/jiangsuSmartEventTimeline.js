@@ -465,7 +465,8 @@ export function buildSmartEventNodes({ event, review, evidencePackage } = {}) {
     })
   })
 
-  // 告警推送：推给运维单位微信群的每条消息（合并后一条一个节点）；群名、送达状态、合并条数进摘要
+  // 告警推送：推给运维单位微信群的每条消息（合并后一条一个节点）；群名、送达状态、合并条数进摘要，
+  // 推送正文（后端按 message_id 从推送队列取回的群消息原文）进 content，点开固定弹窗展示
   ;(event?.alarm_pushes || []).forEach(push => {
     const at = toTime(push?.queued_at)
     if (at === null || !push?.message_id) return
@@ -487,6 +488,7 @@ export function buildSmartEventNodes({ event, review, evidencePackage } = {}) {
         Number(push.count || 0) > 1 ? `合并 ${push.count} 条` : '',
         PUSH_JUDGMENT_LABELS[judgment] || '',
       ].filter(Boolean).join(' · '),
+      content: String(push.content || '').trim(),
       who: '',
       group,
       delivery,

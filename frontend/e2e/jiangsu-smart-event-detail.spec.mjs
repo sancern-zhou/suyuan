@@ -140,15 +140,17 @@ test('详情两栏：左栏事件档案、右栏事件带与目标污染物曲�
   await expect(pane).toContainText('PM2.5 小时值降到 1μg/m³，请核查采样泵与流量计。')
   await expect(pane.locator('.sep-operations')).toHaveCount(0)
 
-  // 页签行只留事件脉络；右端是 AI 建议、状态与完整意见入口；没有决策栏
+  // 页签行只留事件脉络与状态；完整意见直接展示在时间线卡片顶部（原协作条位置）；没有决策栏
   await expect(page.getByRole('tab', { name: '事件脉络', exact: true })).toBeVisible()
-  await expect(page.locator('.sep-tab-meta')).toContainText('AI · 建议通过')
   await expect(page.locator('.sep-tab-meta')).toContainText('待复核')
-  await expect(page.getByRole('button', { name: '完整意见' })).toBeVisible()
+  await expect(page.locator('.sep-tab-meta')).not.toContainText('AI ·')
   await expect(page.locator('.wb-decision')).toHaveCount(0)
 
   // 时序图：节点图例、事件带与目标污染物曲线（同区对比站并进同一行，默认显示）
   const timeline = page.getByRole('region', { name: '事件脉络', exact: true })
+  const opinion = timeline.locator('.sev-opinion')
+  await expect(opinion).toContainText('完整意见')
+  await expect(opinion).toContainText('判定为仪器采样故障，无数据影响。')
   await expect(timeline.locator('.sev-node-legend-item').filter({ hasText: '告警触发' })).toContainText('09:00告警触发 · 仪器状态超上下限报警')
   // 已有浮窗的节点不在标题行重复列：异常开始和最新研判直接看内容
   await expect(timeline.locator('.sev-node-legend-item').filter({ hasText: '异常开始' })).toHaveCount(0)
@@ -433,7 +435,8 @@ test('推送告警与各轮研判：标题与时间同一行，研判只展示�
     ...baseEvent,
     ai_event_type: '合规运维核查',
     alarm_pushes: [
-      { message_id: 'wx-1', queued_at: '2026-12-04T09:30:00', group: '江苏苏力', delivery: 'sent', count: 1, judgment: 'success' },
+      { message_id: 'wx-1', queued_at: '2026-12-04T09:30:00', group: '江苏苏力', delivery: 'sent', count: 1, judgment: 'success',
+        content: '【智能事件告警】靖江监测站\n12-04 09:30 · 本次合并 1 条\nPM2.5 小时值连续偏低，请现场核查采样环节。' },
     ],
     judgment_history: [
       { round: 1, completed_at: '2026-12-04T10:20:00', event_type: '数据异常待研判', final_response: '第一轮完整研判正文不应上轴。' },
@@ -499,6 +502,15 @@ test('推送告警与各轮研判：标题与时间同一行，研判只展示�
   await pushLegend.click()
   await expect(pushLegend).toHaveAttribute('aria-pressed', 'true')
   await expect(push).toHaveCount(1)
+
+  // 点开推送节点：固定弹窗给摘要行与推送正文（群消息原文）
+  await timeline.locator('.sev-event[data-kind="push"]').click()
+  const pushEvidence = timeline.getByRole('dialog', { name: '时序证据' })
+  await expect(pushEvidence).toBeVisible()
+  await expect(pushEvidence).toContainText('江苏苏力 · 已发送')
+  await expect(pushEvidence).toContainText('PM2.5 小时值连续偏低，请现场核查采样环节。')
+  await page.keyboard.press('Escape')
+  await expect(pushEvidence).toBeHidden()
 })
 
 test('已派单事件：左栏显示平台工单信息与流转记录，不再显示待派发工单', async ({ page }) => {
@@ -592,24 +604,15 @@ test('温湿压：温度/湿度/大气压颜色各异、各成一根纵轴，刻
   expect(lines.map(item => item.type)).toEqual(['solid', 'solid', 'dashed'])
 })
 
-test('完整意见弹窗：研判结论、分项依据与未挂到节点的解读', async ({ page }) => {
+test('完整意见在时间线卡片顶部直接展示，不再有弹窗入口', async ({ page }) => {
   await mountDetail(page)
-  await page.getByRole('button', { name: '完整意见' }).click()
-  const dialog = page.getByRole('dialog', { name: '完整意见' })
-  await expect(dialog).toBeVisible()
-  await expect(dialog).toContainText('靖江站疑似仪器故障')
-  await expect(dialog).toContainText('审核版本 v2')
-  // 研判结论全文 + 分项依据（结构化研判）
-  await expect(dialog).toContainText('判定为仪器采样故障')
-  await expect(dialog).toContainText('事件类型')
-  await expect(dialog).toContainText('无数据影响')
-  // 未挂到节点上的区块：事件结论与数据分析
-  await expect(dialog).toContainText('事件结论')
-  await expect(dialog).toContainText('数据分析')
-  await page.keyboard.press('Escape')
-  await expect(dialog).toBeHidden()
-  // 关闭后焦点回到触发按钮
-  await expect(page.getByRole('button', { name: '完整意见' })).toBeFocused()
+  await expect(page.getByRole('button', { name: '完整意见' })).toHaveCount(0)
+  const opinion = page.getByRole('region', { name: '事件脉络', exact: true }).locator('.sev-opinion')
+  await expect(opinion).toBeVisible()
+  // 一段话研判结论（审核意见缺失时回退研判正文），不再堆叠分区块标题
+  await expect(opinion).toContainText('判定为仪器采样故障，无数据影响。')
+  await expect(opinion).not.toContainText('事件结论')
+  await expect(opinion).not.toContainText('数据分析')
 })
 
 test('平台工单反馈与人工事件反馈分开显示', async ({ page }, testInfo) => {

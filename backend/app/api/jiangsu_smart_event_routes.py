@@ -51,12 +51,18 @@ def _json(payload: Any) -> Response:
 
 
 async def _attach_alarm_pushes(service: JiangsuSmartEventService, event: dict[str, Any]) -> None:
-    """给事件详情挂上告警推送记录与送达状态（时间线的「推送告警」节点用），只读。"""
+    """给事件详情挂上告警推送记录、送达状态与推送正文（时间线的「推送告警」节点用），只读。"""
     from app.scenarios.jiangsu_wechat_push import wechat_push_queue
     from app.services.jiangsu_smart_event_notifications import push_view
 
     state = await service.alarm_push_state()
-    event.update(await asyncio.to_thread(push_view, event, state, wechat_push_queue.message_status))
+
+    def text_of(message_id: str) -> str | None:
+        record = wechat_push_queue.find_message(message_id)
+        return record.get("text") if isinstance(record, dict) else None
+
+    event.update(await asyncio.to_thread(
+        push_view, event, state, wechat_push_queue.message_status, text_of))
 
 
 def _video_image_rows(event: dict[str, Any] | None) -> list[dict[str, Any]]:

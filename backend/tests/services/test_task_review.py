@@ -40,6 +40,22 @@ def test_submission_validated_and_idempotent():
         service.submit_review({**payload(), 'summary': '偷偷覆盖'}, source())
 
 
+def test_submission_without_decision_is_accepted_and_session_message_skips_ai_line():
+    """智能事件等不再输出 AI 建议：decision 缺省可提交，会话消息不虚构 AI 原结论。"""
+    record = service.submit_review({**payload(), 'decision': None, 'category': '智能事件'}, source())
+    assert record['decision'] is None
+    message = service._review_session_message(record, dict(action='confirm', comment='人工已核验'),
+                                              {'username': '审核员'})
+    text = message['content']
+    assert 'AI 原结论' not in text and '审核意见：人工已核验' in text
+    assert '存在分歧' not in text
+    # 工单审核仍带 decision：消息照常写 AI 原结论；非 approve 结论保留分歧提示
+    order_record = service.submit_review(payload(), source(execution='exec-2'))
+    kept = service._review_session_message(order_record, dict(action='reject', comment='依据不足'),
+                                           {'username': '审核员'})
+    assert 'AI 原结论：建议通过' in kept['content'] and '存在分歧' in kept['content']
+
+
 @pytest.mark.asyncio
 async def test_submit_tool_conversational_context_creates_review():
     from app.tools.task_management.submit_task_review import CONVERSATIONAL_REVIEW_TASK_ID

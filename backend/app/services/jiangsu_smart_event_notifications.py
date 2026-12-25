@@ -340,11 +340,12 @@ async def notify(service, now, config):
     return payload
 
 
-def push_view(event, state, status_of=None):
+def push_view(event, state, status_of=None, text_of=None):
     """事件详情用的推送记录（只读）：每条已入队消息一条，另带告警线索上的判定结果。
 
     ``state`` 是事件库的 ``alarm_push_state``；``status_of(message_id)`` 返回
-    ``pending`` / ``sent`` / ``failed``（查不到返回 None，按 unknown 展示）。
+    ``pending`` / ``sent`` / ``failed``（查不到返回 None，按 unknown 展示）；
+    ``text_of(message_id)`` 返回该条消息的群推送正文（查不到不写 content 字段）。
     """
     state = state if isinstance(state, dict) else {}
     notes = state.get("alarm_notifications")
@@ -376,5 +377,8 @@ def push_view(event, state, status_of=None):
         push["tag_ids"].sort()
         push["count"] = push["count"] or len(push["tag_ids"])
         push["delivery"] = (status_of(message_id) if status_of else None) or "unknown"
+        text = text_of(message_id) if text_of else None
+        if text:
+            push["content"] = str(text)
     return {"alarm_pushes": sorted(pushes.values(), key=lambda item: str(item.get("queued_at") or "")),
             "alarm_notices": notices}

@@ -87,6 +87,7 @@ async def test_smart_event_workbench_detail_returns_current_review_and_dispatch_
     monkeypatch.setattr(routes, "JiangsuSmartEventService", FakeService)
     monkeypatch.setattr(routes, "load_reviews", fake_load_reviews)
     monkeypatch.setattr(wechat_push_queue, "message_status", lambda message_id, **kw: "sent")
+    monkeypatch.setattr(wechat_push_queue, "find_message", lambda message_id, **kw: {"text": "【智能事件告警】甲站\n推送正文"})
     from types import SimpleNamespace
     response = await routes.get_smart_event_workbench("e1", user=SimpleNamespace(username="运维甲"))
     payload = json.loads(response.body)
@@ -100,6 +101,8 @@ async def test_smart_event_workbench_detail_returns_current_review_and_dispatch_
     assert payload["event"]["dispatch_draft"]["title"] == "甲站智能事件处置工单"
     push, = payload["event"]["alarm_pushes"]
     assert push["delivery"] == "sent" and push["group"] == "江苏苏力" and push["tag_ids"] == ["t1"]
+    # 推送正文按 message_id 从推送队列取回，随详情接口下发（时间线「推送告警」弹窗用）
+    assert push["content"] == "【智能事件告警】甲站\n推送正文"
     assert payload["event"]["alarm_notices"]["t1"]["status"] == "queued"
     # 装饰字段写回的是返回给前端的副本，原始事件对象不被改动
     assert "dispatch_draft" not in event

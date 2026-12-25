@@ -84,7 +84,9 @@ class ReviewSubmission(ReviewModel):
     category: str = Field(min_length=1, max_length=60, description="任务分类，例如工单审核、智能事件、故障诊断")
     title: str = Field(min_length=1, max_length=240)
     summary: str = Field(min_length=1, max_length=4000)
-    decision: Literal["approve", "reject", "needs_evidence", "needs_action"]
+    # decision 是全品类共用的 AI 建议轴（工单审核等仍输出）；智能事件研判已不再
+    # 生成该字段（2026-12-25 起，前端也不展示），为空时各展示面按缺失兜底。
+    decision: Literal["approve", "reject", "needs_evidence", "needs_action"] | None = None
     comment: str = Field(min_length=1, max_length=12000)
     review_basis: list[str] = Field(default_factory=list, description="审核依据，例如 SOP 编号")
     checks: list[Check] = Field(min_length=1)
@@ -629,10 +631,12 @@ def _review_session_message(record, decision, actor) -> dict:
                 "needs_evidence": "需要补证", "needs_action": "需要处置"}.get(str(ai_decision), "—")
     lines = [
         f"【人工审核反馈】{username} 对工单 {record.get('subject_id')} 做出审核决策：{label}。",
-        f"AI 原结论：{ai_label}；审核意见：{comment or '（无补充说明）'}。",
+        # 智能事件等不再输出 AI 建议（decision 为空）时只写审核意见，不虚构 AI 原结论。
+        (f"AI 原结论：{ai_label}；审核意见：{comment or '（无补充说明）'}。" if ai_decision
+         else f"审核意见：{comment or '（无补充说明）'}。"),
         "确认归档=平台工单审核节点通过并闭环；退回工单=平台打回上一节点，由运维人员重新填报。",
     ]
-    if action == "reject" or str(ai_decision) != "approve":
+    if action == "reject" or (ai_decision and str(ai_decision) != "approve"):
         lines.append("结论与 AI 原结论存在分歧，系统将自动生成一致性确认并写入本会话；分歧经验沉淀到案例库与长期记忆。")
     return {
         "type": "user",

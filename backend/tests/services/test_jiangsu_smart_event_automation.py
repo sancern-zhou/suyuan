@@ -921,6 +921,11 @@ def test_push_view_groups_messages_and_reports_delivery(tmp_path):
         lambda mid: queue.message_status(mid, root=tmp_path))
     assert unknown["alarm_pushes"][0]["delivery"] == "unknown" and unknown["alarm_pushes"][0]["count"] == 1
     assert n.push_view({"clue_tags": []}, {}) == {"alarm_pushes": [], "alarm_notices": {}}
+    # text_of 注入推送正文（详情接口按 message_id 从推送队列取回）；查不到消息时不写 content
+    with_text = n.push_view(event, state, lambda mid: queue.message_status(mid, root=tmp_path),
+                            lambda mid: (queue.find_message(mid, root=tmp_path) or {}).get("text"))
+    assert with_text["alarm_pushes"][0]["content"] == "x"
+    assert "content" not in with_text["alarm_pushes"][1]
 
 
 def test_alarm_push_flag_and_old_config(setup):
