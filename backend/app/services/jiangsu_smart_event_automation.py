@@ -30,6 +30,7 @@ AUTOMATION_DEFAULTS = {
     "incremental_max_wait_minutes": 60,
     "evidence_rejudge_minutes": 360,
     "alarm_push_enabled": False,
+    "rule_clue_scan_enabled": True,
 }
 
 def parse_time(value):
@@ -236,6 +237,18 @@ class JiangsuSmartEventAutomation:
                     dispatch_ai=False, fetch_evidence=False)
             except Exception as exc:
                 errors.append(f"告警扫描：{exc}")
+            if config.get("rule_clue_scan_enabled", True):
+                try:
+                    rule_sync = await service.sync_rule_clue_events(
+                        now=now, lookback_hours=config["rescan_lookback_hours"], actor=actor)
+                    results["rule_sync"] = rule_sync
+                    if rule_sync.get("errors"):
+                        errors.extend(f"规则线索：{item}" for item in rule_sync["errors"])
+                except Exception as exc:
+                    results["rule_sync"] = {"status": "failed", "error": str(exc)}
+                    errors.append(f"规则线索：{exc}")
+            else:
+                results["rule_sync"] = {"status": "disabled"}
             days = sorted({(start + timedelta(days=i)).date().isoformat()
                            for i in range((now.date() - start.date()).days + 1)})
             results["compliance_sync"] = []

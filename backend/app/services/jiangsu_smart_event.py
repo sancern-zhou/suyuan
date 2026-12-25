@@ -21,7 +21,7 @@ import json
 import os
 import tempfile
 from copy import deepcopy
-from datetime import datetime
+from datetime import datetime, timedelta
 from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -1664,6 +1664,112 @@ class JiangsuSmartEventService:
             "evidence": evidence_result,
             "deviation_clues": deviation_result,
             "source_metadata": fetched["source_metadata"],
+        }
+
+    async def sync_rule_clue_events(
+        self,
+        *,
+        now: datetime | None = None,
+        lookback_hours: float = 24,
+        actor: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """同步本地派生告警线索（质控不合格、监测数据负值/无效值）。
+
+        质控与小时数据不在平台 CallRecord 中，由 rule_clues 模块构造与平台告警同形
+        的候选后复用 ``_upsert_events``：同站同日合并入已有事件桶，已研判桶记
+        pending_delta 并走增量研判。首次启用记 ``rule_clue_state.started_at``，
+        不回填启用前的历史数据；窗口按 ``lookback_hours`` 回扫以补齐延迟到达的数据。
+        """
+        from app.services import jiangsu_smart_event_rule_clues as rule_clues
+
+        now_local = now or datetime.now().astimezone()
+        now_naive = rule_clues.naive_local(now_local)
+        window_start = now_naive - timedelta(hours=max(1.0, float(lookback_hours or 24)))
+        qc_start = datetime.combine(window_start.date(), datetime.min.time())
+        store = await self.aload_store()
+        state = store.get("rule_clue_state") if isinstance(store.get("rule_clue_state"), dict) else {}
+        since = rule_clues.parse_local_time(state.get("started_at"))
+        if since is None:
+            since = now_naive
+            store["rule_clue_state"] = {**state, "started_at": since.isoformat()}
+            store["updated_at"] = now_local.isoformat()
+            await self.asave_store(store)
+
+        errors: list[str] = []
+        qc_records: list[dict[str, Any]] = []
+        hourly_rows: list[dict[str, Any]] = []
+        station_codes: set[str] = set()
+        qc_ok = hourly_ok = False
+        try:
+            qc_records = await rule_clues.fetch_qc_failures(qc_start, now_naive + timedelta(seconds=1))
+            qc_ok = True
+        except Exception as exc:  # noqa: BLE001 - 单源失败保留另一源并显式上报
+            errors.append(f"质控：{exc}")
+            logger.warning("smart_event_rule_qc_fetch_failed", error=str(exc))
+        try:
+            station_codes = await rule_clues.fetch_provincial_station_codes()
+            hourly_rows = await rule_clues.fetch_hourly_records(
+                self.evidence_fetcher.station_data_tool, window_start, now_naive
+            )
+            hourly_ok = True
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"监测小时：{exc}")
+            logger.warning("smart_event_rule_hourly_fetch_failed", error=str(exc))
+
+        emit_since = max(since, window_start)
+        qc_candidates = rule_clues.build_qc_candidates(qc_records, since=emit_since, now=now_naive) if qc_ok else []
+        value_candidates = (
+            rule_clues.build_value_candidates(
+                hourly_rows, allowed_stations=station_codes or None, since=emit_since, now=now_naive
+            )
+            if hourly_ok else []
+        )
+        candidates = sorted(
+            [*qc_candidates, *value_candidates],
+            key=lambda item: str(item.get("event_start_time") or ""),
+        )
+        created_ids: list[str] = []
+        merged_ids: list[str] = []
+        created_tasks: list[dict[str, Any]] = []
+        if candidates:
+            store, created_tasks, created_ids, merged_ids = await asyncio.to_thread(
+                self._upsert_events, candidates, actor=actor
+            )
+        else:
+            store = await self.aload_store()
+        negative = sum(
+            1 for item in value_candidates
+            if str(item.get("event_id") or "").startswith("alarm:neg-")
+        )
+        zero = sum(
+            1 for item in value_candidates
+            if str(item.get("event_id") or "").startswith("alarm:zero-")
+        )
+        status = "success" if not errors else ("partial" if (qc_ok or hourly_ok) else "failed")
+        summary = {
+            "status": status,
+            "since": since.isoformat(),
+            "window": [window_start.isoformat(), now_naive.isoformat()],
+            "qc_records": len(qc_records),
+            "qc_triggers": len(qc_candidates),
+            "negative_triggers": negative,
+            "zero_triggers": zero,
+            "created_events": len(created_ids),
+            "merged_events": len(merged_ids),
+            "errors": errors,
+            "synced_at": now_local.isoformat(),
+        }
+        store["last_rule_clue_sync"] = summary
+        store["updated_at"] = now_local.isoformat()
+        try:
+            await self.asave_store(store)
+        except EventStoreConflict:
+            pass
+        return {
+            **summary,
+            "created_event_ids": created_ids,
+            "merged_event_ids": merged_ids,
+            "created_tasks": created_tasks,
         }
 
     async def sync_compliance_clues(

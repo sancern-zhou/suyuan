@@ -253,6 +253,7 @@ async def test_scan_recovers_yesterday_clues_and_refreshes_unchanged_open_eviden
     store['events'][0].pop('evidence_checked_at', None)
     service._save_store(store)
     scans, days = [], []
+    rules = []
     async def scan(**kwargs):
         scans.append(kwargs)
         service._upsert_events([normalize_alarm_event({'id': 3, 'code': 'A', 'alarmtime': '2026-09-10 19:00:00'})])
@@ -260,8 +261,12 @@ async def test_scan_recovers_yesterday_clues_and_refreshes_unchanged_open_eviden
     async def compliance(**kwargs):
         days.append(kwargs['date'])
         return {'status': 'synced'}
+    async def rule_clues(**kwargs):
+        rules.append(kwargs)
+        return {'status': 'success', 'errors': []}
     monkeypatch.setattr(service, 'sync_alarm_events', scan)
     monkeypatch.setattr(service, 'sync_compliance_clues', compliance)
+    monkeypatch.setattr(service, 'sync_rule_clue_events', rule_clues)
     evidence.calls.clear()
     now = datetime.fromisoformat('2026-09-11T00:05:00+08:00')
     automation = JiangsuSmartEventAutomation(service)
@@ -269,6 +274,7 @@ async def test_scan_recovers_yesterday_clues_and_refreshes_unchanged_open_eviden
     assert scans[0]['start_time'] == '2026-09-10T00:05:00+08:00'
     assert scans[0]['end_time'] == now.isoformat()
     assert days == ['2026-09-10', '2026-09-11']
+    assert rules and rules[0]['lookback_hours'] == 24
     assert evidence.calls == ['alarm:1']
     await automation.tick(now=now + timedelta(minutes=1))
     assert len(scans) == 1
@@ -817,6 +823,7 @@ async def test_tick_classifies_before_dispatch_and_holds_push_when_queue_failed(
 
     monkeypatch.setattr(service, 'sync_alarm_events', nothing)
     monkeypatch.setattr(service, 'sync_compliance_clues', nothing)
+    monkeypatch.setattr(service, 'sync_rule_clue_events', nothing)
     calls = []
 
     def phase(name, effect):

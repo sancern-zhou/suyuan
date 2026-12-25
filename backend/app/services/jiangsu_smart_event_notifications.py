@@ -16,6 +16,7 @@ from datetime import datetime, timedelta, timezone
 from app.scenarios.jiangsu_wechat_push import dispatch_routing, wechat_push_queue
 from app.services.jiangsu_smart_event_automation import parse_time
 from app.services.jiangsu_smart_event_marks import factor, silent_marks
+from app.services.jiangsu_smart_event_rule_clues import QC_RULE_LABEL
 
 INSTRUMENT = "仪器状态超上下限报警"
 COOLDOWN = timedelta(hours=6)
@@ -50,10 +51,13 @@ def classify(event, tag, when, entry):
     text = tag.get("tag_display_text") or rule
     factors = sorted(factor(x) for x in _target_pollutants({"clue_tags": [tag]}, default_all=False))
     parameter = ""
-    match = silent_marks(event.get("operation_marks") or {}, when, factors)
-    if match:
-        entry["evidence"] = match
-        return None
+    # 质控不合格本身发生在质控检查窗口，证据中的 PS/PZ 质控标识是它自己的来源，
+    # 不能按“维护质控标识”静默掉，否则质控线索永远不会触发研判与推送。
+    if rule != QC_RULE_LABEL:
+        match = silent_marks(event.get("operation_marks") or {}, when, factors)
+        if match:
+            entry["evidence"] = match
+            return None
     if rule == INSTRUMENT:
         parameter = re.split(r"的值为|与前一组", text.split("（", 1)[-1])[0].strip()
         # 从非零贴边变为零流量时，即使处在冷却期也要提醒。
@@ -260,10 +264,18 @@ async def _enqueue(event, tags, service=None, mode="success"):
             "media": len(media), "judgment": mode}
 
 
+def _qc_push_allowed(event: dict) -> bool:
+    """质控不合格仅在研判为 P1 或确认有数据影响时推送，其余记为 filtered。"""
+    impact = str(event.get("ai_data_impact") or "").strip()
+    level = str(event.get("manual_final_level") or event.get("ai_suggested_level") or "").strip()
+    return impact == "有数据影响" or level == "P1"
+
+
 async def notify(service, now, config):
     """研判出结果后发群消息：待推送告警等到覆盖它的那一轮研判完成。
 
     由已有单写 tick 锁串行执行；一个事件一轮研判发一条，合并该轮覆盖的待推送告警。
+    质控不合格类线索另设推送门槛：仅研判为 P1 或确认有数据影响才推送。
     """
     from app.services.jiangsu_smart_event import _is_archived
 
@@ -277,16 +289,37 @@ async def notify(service, now, config):
         if card.get("task_type") == "ai_judgment":
             cards_by_event.setdefault(card.get("event_id"), []).append(card)
     outcomes = []
+    filtered = 0
     changed = False
     for event in store.get("events", []):
         if _is_archived(event):
             continue
-        entries = {str(tag["tag_id"]): history[str(tag["tag_id"])] for tag in alarm_tags(event)
-                   if (history.get(str(tag["tag_id"])) or {}).get("status") == PENDING}
+        tags_by_id = {
+            str(tag["tag_id"]): tag for tag in alarm_tags(event)
+        }
+        entries = {
+            str(tag_id): history[str(tag_id)] for tag_id in tags_by_id
+            if (history.get(str(tag_id)) or {}).get("status") == PENDING
+        }
         if not entries:
             continue
         mode = readiness(event, cards_by_event.get(event.get("event_id"), []), entries, now)
         if mode is None:
+            continue
+        qc_allowed = mode == "success" and _qc_push_allowed(event)
+        for tag_id in list(entries):
+            tag = tags_by_id.get(tag_id) or {}
+            if tag.get("tag_name") != QC_RULE_LABEL or qc_allowed:
+                continue
+            entry = entries.pop(tag_id)
+            entry.update({
+                "status": "filtered",
+                "reason": "qc_not_p1_or_impact" if mode == "success" else "qc_judgment_unavailable",
+                "filtered_at": now.isoformat(),
+            })
+            filtered += 1
+            changed = True
+        if not entries:
             continue
         tags = [tag for tag in alarm_tags(event) if str(tag["tag_id"]) in entries]
         try:
@@ -300,8 +333,11 @@ async def notify(service, now, config):
             changed = True
     if changed:
         await _persist(service, store, state)
-    return {"status": "partial" if any(x["status"] != "queued" for x in outcomes) else "success",
-            "outcomes": outcomes}
+    payload = {"status": "partial" if any(x["status"] != "queued" for x in outcomes) else "success",
+               "outcomes": outcomes}
+    if filtered:
+        payload["filtered"] = filtered
+    return payload
 
 
 def push_view(event, state, status_of=None):
