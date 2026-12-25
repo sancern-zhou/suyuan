@@ -145,54 +145,43 @@ def _dispatch_route_fixture(monkeypatch, *, suggested="姜述铖（建议）"):
 
 
 
-@pytest.mark.parametrize("incoming", [None, "他人", "运维处置人员"])
-def test_dispatch_self_only(monkeypatch, incoming):
-    from app.tools.jiangsu import platform_workflow as platform
+@pytest.mark.parametrize("incoming_assignee", [None, "", "运维处置人员"])
+def test_dispatch_route_fills_suggested_assignee_when_placeholder(monkeypatch, incoming_assignee):
     routes, calls = _dispatch_route_fixture(monkeypatch)
-    monkeypatch.setattr(platform, "platform_writeback_enabled", lambda: True)
-
-    async def identity(*args):
-        return "test"
-
-    async def create(**kwargs):
-        assert kwargs["issued_types"] == ["App"]
-        return {"status": "failed"}
-
-    monkeypatch.setattr(routes, "_ops_identity", identity)
-    monkeypatch.setattr(platform, "create_smart_event_dispatch_order", create)
-    request = routes.SmartEventDispatchOrderRequest(order_type="InstrumentFault",
-                                                    assignee=incoming, title="核实")
+    request = routes.SmartEventDispatchOrderRequest(
+        order_type="InstrumentFault", urgency_type="Middle", issued_types=["App"],
+        assignee=incoming_assignee, title="宝应环保局智能事件处置工单", description="核查采样流量。",
+    )
     result = asyncio.run(routes.dispatch_smart_event_order(
-        "alarm:1", request, http=None, user=SimpleNamespace(id="u1", username="tester")))
-    assert calls["dispatch_assignee"] == "tester"
-    assert calls["enqueue_assignee"] is None
-    assert result["claim"]["status"] == "unconfirmed"
+        "alarm:191783", request, user=SimpleNamespace(id="u1", username="tester")))
+
+    assert calls["suggested_for"] == "3078A"
+    assert calls["dispatch_assignee"] == "姜述铖（建议）"
+    assert calls["enqueue_assignee"] == "姜述铖（建议）"
+    assert result["wechat_push"]["status"] == "queued"
 
 
-@pytest.mark.parametrize("other", [True, False])
-def test_claim_requires_platform_receipt_and_owner(monkeypatch, other):
-    import httpx
-    from app.tools.jiangsu import platform_workflow as platform
+def test_dispatch_route_keeps_explicit_assignee_and_skips_suggestion(monkeypatch):
+    routes, calls = _dispatch_route_fixture(monkeypatch)
+    request = routes.SmartEventDispatchOrderRequest(
+        order_type="InstrumentFault", urgency_type="Middle", issued_types=["App"],
+        assignee="张运维", title="宝应环保局智能事件处置工单", description="核查采样流量。",
+    )
+    asyncio.run(routes.dispatch_smart_event_order(
+        "alarm:191783", request, user=SimpleNamespace(id="u1", username="tester")))
 
-    paths = []
+    assert calls["suggested_for"] is None
+    assert calls["dispatch_assignee"] == "张运维"
+    assert calls["enqueue_assignee"] == "张运维"
 
-    def handler(request):
-        assert request.headers["Authorization"] == "Bearer test"
-        paths.append(request.url.path)
-        if request.url.path.endswith("ReceiveOrderAsync"):
-            assert request.url.params["Id"] == "7"
-            return httpx.Response(200, json={"result": {"success": True}})
-        row = {"workingOrderCode": "W", "orderType": "InstrumentFault", "stationCode": "A",
-               "id": 7, "btnReceive": True, "workFlowStatus": "ToAssign"}
-        if len(paths) > 1:
-            row.update(workFlowStatus="Doing", currentUserId="u2" if other else "u1")
-        return httpx.Response(200, json={"result": {"items": [row]}})
 
-    real = httpx.Client
-    monkeypatch.setattr(httpx, "Client", lambda **kw: real(
-        **{**kw, "base_url": "https://example.test/"}, transport=httpx.MockTransport(handler)))
-    result = asyncio.run(platform.claim_alarm_order(
-        {"status": "linked", "work_order_code": "W", "order_type": "InstrumentFault",
-         "station": {"station_code": "A"}}, SimpleNamespace(id="u1", username="tester"), "test"))
-    assert len(paths) == 3
-    assert result["status"] == ("unconfirmed" if other else "claimed")
+def test_dispatch_route_keeps_placeholder_when_no_suggestion(monkeypatch):
+    routes, calls = _dispatch_route_fixture(monkeypatch, suggested=None)
+    request = routes.SmartEventDispatchOrderRequest(
+        order_type="InstrumentFault", urgency_type="Middle", issued_types=["App"],
+        assignee="运维处置人员", title="宝应环保局智能事件处置工单", description="核查采样流量。",
+    )
+    asyncio.run(routes.dispatch_smart_event_order(
+        "alarm:191783", request, user=SimpleNamespace(id="u1", username="tester")))
+
+    assert calls["dispatch_assignee"] == "运维处置人员"

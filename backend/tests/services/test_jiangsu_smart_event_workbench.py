@@ -159,11 +159,11 @@ def test_row_actions_follow_backend_admission_statuses():
     # in_disposal 是存量状态，事件有效状态折算为待反馈
     legacy = row("待复核", "in_disposal")
     assert legacy["event_status"] == "待反馈" and legacy["actions"] == {"dispatch": False, "archive": True}
-    # 未匹配时允许人工派单，但必须自行选择平台类型
+    # 仅平台三类告警工单对应的最终事件类型自动生成待派发工单；其他类型无草稿且不能派单
     for event_type in ("合规运维核查", "疑似外界环境影响", "数据异常待研判", "其他待人工复核"):
         other = row("待复核", "pending_review", event_type=event_type)
-        assert other["actions"] == {"dispatch": True, "archive": True}
-        assert other["dispatch_draft"]["order_type"] == ""
+        assert other["actions"] == {"dispatch": False, "archive": True}
+        assert other["dispatch_draft"] is None
 
 
 def test_dispatch_draft_is_prefilled_from_event_and_review():

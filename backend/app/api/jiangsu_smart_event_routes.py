@@ -8,7 +8,7 @@ import mimetypes
 from datetime import datetime, timedelta
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 from structlog import get_logger
@@ -16,7 +16,7 @@ from structlog import get_logger
 from app.auth.dependencies import require_admin_user, require_current_user
 from app.auth.models import CurrentUser
 from app.services.jiangsu_smart_event import JiangsuSmartEventService, SmartEventUpstreamError
-from app.services.jiangsu_smart_event_workbench import WORKBENCH_REVIEW_COLUMNS, workbench_event_fields
+from app.services.jiangsu_smart_event_workbench import DEFAULT_ASSIGNEE, WORKBENCH_REVIEW_COLUMNS, workbench_event_fields
 from app.services.jiangsu_station_assignee import suggested_assignee_for
 from app.services.task_review import load_reviews
 from app.tools.jiangsu.alarm_order_types import (
@@ -332,9 +332,6 @@ async def list_smart_event_workbench(
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    for row in result.get("events", []):
-        if row.get("dispatch_draft"):
-            row["dispatch_draft"].update(assignee=user.username, issued_types=["App"])
     return await asyncio.to_thread(_json, result)
 
 
@@ -360,7 +357,7 @@ async def get_smart_event(
         raise HTTPException(status_code=404, detail="smart_event_not_found")
     await _attach_alarm_pushes(service, event)
     # 派单弹窗按平台定义的类型枚举展示；已派单事件保留当时写入的类型。
-    # 无默认分类时由本人手动选择平台告警类型。
+    # 仅三类可派单事件给出平台类型和派单入口，其余事件类型不生成待派发工单。
     order_type = (
         str(event.get("platform_order_type") or "").strip()
         or dispatch_order_type_for_event(event)
@@ -368,7 +365,7 @@ async def get_smart_event(
     )
     event["platform_order_type"] = order_type or None
     event["platform_order_type_label"] = platform_order_type_label(order_type) if order_type else ""
-    event["dispatch_allowed"] = event.get("event_status") in {"待复核", "待归档", "已反馈"}
+    event["dispatch_allowed"] = dispatch_order_type_for_event(event) is not None
     return await asyncio.to_thread(
         _json, {"event": event, "platform_order_types": platform_order_type_catalog()}
     )
@@ -398,11 +395,9 @@ async def get_smart_event_workbench(
         workbench_event_fields(
             event,
             review,
-            suggested_assignee=user.username,
+            suggested_assignee=await suggested_assignee_for(event.get("site_id")),
         )
     )
-    if event.get("dispatch_draft"):
-        event["dispatch_draft"].update(assignee=user.username, issued_types=["App"])
     return await asyncio.to_thread(
         _json, {"event": event, "review": review, "platform_order_types": platform_order_type_catalog()}
     )
@@ -489,60 +484,74 @@ async def _enqueue_dispatch_wechat_push(
         return {"status": "failed", "reason": "enqueue_failed"}
 
 
-async def _ops_identity(http: Request, user: CurrentUser) -> str:
-    scheme, _, token = http.headers.get("authorization", "").partition(" ")
-    if user.auth_source != "company" or scheme.lower() != "bearer" or not token.strip():
-        raise HTTPException(403, "请使用本人运维平台账号登录后接单")
-    try:
-        client = http.app.state.auth_service._platform_client
-        identity = await client._get_current_user(token.strip(), "SunOps", platform_sys_code="SunOps")
-    except Exception:
-        raise HTTPException(403, "未能验证本人运维平台登录态，未派单") from None
-    if identity.id != user.id or identity.username != user.username or not user.username.strip():
-        raise HTTPException(403, "运维平台身份不一致，未派单")
-    return token.strip()
-
-
 @router.post("/{event_id}/dispatch-order")
 async def dispatch_smart_event_order(
     event_id: str,
     request: SmartEventDispatchOrderRequest,
-    http: Request,
     user: CurrentUser = Depends(require_current_user),
 ) -> dict:
-    """运维用户确认本人接单，建单、领取与回查分别记录。"""
-    from app.tools.jiangsu.platform_workflow import (
-        claim_alarm_order, create_smart_event_dispatch_order, platform_writeback_enabled,
-    )
-    if not platform_writeback_enabled():
-        raise HTTPException(409, "平台写回未开启，无法接单")
-    token = await _ops_identity(http, user)
-    actor = {"user_id": user.id, "username": user.username}
+    """提交派单处置：事件状态更新为“待反馈”，并同步在运维平台创建真实工单。
+
+    本地派单先行落盘；平台创建失败不回滚本地派单，结果（含重试线索）写入
+    operation_records。``platform_order_code`` 供状态回流抓取器轮询闭环。
+    """
     service = JiangsuSmartEventService()
-    if request.order_type not in {option["value"] for option in platform_order_type_catalog()}:
-        raise HTTPException(422, "请选择有效的平台告警工单类型")
-    issued = ["App"]
+    # 处置人员未填或仍是占位词时，按站点历史工单节点处理人补一个「建议责任人」。
+    if not str(request.assignee or "").strip() or str(request.assignee).strip() == DEFAULT_ASSIGNEE:
+        preview = None
+        try:
+            preview = await service.get_event(event_id)
+        except Exception:  # 事件读取失败按原路径继续（dispatch_order 给出 404）
+            preview = None
+        suggested = await suggested_assignee_for((preview or {}).get("site_id"))
+        if suggested:
+            request = request.model_copy(update={"assignee": suggested})
     try:
-        event = await asyncio.to_thread(
-            service.dispatch_order, event_id, title=request.title, order_type=request.order_type,
-            urgency_type=request.urgency_type, issued_types=issued, assignee=user.username,
-            description=request.description, actor=actor,
+        event = service.dispatch_order(
+            event_id,
+            title=request.title,
+            order_type=request.order_type,
+            urgency_type=request.urgency_type,
+            issued_types=request.issued_types,
+            assignee=request.assignee,
+            description=request.description,
+            actor={"user_id": user.id, "username": user.username},
         )
     except KeyError as exc:
-        raise HTTPException(404, "smart_event_not_found") from exc
+        raise HTTPException(status_code=404, detail="smart_event_not_found") from exc
     except ValueError as exc:
-        raise HTTPException(409, str(exc)) from exc
-    result = await create_smart_event_dispatch_order(
-        event_id=event_id, site_id=str(event.get("site_id") or ""),
-        site_name=str(event.get("site_name") or ""), title=request.title,
-        description=request.description or "", urgency_type=request.urgency_type or "Middle",
-        issued_types=issued, order_type=str(event.get("platform_order_type") or ""),
-        event_start_time=str(event.get("event_start_time") or event.get("latest_occurrence_time") or ""),
-        clue_json=build_clue_json(event),
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    actor = {"user_id": user.id, "username": user.username}
+    platform_result: dict[str, Any] | None = None
+    try:
+        from app.tools.jiangsu.platform_workflow import create_smart_event_dispatch_order
+
+        platform_result = await create_smart_event_dispatch_order(
+            event_id=event_id,
+            site_id=str(event.get("site_id") or ""),
+            site_name=str(event.get("site_name") or ""),
+            title=request.title,
+            description=request.description or "",
+            urgency_type=request.urgency_type or "Middle",
+            issued_types=request.issued_types,
+            order_type=str(event.get("platform_order_type") or ""),
+            event_start_time=str(
+                event.get("event_start_time") or event.get("latest_occurrence_time") or ""
+            ),
+            clue_json=build_clue_json(event),
+        )
+        event = service.record_platform_dispatch(event_id, platform_result, actor=actor)
+    except Exception as exc:  # 平台编排异常不阻断本地派单
+        logger.warning("smart_event_platform_dispatch_failed", event_id=event_id, error=str(exc))
+    # 派单落盘后推送运维单位微信群：入队失败/解析不到不影响派单结果，
+    # 推送状态以 wechat_push 字段增量返回（业务回执证据）。
+    wechat_push = await _enqueue_dispatch_wechat_push(
+        event_id=event_id,
+        event=event,
+        request=request,
+        platform_result=platform_result,
     )
-    result["claim"] = await claim_alarm_order(result, user, token)
-    event = await asyncio.to_thread(service.record_platform_dispatch, event_id, result, actor=actor)
-    return {"event": event, "claim": result["claim"]}
+    return {"event": event, "wechat_push": wechat_push}
 
 
 @router.post("/{event_id}/tasks")

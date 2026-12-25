@@ -1,7 +1,7 @@
 import { createServer, request as proxyRequest } from 'node:http'
 import { expect, test } from 'playwright/test'
 import { WORK_ORDER_REVIEW_STATUS } from '../src/services/jiangsuWorkOrderReviewWorkspace.js'
-import { actionsColumnWidth, PLATFORM_CELL_CHROME, platformCellStyle } from '../src/components/workbench/workbenchCore.js'
+import { actionsColumnWidth, PLATFORM_CELL_CHROME, platformCellStyle, platformRowMinWidth } from '../src/components/workbench/workbenchCore.js'
 import { createSmartEventReviewQueue, createWorkOrderReviewQueue } from '../src/components/management/jiangsuReviewWorkbenchQueue.js'
 
 // 江苏工作台验收：智能事件沿用通用审核，故障工单使用当前研判版本提交反馈并留在原工单。
@@ -1572,7 +1572,7 @@ test('单污染物异常：同站互证曲线与同域对照默认并在同一�
   expect(errors).toEqual([])
 })
 
-test('智能事件研判：队列内归档（网页派单入口已取消），没有人工事件反馈，行状态随处置刷新', async ({ page }) => {
+test('智能事件研判：队列内派单 / 归档，没有人工事件反馈，行状态随处置刷新', async ({ page }) => {
   const { state, errors, unexpected } = await open(page, { workbench: 'jiangsu-smart-event-review' })
   const rows = page.locator('.wbq-option')
   const rowOf = title => rows.filter({ hasText: title })
@@ -1586,27 +1586,46 @@ test('智能事件研判：队列内归档（网页派单入口已取消），�
   // 队列表格与故障工单同版式：事件列直接是 AI 的一句研判结论，另补事件类型、数据影响与建议等级
   await expect(page.locator('.wbq-head span')).toHaveText(
     ['站点', '事件', '事件类型', '数据影响', '建议等级', '事件状态', '更新时间', '操作'])
-  // 阶段是用户口径的三个选项：待我处理 = 需要归档的事件
+  // 阶段是用户口径的三个选项：待我处理 = 需要派单/归档的事件
   await expect(page.locator('.wbq-filter', { hasText: '阶段' }).locator('select').locator('option')).toHaveText(
     ['未结束', '待我处理', '待研判', '已完成', '全部阶段'])
   await expect(rows).toHaveCount(2)
 
-  // 待复核：归档 / 详情都在行内（网页派单入口已取消），没有事件反馈入口；已派单的泰兴站（待反馈）同样只有归档
+  // 待复核：派单 / 归档 / 详情都在行内，没有事件反馈入口；已派单的泰兴站（待反馈）不再有派单
   const evt2 = rowOf('靖江站')
   await expect(evt2).toContainText('待复核')
   // 事件列是研判结论而不是事件标题；数据影响单列，审核建议由等级决定不再占列
   await expect(evt2).toContainText('SO2 与 NO 同步归零且站房温度异常，判定为仪器故障，无数据影响。')
   await expect(evt2).toContainText('无数据影响')
-  for (const name of ['归档', '详情']) {
+  for (const name of ['派单', '归档', '详情']) {
     await expect(evt2.getByRole('button', { name, exact: true })).toBeVisible()
   }
-  await expect(evt2.getByRole('button', { name: '派单', exact: true })).toHaveCount(0)
   await expect(evt2.getByRole('button', { name: '事件反馈', exact: true })).toHaveCount(0)
   const evt1 = rowOf('泰兴站')
   await expect(evt1).toContainText('待反馈')
   await expect(evt1.getByRole('button', { name: '派单', exact: true })).toHaveCount(0)
   await expect(evt1.getByRole('button', { name: '事件反馈', exact: true })).toHaveCount(0)
   await expect(evt1.getByRole('button', { name: '归档', exact: true })).toBeVisible()
+
+  // 派单：系统按事件预填报警类型、紧急程度、标题与内容，提交后事件进入待反馈
+  await evt2.getByRole('button', { name: '派单', exact: true }).click()
+  await expect(actionPanel).toContainText('派单')
+  const fields = actionPanel.locator('.wbq-action-field')
+  await expect(fields.nth(0).locator('select')).toHaveValue('InstrumentFault')
+  await expect(fields.nth(1).locator('select')).toHaveValue('Middle')
+  await expect(fields.nth(2).locator('input')).toHaveValue('靖江站智能事件处置工单')
+  await expect(fields.nth(3).locator('textarea')).toHaveValue('SO2 与 NO 同步归零且站房温度异常，判定为仪器故障，无数据影响。')
+  await actionPanel.getByRole('button', { name: '提交派单' }).click()
+  await expect(page.locator('.wbq-action-message.is-ok')).toContainText('派单已提交')
+  expect(state.dispatch).toEqual([{
+    code: 'EVT-2', order_type: 'InstrumentFault', urgency_type: 'Middle', issued_types: ['App'],
+    assignee: '运维处置人员', title: '靖江站智能事件处置工单',
+    description: 'SO2 与 NO 同步归零且站房温度异常，判定为仪器故障，无数据影响。'
+  }])
+  await expect(rowOf('靖江站')).toContainText('待反馈')
+  await expect(rowOf('靖江站').getByRole('button', { name: '派单', exact: true })).toHaveCount(0)
+  await expect(rowOf('靖江站').getByRole('button', { name: '事件反馈', exact: true })).toHaveCount(0)
+  await expect(rowOf('靖江站').getByRole('button', { name: '归档', exact: true })).toBeVisible()
 
   // 归档：二次确认框带上 AI 复核建议供归档前过目，归档原因必选（已派单行是「工单归档原因」），
   // 研判评价与审核意见可空，绑定队列行上展示的审核版本
@@ -1728,8 +1747,8 @@ test('平台表格：列宽按基准成比例分摊，列间有分隔线且通�
   expect(unexpected).toEqual([])
 
   // 智能事件列更多。行宽低于列下限之和时固定列保持放得下内容的宽度、标题列收到下限，
-  // 余下的靠整行横向滚动（取消派单入口后操作列只剩两按钮，下限之和变小：900 视口已够
-  // 分摊，固定列参与 grow，整行不再横向滚动）。
+  // 余下的靠整行横向滚动（操作列从四按钮减到三按钮后下限之和变小，1100 视口的行宽已经
+  // 够分摊、固定列会参与 grow，这里用 900 保证真的不够）。
   const narrow = await page.context().newPage()
   await narrow.setViewportSize({ width: 900, height: 700 })
   const smartColumns = renderedColumns(createSmartEventReviewQueue(async () => ({})))
@@ -1744,7 +1763,7 @@ test('平台表格：列宽按基准成比例分摊，列间有分隔线且通�
   })
   expect(Math.abs(tight.widths[1] - (tight.widths.reduce((sum, width) => sum + width, 0) - fixed))).toBeLessThan(1)
 
-  // 行宽已够分摊：整行不横向滚动，操作列的按钮不被裁掉，「详情」直接可见可点
+  // 行宽不够：整行横向滚动，操作列的按钮不被裁掉，滚到右侧后「详情」可点
   const scrolled = await narrow.evaluate(() => {
     const list = document.querySelector('.wbq-list')
     const row = document.querySelector('.wbq-option')
@@ -1756,8 +1775,10 @@ test('平台表格：列宽按基准成比例分摊，列间有分隔线且通�
       actionsClipped: actions.scrollWidth > actions.clientWidth + 1
     }
   })
-  expect(scrolled.rowWidth).toBe(scrolled.clientWidth)
+  expect(scrolled.scrollWidth).toBeGreaterThan(scrolled.clientWidth)
+  expect(scrolled.rowWidth).toBe(platformRowMinWidth(smartColumns))
   expect(scrolled.actionsClipped).toBe(false)
+  await narrow.evaluate(() => { document.querySelector('.wbq-list').scrollLeft = 10000 })
   await expect(narrow.locator('.wbq-option').first().getByRole('button', { name: '详情', exact: true })).toBeInViewport()
   await narrow.close()
   expect(smartState.errors).toEqual([])

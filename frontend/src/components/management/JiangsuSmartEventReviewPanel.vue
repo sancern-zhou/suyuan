@@ -34,14 +34,14 @@
               </template>
             </article>
           </template>
-          <template v-if="dispatched">
-            <h5 class="sep-heading">历史派单信息</h5>
+          <template v-if="dispatched || showDraft">
+            <h5 class="sep-heading">{{ dispatched ? '派单信息' : '待派发工单' }}</h5>
             <dl class="sep-facts">
               <div v-for="field in orderFacts" :key="field.label" class="sep-fact">
                 <dt>{{ field.label }}</dt><dd>{{ field.value }}</dd>
               </div>
             </dl>
-
+            <p v-if="!dispatched" class="sep-draft-note">系统预填，可在对话中修改，或在队列「派单」时调整；提交派单需人工确认。</p>
           </template>
           <template v-if="flowRecords.length">
             <h5 class="sep-heading">{{ dispatched ? '工单流转记录' : '事件处置记录' }}</h5>
@@ -186,6 +186,9 @@ const statusClass = computed(() => ({
 const decisionLabel = computed(() => REVIEW_DECISION_LABELS[review.value?.decision] || review.value?.decision || '待研判')
 const humanDecisionLabel = computed(() => ({ confirm: '确认归档', reject: '退回重研' }[humanDecision.value?.action] || humanDecision.value?.action || '-'))
 const urgencyLabel = value => ({ Normal: '一般', Middle: '中等', Urgent: '紧急' }[value] || value || '-')
+const draft = computed(() => event.value.dispatch_draft || {})
+const showDraft = computed(() => props.item?.row?.actions?.dispatch !== false && statusLabel.value !== '已归档'
+  && Boolean(draft.value.title || draft.value.description))
 // 故障处理表单的处理方式：远程处理或现场维修/返厂维修/换回原机等（与工单审核面板同口径）
 const formDetail = form => {
   const method = Number(form?.remote) ? '远程处理' : String(form?.process_type_label || '').trim()
@@ -201,14 +204,13 @@ const eventFacts = computed(() => [
 const orderFacts = computed(() => {
   // 已派单只使用派单快照，避免把后续研判生成的草稿当成已下发内容。
   const record = dispatchRecord.value
-  const order = record?.details || {}
+  const order = dispatched.value ? (record?.details || {}) : draft.value
   return [
     { label: '报警类型', value: (dispatched.value && event.value.platform_order_type_label) || order.order_type_label || order.order_type },
     { label: '紧急程度', value: order.urgency_type && urgencyLabel(order.urgency_type) },
     { label: '派单时间', value: record?.created_at && timeText(record.created_at) },
     { label: '派单人员', value: record?.actor?.username },
-    { label: '接单人', value: order.assignee },
-    { label: 'APP 接单回执', value: event.value.app_claim?.detail },
+    { label: '指派人员', value: order.assignee },
     { label: '工单标题', value: order.title },
     { label: '工单内容', value: order.description || record?.summary },
   ].filter(field => field.value)

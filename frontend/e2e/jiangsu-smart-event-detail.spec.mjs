@@ -134,9 +134,10 @@ test('详情两栏：左栏事件档案、右栏事件带与目标污染物曲�
   await expect(pane).toContainText('靖江站疑似仪器故障')
   await expect(pane).not.toContainText('告警内容')
   await expect(pane).not.toContainText('线索标签')
-  // 网页派单入口已取消：未派单的事件不再显示待派发工单预填，也没有操作记录
-  await expect(pane).not.toContainText('待派发工单')
-  await expect(pane).not.toContainText('智能事件处置工单')
+  // 未派单：显示系统预填的待派发工单
+  await expect(pane).toContainText('待派发工单')
+  await expect(pane).toContainText('靖江监测站智能事件处置工单')
+  await expect(pane).toContainText('PM2.5 小时值降到 1μg/m³，请核查采样泵与流量计。')
   await expect(pane.locator('.sep-operations')).toHaveCount(0)
 
   // 页签行只留事件脉络；右端是 AI 建议、状态与完整意见入口；没有决策栏

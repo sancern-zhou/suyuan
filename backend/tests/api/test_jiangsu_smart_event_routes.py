@@ -96,7 +96,7 @@ async def test_smart_event_workbench_detail_returns_current_review_and_dispatch_
     assert payload["platform_order_types"][0] == {"value": "PersonIntrusion", "label": "人员入侵报警"}
     assert payload["event"]["platform_order_type"] == "FogCannon"
     assert payload["event"]["platform_order_type_label"] == "雾炮喷淋报警"
-    assert payload["event"]["dispatch_draft"]["assignee"] == "运维甲"
+    assert payload["event"]["dispatch_draft"]["assignee"] == "运维处置人员"
     assert payload["event"]["dispatch_draft"]["title"] == "甲站智能事件处置工单"
     push, = payload["event"]["alarm_pushes"]
     assert push["delivery"] == "sent" and push["group"] == "江苏苏力" and push["tag_ids"] == ["t1"]

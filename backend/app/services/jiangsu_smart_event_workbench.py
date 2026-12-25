@@ -423,15 +423,9 @@ def project_workbench_event(event: dict[str, Any], review: dict[str, Any] | None
     human = (review or {}).get("human_decision") or {}
     updated_at = (review or {}).get("updated_at") or event.get("updated_at")
     # 增量研判进行中不提供归档：当前审核版本即将被替换。
-    # AI 未能映射到平台类型时由本人明确选择，不预设故障。
+    # 派单不看审核版本，只按派单接口的状态准入（待复核 / 待归档 / 已反馈）且事件类型属于三类可派单类型。
     current = state == "awaiting_review"
     draft = dispatch_draft(event, review, suggested_assignee=suggested_assignee)
-    if draft is None and status in DISPATCH_STATUSES:
-        draft = {
-            "order_type": "", "urgency_type": "Middle", "issued_types": ["App"],
-            "title": f"{event.get('site_name') or ''}智能事件处置工单",
-            "description": (review or {}).get("summary") or event.get("alarm_content") or "",
-        }
     return {
         "event_id": event.get("event_id"),
         "event_name": event.get("event_name") or event.get("initial_event_name") or event.get("event_id"),

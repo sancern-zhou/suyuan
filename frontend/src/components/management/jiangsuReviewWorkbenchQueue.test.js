@@ -295,14 +295,48 @@ test('智能事件队列对不合规的接口数据显式报错', async () => {
   )
 })
 
-test('智能事件在 APP 建单，队列保留归档与详情', () => {
-  assert.deepEqual(SMART_EVENT_ROW_ACTIONS.map(action => action.key), ['archive', 'detail'])
-  const [archive, detail] = SMART_EVENT_ROW_ACTIONS
+test('智能事件行操作：派单 / 归档按后端给出的可用性显示，详情常在，没有人工事件反馈', () => {
+  assert.deepEqual(SMART_EVENT_ROW_ACTIONS.map(action => action.key), ['dispatch', 'archive', 'detail'])
+  const [dispatch, archive, detail] = SMART_EVENT_ROW_ACTIONS
+  // 事件反馈只由平台工单完结回流写入：队列不再提供人工入口，也不调用反馈接口
+  const queueSource = read('jiangsuReviewWorkbenchQueue.js')
+  assert.doesNotMatch(queueSource, /submitJiangsuSmartEventFeedback|\/feedback/)
+  const closed = { subjectId: 'EVT9', row: smartRow({ actions: { dispatch: false, archive: false } }) }
+  const dispatched = { subjectId: 'EVT3', row: smartRow({ event_status: '待反馈', actions: { dispatch: false, archive: true } }) }
+  const rerunning = { subjectId: 'EVT4', row: smartRow({ review_state: 'rerunning', actions: { dispatch: true, archive: false } }) }
   const open = { subjectId: 'EVT1', row: smartRow() }
-  assert.equal(archive.when(open), true)
-  assert.equal(archive.when({row: {actions: {archive: false}}}), false)
+  for (const [item, expected] of [[open, [true, true]], [dispatched, [false, true]], [rerunning, [true, false]],
+    [closed, [false, false]], [{ subjectId: 'X', row: {} }, [false, false]]]) {
+    assert.deepEqual([dispatch.when(item), archive.when(item)], expected)
+    // 详情没有 when：对任何行都显示
+    assert.equal(detail.when, undefined)
+  }
   assert.equal(detail.open, true)
-  assert.doesNotMatch(read('jiangsuReviewWorkbenchQueue.js'), /dispatchJiangsuSmartEventOrder/)
+
+  // 派单是系统预填的多字段表单；报警类型的选项取列表接口返回的平台类型目录
+  assert.deepEqual(dispatch.fields.map(field => field.key), ['order_type', 'urgency_type', 'title', 'description'])
+  const item = toSmartEventItem(smartRow(), [{ value: 'InstrumentFault', label: '仪器故障报警' }])
+  assert.deepEqual(dispatch.fields.find(field => field.key === 'order_type').options(item), item.orderTypes)
+  assert.equal(dispatch.fields.find(field => field.key === 'title').value(item), '甲站智能事件处置工单')
+  assert.equal(dispatch.fields.find(field => field.key === 'description').value(item), '请根据事件证据完成现场核查与处置。')
+  // 预填的报警类型不在平台类型目录里时，表单落到第一个选项
+  const stale = toSmartEventItem(smartRow({ dispatch_draft: { ...smartRow().dispatch_draft, order_type: 'Legacy' } }),
+    [{ value: 'FogCannon', label: '雾炮喷淋报警' }])
+  assert.equal(initialActionValues(dispatch, stale).order_type, 'FogCannon')
+  assert.equal(dispatch.fields.find(field => field.key === 'urgency_type').options.length, 3)
+
+  // 派单表单打开后，若智能体修改了待派发草稿或事件已不可派单，提交前阻断旧预填
+  const opened = openActionDraftToken(dispatch, item)
+  assert.equal(blockedActionDraft(dispatch, item, opened, item), '')
+  const changedDraft = {
+    subjectId: 'EVT1',
+    row: smartRow({ dispatch_draft: { ...smartRow().dispatch_draft, title: '智能体修改后的标题' } }),
+  }
+  assert.match(blockedActionDraft(dispatch, item, opened, changedDraft), /草稿已更新/)
+  const closedDispatch = { subjectId: 'EVT1', row: smartRow({ actions: { dispatch: false, archive: true } }) }
+  assert.match(blockedActionDraft(dispatch, item, opened, closedDispatch), /不可派单/)
+  assert.match(blockedActionDraft(dispatch, item, opened, null), /无法核实/)
+
   // 归档需二次确认并把 AI 复核建议带进确认框，审核意见可空
   assert.match(archive.confirm(open), /确认归档/)
   assert.doesNotMatch(archive.confirm(open), /AI 复核建议/)
@@ -327,8 +361,8 @@ test('两个场景的队列定义通过骨架校验', () => {
     assert.deepEqual(validateWorkbenchDefinition({ id: 'demo', title: '演示', queue, work: { component: {} } }), [])
   }
   // 操作列按按钮数量估宽
-  assert.deepEqual(smartEvent.rowActions.map(action => action.label), ['归档', '详情'])
-  assert.equal(actionsColumnWidth(smartEvent.rowActions), 44 + 44 + 6)
+  assert.deepEqual(smartEvent.rowActions.map(action => action.label), ['派单', '归档', '详情'])
+  assert.equal(actionsColumnWidth(smartEvent.rowActions), 44 + 44 + 44 + 12)
   assert.equal(actionsColumnWidth([{ label: '通过' }, { label: '不通过' }, { label: '详情' }]), 44 + 57 + 44 + 12)
 })
 

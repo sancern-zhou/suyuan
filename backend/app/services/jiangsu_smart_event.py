@@ -42,7 +42,7 @@ from app.services.jiangsu_smart_event_automation import (
 from app.services.jiangsu_smart_event_store import SCHEMA as EVENT_STORE_SCHEMA
 from app.services.jiangsu_smart_event_store import EventStoreConflict
 from app.services.jiangsu_smart_event_store import JiangsuEventPackages
-from app.tools.jiangsu.alarm_order_types import ALARM_ORDER_TYPE_LABELS, dispatch_order_type_for_event, normalise_platform_order_type
+from app.tools.jiangsu.alarm_order_types import dispatch_order_type_for_event, normalise_platform_order_type
 from app.tools.jiangsu.alarm_records import JiangsuAlarmRecordsTool
 from app.utils.path_config import format_agent_path, get_data_registry, resolve_agent_path
 
@@ -2480,7 +2480,7 @@ class JiangsuSmartEventService:
         self._ensure_not_archived(event)
         if event.get("event_status") not in {"待复核", "待归档", "已反馈"}:
             raise ValueError("smart_event_dispatch_not_allowed")
-        if not dispatch_order_type_for_event(event) and order_type not in ALARM_ORDER_TYPE_LABELS:
+        if not dispatch_order_type_for_event(event):
             raise ValueError("smart_event_dispatch_type_not_allowed")
         order_title = str(title or "").strip()
         if not order_title:
@@ -2530,10 +2530,6 @@ class JiangsuSmartEventService:
         result_order_type = str((result or {}).get("order_type") or "").strip()
         if status in {"synced", "linked"} and order_code:
             event["platform_order_code"] = order_code
-        if result.get("claim"):
-            event["app_claim"] = result["claim"]
-            if status == "failed" and result.get("not_created") is True:
-                event["event_status"] = _judged_status(event)
         if result_order_type:
             event["platform_order_type"] = result_order_type
         self._append_operation(

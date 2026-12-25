@@ -288,7 +288,7 @@
 
                   <section v-else-if="section.key === 'disposal'" v-show="!selectedEvent.archived" class="special-panel confirmation" aria-label="处置操作">
                     <div class="disposal-actions">
-                      <span>请在运维 APP 新建故障单，系统按站点和建单日期自动关联。</span>
+                      <button type="button" class="disposal-button primary" :disabled="!['待复核', '待归档', '已反馈'].includes(selectedEvent.event_status) || selectedEvent.dispatch_allowed === false" @click="openDispatchPage">派单处理</button>
                         <button v-if="!hosted" type="button" class="disposal-button" @click="reviewDialogVisible = true" :disabled="!selectedEvent.review_id">审核与归档</button>
                     </div>
                     <div v-for="order in selectedEvent.app_fault_orders" :key="order.workingOrderCode" class="operation-history-block">
@@ -394,6 +394,63 @@
           </section>
         </template>
       </section>
+      <div v-if="dispatchDialogVisible" class="archive-overlay" role="dialog" aria-modal="true" aria-label="工单派发">
+        <div class="archive-dialog dispatch-dialog">
+          <header><strong>工单派发</strong><button type="button" aria-label="关闭工单派发窗口" @click="dispatchDialogVisible = false">×</button></header>
+          <div class="dispatch-body">
+            <dl class="dispatch-facts">
+              <div><dt>事件名称</dt><dd>{{ selectedEvent?.event_name || selectedEvent?.initial_event_name || '-' }}</dd></div>
+              <div><dt>站点</dt><dd>{{ selectedEvent?.site_name || selectedEvent?.site_id || '-' }}</dd></div>
+              <div><dt>事件识别类型</dt><dd>{{ dispatchAlarmType }}</dd></div>
+              <div><dt>事件等级</dt><dd>{{ selectedEvent?.ai_suggested_level || '待定' }}</dd></div>
+            </dl>
+            <div class="dispatch-form">
+              <label class="dispatch-field">
+                <span>报警类型（平台定义） <i class="required">*</i></span>
+                <select v-model="dispatchOrder.orderType">
+                  <option v-for="option in platformOrderTypeOptions" :key="option.value" :value="option.value">
+                    {{ option.label }}（{{ option.value }}）
+                  </option>
+                </select>
+              </label>
+              <div class="dispatch-field">
+                <span>紧急程度 <i class="required">*</i></span>
+                <div class="radio-group">
+                  <label v-for="option in urgencyOptions" :key="option.value" class="radio-option">
+                    <input v-model="dispatchOrder.urgencyType" type="radio" :value="option.value" />
+                    <span>{{ option.label }}</span>
+                  </label>
+                </div>
+              </div>
+              <div class="dispatch-field">
+                <span>下发方式 <i class="required">*</i></span>
+                <div class="checkbox-group">
+                  <label v-for="option in issueOptions" :key="option.value" class="checkbox-option">
+                    <input v-model="dispatchOrder.issuedTypes" type="checkbox" :value="option.value" />
+                    <span>{{ option.label }}</span>
+                  </label>
+                </div>
+              </div>
+              <label class="dispatch-field">
+                <span>指派人员</span>
+                <input v-model="dispatchOrder.assignee" type="text" placeholder="运维处置人员" />
+              </label>
+              <label class="dispatch-field">
+                <span>工单标题 <i class="required">*</i></span>
+                <input v-model="dispatchOrder.title" type="text" placeholder="请输入工单标题" />
+              </label>
+              <label class="dispatch-field dispatch-description">
+                <span>工单内容 <i class="required">*</i></span>
+                <textarea v-model="dispatchOrder.description" rows="5" placeholder="请输入现场核查要求与处置说明" />
+              </label>
+            </div>
+          </div>
+          <div class="confirmation-actions dispatch-actions">
+            <button type="button" class="secondary-button" @click="dispatchDialogVisible = false">取消</button>
+            <button type="button" class="primary-button" :disabled="confirmationBusy || !dispatchSubmitReady" @click="submitDispatchOrder">{{ confirmationBusy ? '提交中…' : '提交派单' }}</button>
+          </div>
+        </div>
+      </div>
       <div v-if="reviewDialogVisible && selectedEvent?.review_id" class="archive-overlay" role="dialog" aria-modal="true" aria-label="审核事项">
         <div class="archive-dialog" style="height:85vh;display:flex;flex-direction:column;width:min(1000px,95vw)">
           <button type="button" @click="reviewDialogVisible = false">关闭</button>
@@ -420,6 +477,7 @@ import { CHART_PRIMARY, CHART_ALARM } from '@/services/chart/chartColors'
 import { CHART_COMPARISON_PAIRS, switcherPollutantGroups } from '@/components/visualization/reviewTimeSeriesData.js'
 import { WORKBENCH_CONTEXT } from '@/components/workbench/useWorkbench.js'
 import {
+  dispatchJiangsuSmartEventOrder,
   getJiangsuSmartEvent,
   getJiangsuSmartEventConfig,
   getJiangsuSmartEventDemoWindow,
@@ -505,7 +563,26 @@ const error = ref('')
 const workspaceMode = ref('detail')
 const compareEvents = ref([])
 const evidenceFocus = ref('')
+const confirmationBusy = ref(false)
 const actionMessage = ref('')
+const dispatchDialogVisible = ref(false)
+const dispatchOrder = ref({ orderType: 'InstrumentFault', urgencyType: 'Middle', issuedTypes: ['App'], assignee: '运维处置人员', title: '', description: '' })
+// 平台「运维告警工单」类型枚举，请求必须使用平台定义值；详情接口返回后覆盖。
+const platformOrderTypeOptions = ref([
+  { value: 'PersonIntrusion', label: '人员入侵报警' },
+  { value: 'FogCannon', label: '雾炮喷淋报警' },
+  { value: 'InstrumentFault', label: '仪器故障报警' },
+])
+const urgencyOptions = [
+  { value: 'Normal', label: '一般' },
+  { value: 'Middle', label: '中等' },
+  { value: 'Urgent', label: '紧急' },
+]
+const issueOptions = [
+  { value: 'App', label: 'App 推送' },
+  { value: 'SMS', label: '短信' },
+  { value: 'Mail', label: '邮件' },
+]
 const viewMode = ref(props.initialEventId ? 'detail' : 'list')
 // 与详情区 <template v-else> 分支条件一致：仅固定详情工作台启用纵向撑满布局。
 const workbenchActive = computed(() => viewMode.value === 'detail' && !detailLoading.value && workspaceMode.value === 'detail' && Boolean(selectedEvent.value))
@@ -632,6 +709,10 @@ const saveConfig = async () => {
     configSaving.value = false
   }
 }
+const aiDispatchDescription = computed(() => judgmentSummary.value || selectedEvent.value?.ai_data_impact || selectedEvent.value?.primary_clue_tag || '请根据事件证据完成现场核查与处置。')
+// 事件识别类型取 AI/规则识别结果，仅作参考展示；平台告警工单类型在派单弹窗单独选择。
+const dispatchAlarmType = computed(() => selectedEvent.value?.source_alarm_rule_type || selectedEvent.value?.primary_clue_tag || selectedEvent.value?.ai_event_type || selectedEvent.value?.event_type || '待识别')
+const dispatchSubmitReady = computed(() => Boolean(dispatchOrder.value.orderType && dispatchOrder.value.title.trim() && dispatchOrder.value.description.trim()))
 const operationRecords = computed(() => Array.isArray(selectedEvent.value?.operation_records) ? selectedEvent.value.operation_records : [])
 // 故障处理表单的处理方式：远程处理或现场维修/返厂维修/换回原机等（与工单审核面板同口径）
 const formDetail = form => {
@@ -1314,6 +1395,9 @@ const selectEvent = async eventId => {
     const detail = await getJiangsuSmartEvent(eventId, { refresh: false })
     if (requestId !== detailRequestId) return
     selectedEvent.value = detail.event || null
+    if (Array.isArray(detail.platform_order_types) && detail.platform_order_types.length) {
+      platformOrderTypeOptions.value = detail.platform_order_types
+    }
     loadVideoImages(eventId).catch(() => {})
     reviewEvidence.value = []
     if (selectedEvent.value?.review_id) {
@@ -1424,6 +1508,47 @@ const collectEvidence = async () => {
     error.value = err?.message || '证据包抓取失败'
   } finally {
     evidenceBusy.value = false
+  }
+}
+
+const openDispatchPage = () => {
+  actionMessage.value = ''
+  if (selectedEvent.value?.dispatch_allowed === false) {
+    actionMessage.value = '当前事件类型不生成待派发工单'
+    return
+  }
+  dispatchOrder.value = {
+    orderType: selectedEvent.value?.platform_order_type || 'InstrumentFault',
+    urgencyType: selectedEvent.value?.ai_task_priority === 'urgent' ? 'Urgent' : 'Middle',
+    issuedTypes: ['App'],
+    assignee: '运维处置人员',
+    title: `${selectedEvent.value?.site_name || ''}智能事件处置工单`,
+    description: aiDispatchDescription.value,
+  }
+  dispatchDialogVisible.value = true
+}
+
+const submitDispatchOrder = async () => {
+  if (!selectedEvent.value || confirmationBusy.value) return
+  if (!dispatchSubmitReady.value) return
+  confirmationBusy.value = true
+  actionMessage.value = ''
+  try {
+    const payload = await dispatchJiangsuSmartEventOrder(selectedEvent.value.event_id, {
+      order_type: dispatchOrder.value.orderType,
+      urgency_type: dispatchOrder.value.urgencyType,
+      issued_types: [...dispatchOrder.value.issuedTypes],
+      assignee: dispatchOrder.value.assignee.trim() || null,
+      title: dispatchOrder.value.title.trim(),
+      description: dispatchOrder.value.description.trim() || null,
+    })
+    selectedEvent.value = payload.event || selectedEvent.value
+    dispatchDialogVisible.value = false
+    actionMessage.value = '派单已提交，事件进入待反馈'
+  } catch (err) {
+    actionMessage.value = err?.message || '派单提交失败'
+  } finally {
+    confirmationBusy.value = false
   }
 }
 
