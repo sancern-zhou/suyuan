@@ -536,6 +536,8 @@ def test_report_renders_multipoint_curve_images_for_manual_review(tmp_path: Path
     assert "## 多点校准曲线原图（供人工确认）" in text
     assert "### 测试运维单位" in text
     assert "英德城南、CH1、多点校准记录（O3）、O3曲线" in text
+    assert "校准参考日期为未提供" in text
+    assert "五个梯度、站点名称及水印日期" in text
     assert "![视觉证据：O3多点曲线.jpg](visual_evidence/CH1/O3/O3多点曲线.jpg)" in text
     assert "未做曲线梯度识别" in text
     assert "疑似" not in text
@@ -560,3 +562,12 @@ def test_report_input_passes_curve_attachments_with_count() -> None:
 
     assert report["curve_attachments"] == curve_attachments
     assert report["summary"]["curve_attachment_count"] == 1
+
+
+def test_all_failed_curves_are_disclosed_without_empty_section(tmp_path):
+    path = tmp_path / "report.md"
+    final = {"items": [], "curve_attachments": [{"status": "failed"}]}
+    write_report(_report_audit([]), path, final_issue_list=final)
+    text = path.read_text(encoding="utf-8")
+    assert "归档失败 1 张" in text
+    assert "## 多点校准曲线原图" not in text

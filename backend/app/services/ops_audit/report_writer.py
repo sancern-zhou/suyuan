@@ -755,9 +755,14 @@ def _format_curve_attachments(
         for item in final_issue_list.get("curve_attachments") or []
         if isinstance(item, dict) and item.get("status") == "success"
     ]
+    failed = sum(
+        1 for row in final_issue_list.get("curve_attachments") or []
+        if isinstance(row, dict) and row.get("status") != "success"
+    )
     if not items:
-        return []
+        return ["", f"多点校准曲线归档失败 {failed} 张，无可供核验的原图。"] if failed else []
     lines = ["", "## 多点校准曲线原图（供人工确认）", ""]
+    lines.extend([f"归档成功 {len(items)} 张，失败 {failed} 张。请逐图核对五个梯度、站点名称及水印日期。", ""])
     grouped: dict[str, list[dict[str, Any]]] = {}
     for item in items:
         operation_unit = _display_value(item.get("operation_unit"), "未关联运维单位")
@@ -770,7 +775,8 @@ def _format_curve_attachments(
                 f"{index}. {_issue_station_label(item)}、"
                 f"{_display_value(item.get('working_order_code'), '未关联工单号')}、"
                 f"{_display_value(item.get('rf_form_name'), '多点校准记录')}、"
-                f"{_display_value(item.get('pollutant_type'), '未标注污染物')}曲线"
+                f"{_display_value(item.get('pollutant_type'), '未标注污染物')}曲线，"
+                f"校准参考日期为{'、'.join(item.get('reference_dates') or []) or '未提供'}"
             )
             # 图片在 registry 证据目录、不在报告目录内时，正式报告包由 create_report_package
             # 复制资产后引用；这里不报"证据不在报告目录"这类误导性失败。

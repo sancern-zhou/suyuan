@@ -42,6 +42,9 @@
 
 - 数据只取 `report_input.curve_attachments`，不自行扫描附件目录、不重建清单。
 - 按 `operation_unit` 分组，每张图单独一行，写明站点、工单号、表单和污染物，并用 `assets/charts/` 相对路径嵌入图片。
+- 每图注明表单校准参考日期（reference_dates，缺失写“未提供”），提示人工核对五个梯度、站点名称和水印日期。未执行 OCR 或无法辨认时不得宣称日期正常。
+- 在审核范围中单列归档失败数（summary.curve_attachment_failed_count），即使全部失败也要说明。仅 status=success 的图片进入附图章节。超过 60 张时分批读取完整清单，不能只取首批。
+- 生成报告包前逐项核对工单号、表单、污染物和 local_path 与图注及资产的对应关系。共用原图可以复用资产，不可省略表单关联。确认附图引用数等于 summary.curve_attachment_count，排查重引、漏引和路径冲突；无法核齐时停止正式交付并说明缺口。
 - 本节只附原图，供用户人工判断曲线梯度；不得写曲线识别结论、梯度判断或“疑似不一致”等自动结论。
 - 没有曲线原图时整章不出现。
 
@@ -110,6 +113,6 @@ field=DEVICEDELIVERMODEL；label=斜率；comparison_type=number；configured_ce
 
 1. 必要时读取同轮 `dataset_path` 或 `audit_result_path` 补充审核范围，但不改变问题明细。
 2. 组织完整 `report.qmd`，调用 `create_report_package` 生成报告包。
-3. 检查正文只有“审核范围”和“问题工单明细”两个章节；明细行数等于 `summary.report_issue_count`，每个 `source_issue_ids` 只属于一行；问题明细中的证据图片使用报告包内相对路径，不额外生成统计图表。
+3. 检查正文包含“审核范围”和“问题工单明细”，仅有成功归档的曲线时追加原图章节；明细行数等于 `summary.report_issue_count`，每个 `source_issue_ids` 只属于一行；问题明细中的证据图片使用报告包内相对路径，不额外生成统计图表。
 4. `create_report_package` 会同时验收 QMD、图片引用、HTML 预览和 Word；失败时按返回错误修复后重新调用。
 5. 交付时说明右侧面板可预览并下载 QMD 或 Word，不把本地绝对路径作为主要交付内容，不手工拼接下载链接。

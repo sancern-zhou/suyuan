@@ -884,3 +884,23 @@ def test_report_context_exposes_curve_attachment_paths(tmp_path):
     assert context["curve_attachment_total"] == 2
     assert [item["filename"] for item in context["curve_attachments"]] == ["O3多点曲线.jpg"]
     assert context["curve_attachments"][0]["local_path"] == "/abs/curves/O3多点曲线.jpg"
+
+
+def test_curve_context_includes_every_success_after_first_sixty(tmp_path):
+    import json
+    from app.tools.analysis.ops_work_order_audit.tool import _report_context_payload
+    from app.services.ops_audit.review_artifacts import build_report_input
+
+    rows = [{"status": "failed"}] + [
+        {"status": "success", "local_path": f"/sample/{i}.jpg", "reference_dates": ["2026-12-10"]}
+        for i in range(65)
+    ]
+    report = build_report_input({"items": [], "curve_attachments": rows})
+    path = tmp_path / "report.json"
+    path.write_text(json.dumps(report), encoding="utf-8")
+    context = _report_context_payload({"report_input_path": str(path)})
+    assert context["summary"]["curve_attachment_failed_count"] == 1
+    assert context["curve_attachment_total"] == 65
+    assert context["curve_attachments"] == [
+        {k: v for k, v in row.items() if k != "status"} for row in rows[1:]
+    ]

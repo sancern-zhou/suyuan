@@ -122,6 +122,7 @@ def run_multipoint_curve_visual_task(task: dict[str, Any], issues: list[Issue]) 
 
     candidates = list(task.get("candidate_items") or [])
     archived = [_archive_candidate(task, item) for item in candidates]
+    task["reference_dates"] = sorted(_reference_dates(task))
     task["curve_evidence"] = archived
     _report_archive_failures(task, archived, issues)
     task["watermark_status"] = "skipped_rule_disabled"
@@ -131,7 +132,7 @@ def run_multipoint_curve_visual_task(task: dict[str, Any], issues: list[Issue]) 
         # 会议口径：不做多模态识别。没有 OCR 就只归档原图，不调用任何模型。
         task["watermark_status"] = "skipped_no_ocr"
         return
-    reference_dates = _reference_dates(task)
+    reference_dates = set(task["reference_dates"])
     if not reference_dates:
         task["watermark_status"] = "skipped_no_reference_date"
         return
@@ -139,8 +140,9 @@ def run_multipoint_curve_visual_task(task: dict[str, Any], issues: list[Issue]) 
     for archived_item in archived:
         if archived_item.get("status") != "success":
             continue
-        if _check_watermark_date(task, archived_item, reference_dates, issues):
-            return
+        archived_item["watermark_status"] = _check_watermark_date(
+            task, archived_item, reference_dates, issues
+        )
 
 
 def _report_archive_failures(
@@ -184,11 +186,8 @@ def _check_watermark_date(
     archived_item: dict[str, Any],
     reference_dates: set[str],
     issues: list[Issue],
-) -> bool:
-    """读一张曲线照片的水印日期；与检查日期不一致时产出一条待人工复核。
-
-    返回是否已经产出结论（一致或已出问题），供调用方决定是否继续看下一张。
-    """
+) -> str:
+    """逐图记录识别结果，不用首张图片代表整组。"""
 
     result = extract_attachment_json(
         str(archived_item["local_path"]),
@@ -204,16 +203,17 @@ def _check_watermark_date(
             {**archived_item, "source_path": archived_item.get("source"), "types": ["photo"]},
             result,
         )
-        return False
+        return "ocr_failed"
     data = result.get("data") if isinstance(result.get("data"), dict) else {}
     watermark_date = _parse_date_value(data.get("watermark_date")) or _parse_date_value(
         data.get("watermark_text")
     )
     if watermark_date is None:
         # 看不清就没结论：与清洗/半年口径一致，不把读不出日期当成问题。
-        return False
+        return "unreadable"
+    archived_item["watermark_date"] = watermark_date.isoformat()
     if watermark_date.isoformat() in reference_dates:
-        return True
+        return "matched"
 
     evidence = {
         "working_order_code": _working_order_code(task),
@@ -246,7 +246,7 @@ def _check_watermark_date(
         ),
         json.dumps(evidence, ensure_ascii=False, default=str),
     )
-    return True
+    return "mismatch"
 
 
 def _reference_dates(task: dict[str, Any]) -> set[str]:

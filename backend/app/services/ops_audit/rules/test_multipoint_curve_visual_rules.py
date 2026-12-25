@@ -180,6 +180,22 @@ def test_archive_happens_even_when_watermark_rule_is_disabled(monkeypatch, tmp_p
     assert task["curve_evidence"][0]["status"] == "success"
 
 
+def test_each_curve_is_checked_even_after_match_or_mismatch(monkeypatch, tmp_path):
+    monkeypatch.setattr(rules, "guarded_get", lambda *a, **kw: _Response())
+    monkeypatch.setattr(rules, "ocr_enabled_for", lambda task: True)
+    dates = iter(["2026-12-10", "2026-12-08", None, "2026-12-09"])
+    monkeypatch.setattr(rules, "extract_attachment_json", lambda *a, **kw: {
+        "status": "success", "data": {"watermark_date": next(dates)},
+    })
+    task = _task(tmp_path, [_attachment(f"O3多点曲线{i}.jpg") for i in range(4)])
+    issues = []
+    run_multipoint_curve_visual_task(task, issues)
+    assert [row["watermark_status"] for row in task["curve_evidence"]] == [
+        "matched", "mismatch", "unreadable", "mismatch",
+    ]
+    assert [json.loads(i.evidence)["watermark_date"] for i in issues] == ["2026-12-08", "2026-12-09"]
+
+
 def test_watermark_date_matching_check_date_passes(monkeypatch, tmp_path):
     monkeypatch.setattr(rules, "guarded_get", lambda *args, **kwargs: _Response())
     monkeypatch.setattr(rules, "ocr_enabled_for", lambda task: True)

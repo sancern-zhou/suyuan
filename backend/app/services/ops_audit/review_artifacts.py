@@ -137,6 +137,10 @@ def build_report_input(
             "pending_semantic_review_count": len(pending_semantic_reviews),
             "visual_pending_count": visual_pending_count,
             "visual_pending_separated": separate_visual,
+            "curve_attachment_failed_count": sum(
+                1 for item in final_issue_list.get("curve_attachments") or []
+                if item.get("status") != "success"
+            ),
             "curve_attachment_count": sum(
                 1
                 for item in (final_issue_list.get("curve_attachments") or [])

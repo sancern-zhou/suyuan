@@ -41,8 +41,6 @@ _OUTPUT_PATH_FIELDS = (
 
 # 报告上下文里图片待核验项的字段与条数上限。
 _VISUAL_PENDING_CONTEXT_LIMIT = 50
-# 多点曲线原图在报告上下文里的条数上限（图片本身不进上下文，只给路径）。
-_CURVE_ATTACHMENT_CONTEXT_LIMIT = 60
 _VISUAL_PENDING_ITEM_FIELDS = (
     "rule_id",
     "working_order_code",
@@ -491,12 +489,15 @@ def _report_context_payload(result: Dict[str, Any]) -> Dict[str, Any] | None:
                 "operation_unit",
                 "rf_form_name",
                 "pollutant_type",
+                "reference_dates",
+                "watermark_status",
+                "watermark_date",
                 "filename",
                 "local_path",
             )
             if row.get(key) not in (None, "", [], {})
         }
-        for row in (report.get("curve_attachments") or [])[:_CURVE_ATTACHMENT_CONTEXT_LIMIT]
+        for row in (report.get("curve_attachments") or [])
         if isinstance(row, dict) and row.get("status") == "success"
     ]
     return {
@@ -506,7 +507,7 @@ def _report_context_payload(result: Dict[str, Any]) -> Dict[str, Any] | None:
         "report_ready": report.get("report_ready"),
         "items": items,
         "visual_pending": visual_pending,
-        # 条数上限防止上下文膨胀；总数见 summary.curve_attachment_count。
+        # 仅保存精简字段到会话文件，工具返回路径。失败行不占用成功图名额。
         "curve_attachments": curve_attachments,
         "curve_attachment_total": int(
             (report.get("summary") or {}).get("curve_attachment_count") or 0

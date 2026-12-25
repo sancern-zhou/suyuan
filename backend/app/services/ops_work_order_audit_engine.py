@@ -1607,6 +1607,12 @@ def _collect_curve_attachments(
                     "rf_table": table,
                     "rf_form_name": rf_form_display_name(table),
                     "pollutant_type": task.get("pollutant"),
+                    "reference_dates": task.get("reference_dates") or [],
+                    "watermark_date": item.get("watermark_date"),
+                    "watermark_status": (
+                        item.get("watermark_status") or task.get("watermark_status")
+                        if item.get("status") == "success" else "archive_failed"
+                    ),
                     "concentration_unit": task.get("unit"),
                     "form_concentrations": task.get("form_concentrations") or [],
                     "filename": item.get("filename"),
