@@ -570,11 +570,12 @@ async def test_worker_restart_still_blocks_never_attempted_history_cards(setup):
 
 @pytest.mark.asyncio
 async def test_alarm_notice_maintenance_and_repeat(monkeypatch, tmp_path):
+    """研判与推送同一口径：静默/重复的告警不推送也不触发研判，其余告警等研判出结果再推送。"""
     from datetime import datetime, timedelta
     from app.services import jiangsu_smart_event_notifications as n
 
     now = datetime.now().astimezone().replace(minute=0, second=0, microsecond=0)
-    store = {"events": []}
+    store = {"events": [], "tasks": []}
 
     class Service:
         async def aload_store(self):
@@ -593,10 +594,11 @@ async def test_alarm_notice_maintenance_and_repeat(monkeypatch, tmp_path):
     queue = n.wechat_push_queue
     enqueue = queue.enqueue_wechat_message
     monkeypatch.setattr(queue, "enqueue_wechat_message", lambda *a, **kw: enqueue(*a, **kw, root=tmp_path))
-    cfg = {"auto_dispatch_enabled": True, "rescan_lookback_hours": 24}
+    cfg = {"auto_dispatch_enabled": True, "rescan_lookback_hours": 24,
+           "alarm_push_start": (now - timedelta(days=1)).isoformat()}
+    assert (await n.classify_alarms(Service(), now, cfg))["status"] == "disabled"
     assert (await n.notify(Service(), now, cfg))["status"] == "disabled"
     cfg["alarm_push_enabled"] = True
-    await n.notify(Service(), now - timedelta(minutes=5), cfg)
     rows = [{"timePoint": now.isoformat(), "code": "A", "sO2_Mark": "M",
              "o3_Mark": "Lsp", "StationTemp_Mark": "D"}]
     from app.services.jiangsu_smart_event_marks import maintenance_index
@@ -606,6 +608,8 @@ async def test_alarm_notice_maintenance_and_repeat(monkeypatch, tmp_path):
     event = {"event_id": "ev", "site_id": "A", "evidence_checked_at": now.isoformat(),
              "operation_marks": marks, "clue_tags": tags, "ai_data_impact": "无数据影响"}
     store["events"].append(event)
+    # 覆盖这些告警的研判在途
+    store["tasks"].append({"task_id": "t", "event_id": "ev", "task_type": "ai_judgment", "status": "执行中"})
 
     def add(idx, obj, rule=n.INSTRUMENT, minute=0):
         tags.append({"tag_id": str(idx), "tag_source": "子站报警", "tag_category": "报警",
@@ -618,20 +622,298 @@ async def test_alarm_notice_maintenance_and_repeat(monkeypatch, tmp_path):
     add(4, "SO2、O3", "断数报警")
     add(8, "SO2", "断数报警")
     add(5, "CO", "偏差报警")
-    result = await n.notify(Service(), now, cfg)
-    assert len(result["outcomes"]) == 2
+    result = await n.classify_alarms(Service(), now, cfg)
+    assert result["classified"] == {"maintenance": 2, "repeat": 0, "pending": 3}
     history = store["alarm_push_state"]["alarm_notifications"]
-    assert history["1"]["reason"] == history["8"]["reason"] == "maintenance"
-    assert history["2"]["message_id"] == history["3"]["message_id"]
+    assert history["1"]["status"] == history["8"]["status"] == "maintenance"
+    assert history["1"]["reason"] == "maintenance"
+    assert [tag_id for tag_id, entry in history.items() if entry["status"] == "pending"] == ["2", "3", "4"]
     assert "5" not in history
+    # 闸门：只有静默告警的事件不研判；已研判事件的待消化线索去掉静默/重复告警后再判断
+    history["9"] = {"status": "repeat", "reason": "repeat", "at": now.isoformat()}
+    gate = n.AlarmGate(store)
+    silent, audible = [tags[0], tags[4]], [tags[1]]
+    assert not gate.wants({"event_id": "ev", "clue_tags": silent})
+    assert gate.wants({"event_id": "ev", "clue_tags": silent + audible})
+    judged = {"event_id": "ev", "clue_tags": tags, "ai_judgment": {"final_response": "结论"}}
+    assert not gate.normalize(judged)
+    judged["pending_delta"] = {"clue_ids": ["1", "9"], "marked_at": now.isoformat()}
+    assert gate.normalize(judged) and "pending_delta" not in judged
+    judged["pending_delta"] = {"clue_ids": ["1", "9", "2"], "evidence_changed": True}
+    assert gate.normalize(judged) and judged["pending_delta"] == {"clue_ids": ["2"], "evidence_changed": True}
+    judged["pending_delta"] = {"clue_ids": ["1"], "evidence_changed": True}
+    assert gate.normalize(judged) and judged["pending_delta"] == {"clue_ids": [], "evidence_changed": True}
+    assert gate.wants(judged)
+    # 研判未出结果：不发
+    assert not (await n.notify(Service(), now, cfg))["outcomes"]
+    assert not queue.list_pending_messages(root=tmp_path)
+    # 覆盖 2、3、4 的那一轮研判完成：一个事件一条消息，正文是研判结论
+    event.update({"judged_clue_ids": ["2", "3", "4"], "ai_judgment": {"execution_id": "e"},
+                  "ai_structured_judgment": {"work_order_content": "O3 采样流量异常，小时数据受影响，疑似采样泵故障。"}})
+    store["tasks"].clear()
+    result = await n.notify(Service(), now, cfg)
+    assert len(result["outcomes"]) == 1 and result["outcomes"][0]["judgment"] == "success"
+    assert history["2"]["message_id"] == history["3"]["message_id"] == history["4"]["message_id"]
+    # 推送节点需要的记账：目标群、合并条数、入队时间；群消息里的时间用 月-日 时:分
+    assert history["2"]["group"] == "测试组" and history["2"]["count"] == 3 and history["2"]["queued_at"]
+    message, = queue.list_pending_messages(root=tmp_path)
+    assert message["text"].splitlines() == [
+        "【智能事件告警】A", f"{now:%m-%d %H:%M} · 本次合并 3 条",
+        "O3 采样流量异常，小时数据受影响，疑似采样泵故障。"]
     add(6, "O3", minute=1)
     add(7, "SO2", minute=60)
-    await n.notify(Service(), now + timedelta(hours=1), cfg)
-    assert history["6"]["reason"] == "repeat"
+    await n.classify_alarms(Service(), now + timedelta(hours=1), cfg)
+    assert history["6"]["status"] == history["6"]["reason"] == "repeat"
+    assert history["7"]["status"] == "pending"
+    # 7 没被任何一轮研判覆盖、也没有研判卡在排队：先发告警原文并在消息里注明
+    result = await n.notify(Service(), now + timedelta(hours=1), cfg)
+    assert result["outcomes"][0]["judgment"] == "unavailable"
+    fallback, = [item["text"] for item in queue.list_pending_messages(root=tmp_path) if "尚未研判" in item["text"]]
+    assert fallback.splitlines() == [
+        "【智能事件告警】A", f"{now + timedelta(hours=1):%m-%d %H:%M} · 本次合并 1 条",
+        "尚未研判，以下为告警原文", "报警：仪器状态超上下限报警（SO2-采样流量的值为7）"]
     assert history["7"]["status"] == "queued"
+    # 已入队的不再重发
     assert not (await n.notify(Service(), now + timedelta(hours=1), cfg))["outcomes"]
-    assert len(queue.list_pending_messages(root=tmp_path)) == 3
+    assert len(queue.list_pending_messages(root=tmp_path)) == 2
     assert "event_status" not in event
+
+
+def test_alarm_push_falls_back_when_judgment_fails_or_stalls():
+    """研判重试用尽发告警原文并注明；研判卡住超过等待上限同样先发，不让告警在群里缺席。"""
+    from datetime import datetime, timedelta
+    from app.services import jiangsu_smart_event_notifications as n
+
+    now = datetime.now().astimezone().replace(minute=0, second=0, microsecond=0)
+    entries = {"t1": {"at": now.isoformat(), "wait_from": now.isoformat(), "status": "pending"}}
+    event = {"event_id": "ev", "clue_tags": [{"tag_id": "t1"}]}
+    card = {"task_id": "t", "event_id": "ev", "task_type": "ai_judgment", "status": "执行失败",
+            "retry_exhausted": True, "next_retry_at": None}
+    assert n.readiness(event, [card], entries, now) == "failed"
+    # 还会重试：继续等；等超过上限先发
+    card.update({"retry_exhausted": False, "next_retry_at": (now + timedelta(minutes=5)).isoformat()})
+    assert n.readiness(event, [card], entries, now) is None
+    assert n.readiness(event, [card], entries, now + n.JUDGMENT_WAIT) is None
+    assert n.readiness(event, [card], entries, now + n.JUDGMENT_WAIT + timedelta(minutes=1)) == "timeout"
+    card["status"] = "执行中"
+    assert n.readiness(event, [card], entries, now) is None
+    # 自动研判没排上队（如水位线前的存量事件）：不空等
+    assert n.readiness(event, [], entries, now) == "unavailable"
+    # 覆盖它的研判已完成：发结论，不受仍在排队的下一轮影响
+    event["judged_clue_ids"] = ["t1"]
+    assert n.readiness(event, [card], entries, now) == "success"
+    event["pending_delta"] = {"clue_ids": ["t1"]}
+    assert n.readiness(event, [card], entries, now) is None
+
+
+def test_alarm_digest_folds_repeated_rules():
+    """没有研判结论时：一条告警给原文，多条按规则归并计数并附最新一条，不堆重复文字。"""
+    from app.services.jiangsu_smart_event_notifications import alarm_digest
+
+    def tag(idx, rule, minute):
+        return {"tag_id": str(idx), "tag_name": rule, "tag_display_text": f"报警：{rule}（PM10 采样流量 {minute}）",
+                "tag_start_time": minute}
+
+    one = tag(1, "断数报警", "10:00")
+    assert alarm_digest([one]) == "报警：断数报警（PM10 采样流量 10:00）"
+    many = [tag(idx, "仪器状态超上下限报警", f"1{idx}:00") for idx in range(5)] + [tag(9, "断数报警", "16:00")]
+    assert alarm_digest(many) == (
+        "仪器状态超上下限报警×5、断数报警，最新一条：报警：断数报警（PM10 采样流量 16:00）")
+
+
+def test_alarm_message_body_prefers_work_order_content():
+    from app.services.jiangsu_smart_event_notifications import message_body
+
+    fallback = "报警：仪器状态超上下限报警（采样流量低）"
+    judged = {"ai_structured_judgment": {"work_order_content": "采样流量异常，小时数据受影响，疑似采样泵故障。"},
+              "ai_judgment": {"execution_id": "e"}}
+    assert message_body(judged, fallback) == "采样流量异常，小时数据受影响，疑似采样泵故障。"
+    noted = {"ai_judgment": {"execution_id": "e"}, "ai_diagnosis_note": "判疑似仪器故障、无数据影响"}
+    assert message_body(noted, fallback) == "判疑似仪器故障、无数据影响"
+    assert message_body({"ai_structured_judgment": {}, "ai_diagnosis_note": "无研判"}, fallback) == fallback
+    # 推送只在覆盖这批告警的研判完成后发生：后来别的线索待消化，不影响这一轮的结论作正文
+    later = {"ai_structured_judgment": {"work_order_content": "本轮结论"}, "pending_delta": {"clue_ids": ["t2"]}}
+    assert message_body(later, fallback) == "本轮结论"
+
+
+@pytest.mark.asyncio
+async def test_suppressed_alarms_do_not_trigger_judgment(setup):
+    """告警通知开启后：同步不再当场建卡，静默/重复的告警不建卡、不派发；人工建的卡不受影响。"""
+    service, evidence, scheduler = setup
+    service.save_config({'alarm_push_enabled': True})
+    await seed(service, [(1, 'quiet'), (2, 'loud'), (3, 'later')])
+    # 是否触发研判要等证据刷新后的告警判定：同步时只落事件与线索
+    assert service.list_tasks() == []
+    store = service._load_store()
+    events = {event['site_id']: event for event in store['events']}
+    quiet, loud, later = (events[name]['clue_tags'][0]['tag_id'] for name in ('quiet', 'loud', 'later'))
+    store['alarm_push_state'] = {'alarm_notifications': {
+        quiet: {'status': 'maintenance', 'reason': 'maintenance', 'at': '2026-09-10T08:00:00+08:00'},
+        later: {'status': 'repeat', 'reason': 'repeat', 'at': '2026-09-10T08:00:00+08:00'},
+        loud: {'status': 'pending', 'at': '2026-09-10T08:00:00+08:00', 'wait_from': '2026-09-10T09:00:00+08:00'},
+    }}
+    service._save_store(store)
+    now = datetime.now().astimezone()
+    automation = JiangsuSmartEventAutomation(service)
+    result = await automation.dispatch_queue(now=now)
+    assert result['dispatched'] == 1
+    assert [event.event_id for event in scheduler.events] == ['alarm:2']
+    assert [card['event_id'] for card in service.list_tasks()] == ['alarm:2']
+
+    # 通知开启前留下的待执行卡：告警已静默就取消，不再执行
+    ghost = service._create_ai_task(events['quiet'])
+    store = service._load_store()
+    store['tasks'].append(ghost)
+    service._save_store(store)
+    await automation.dispatch_queue(now=now)
+    assert [event.event_id for event in scheduler.events] == ['alarm:2']
+    cancelled, = [card for card in service.list_tasks() if card['task_id'] == ghost['task_id']]
+    assert cancelled['status'] == '已取消' and cancelled['cancel_reason'] == 'alarm_suppressed'
+
+    # 人工动作（手动重判）建的卡不经过告警闸门
+    manual = service._create_ai_task(events['quiet'], actor={'user_id': 'reviewer', 'username': '审核员'})
+    store = service._load_store()
+    store['tasks'].append(manual)
+    service._save_store(store)
+    await automation.dispatch_queue(now=now)
+    assert [event.event_id for event in scheduler.events] == ['alarm:2', 'alarm:1']
+
+    # 已研判事件：待消化线索只有重复告警时不补判；混有未抑制告警时只按后者建增量卡
+    store = service._load_store()
+    target = next(event for event in store['events'] if event['event_id'] == 'alarm:3')
+    target['ai_judgment'] = {'final_response': '已有结论', 'execution_id': 'e', 'completed_at': '2026-09-10T09:00:00+08:00'}
+    target['judged_clue_ids'] = [later]
+    target['pending_delta'] = {'clue_ids': [later], 'marked_at': now.isoformat(), 'updated_at': now.isoformat()}
+    done = service._create_ai_task(target)
+    done['status'] = '已完成'
+    store['tasks'].append(done)
+    service._save_store(store)
+    result = await automation.dispatch_queue(now=now)
+    assert result['dispatched'] == 0
+    assert 'pending_delta' not in next(event for event in service._load_store()['events'] if event['event_id'] == 'alarm:3')
+    assert len(service.list_tasks()) == 4
+    store = service._load_store()
+    target = next(event for event in store['events'] if event['event_id'] == 'alarm:3')
+    store['alarm_push_state']['alarm_notifications']['alarm:3:new'] = {'status': 'pending', 'at': now.isoformat()}
+    target['pending_delta'] = {'clue_ids': [later, 'alarm:3:new'], 'marked_at': now.isoformat(), 'updated_at': now.isoformat()}
+    service._save_store(store)
+    result = await automation.dispatch_queue(now=now)
+    assert result['dispatched'] == 0 and result['deferred'] == 1
+    stored = next(event for event in service._load_store()['events'] if event['event_id'] == 'alarm:3')
+    assert stored['pending_delta']['clue_ids'] == ['alarm:3:new']
+    incremental, = [card for card in service.list_tasks() if card['event_id'] == 'alarm:3' and card['status'] == '待执行']
+    assert incremental['continuity'] == {'mode': 'incremental', 'base_task_id': done['task_id'], 'reason': 'merged_new_clues'}
+    assert incremental['context']['pending_delta']['clue_ids'] == ['alarm:3:new']
+
+
+@pytest.mark.asyncio
+async def test_tick_classifies_before_dispatch_and_holds_push_when_queue_failed(setup, monkeypatch):
+    """告警判定先于派发研判；研判队列阶段异常时这一轮不推送，下一轮恢复。"""
+    service, _, _ = setup
+    service.save_config({'alarm_push_enabled': True})
+
+    async def nothing(**kwargs):
+        return {}
+
+    monkeypatch.setattr(service, 'sync_alarm_events', nothing)
+    monkeypatch.setattr(service, 'sync_compliance_clues', nothing)
+    calls = []
+
+    def phase(name, effect):
+        async def run(*args, **kwargs):
+            calls.append(name)
+            return effect()
+        return run
+
+    from app.services import jiangsu_smart_event_notifications as n
+    monkeypatch.setattr(n, 'classify_alarms', phase('classify', lambda: {'status': 'success'}))
+    monkeypatch.setattr(n, 'notify', phase('notify', lambda: {'status': 'success'}))
+    broken = phase('queue', lambda: (_ for _ in ()).throw(RuntimeError('queue down')))
+    monkeypatch.setattr(JiangsuSmartEventAutomation, 'dispatch_queue', broken)
+    result = await JiangsuSmartEventAutomation(service).tick()
+    assert calls == ['classify', 'queue']
+    assert result['alarm_push'] == {'status': 'deferred', 'reason': 'ai_queue_failed'}
+    assert result['status'] == 'partial'
+    monkeypatch.setattr(JiangsuSmartEventAutomation, 'dispatch_queue', phase('queue', lambda: {'status': 'success'}))
+    result = await JiangsuSmartEventAutomation(service).tick()
+    assert calls == ['classify', 'queue', 'classify', 'queue', 'notify']
+    assert result['alarm_push'] == {'status': 'success'} and result['status'] == 'success'
+
+
+def test_push_shots_fail_open(monkeypatch, tmp_path):
+    import asyncio
+    from app.services import jiangsu_smart_event_push_shots as shots
+
+    class Packages:
+        def read_evidence_package(self, reference, event_id):
+            return {"event_id": event_id, "sources": {}}
+
+    class Service:
+        packages = Packages()
+
+        def _evidence_package_path(self, event_id):
+            return tmp_path / "events" / "pkg.json"
+
+    event = {"event_id": "alarm:1"}
+    monkeypatch.setattr(shots, "_render_sync", lambda payload, out_dir, stem: (_ for _ in ()).throw(RuntimeError("chrome missing")))
+    assert asyncio.run(shots.render_push_shots(Service(), event, "wx-alarm-" + "a" * 32)) == []
+
+    def fake_render(payload, out_dir, stem):
+        assert payload["event"]["event_id"] == "alarm:1" and payload["evidencePackage"]["event_id"] == "alarm:1"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        first, second = out_dir / f"{stem}-timeline.png", out_dir / f"{stem}-series.png"
+        first.write_bytes(b"png")
+        second.write_bytes(b"png")
+        return [first, second]
+
+    monkeypatch.setattr(shots, "_render_sync", fake_render)
+    paths = asyncio.run(shots.render_push_shots(Service(), event, "wx-alarm-" + "a" * 32))
+    assert len(paths) == 2 and all(str(path).endswith(".png") for path in paths)
+
+
+def test_push_view_groups_messages_and_reports_delivery(tmp_path):
+    from app.services import jiangsu_smart_event_notifications as n
+    from app.scenarios.jiangsu_wechat_push import wechat_push_queue as queue
+
+    sent = queue.enqueue_wechat_message("smart_event_alarm", "x", message_id="wx-alarm-" + "a" * 32,
+                                        target_group="测试组", root=tmp_path)
+    queue.ack_message(sent["id"], "sent", root=tmp_path)
+    pending = queue.enqueue_wechat_message("smart_event_alarm", "y", target_group="测试组", root=tmp_path)
+    assert queue.message_status(sent["id"], root=tmp_path) == "sent"
+    assert queue.message_status(pending["id"], root=tmp_path) == "pending"
+    assert queue.message_status("wx-missing", root=tmp_path) is None
+
+    event = {"clue_tags": [{"tag_id": f"t{index}"} for index in range(1, 7)]}
+    state = {"alarm_notifications": {
+        "t1": {"status": "queued", "message_id": sent["id"], "group": "测试组", "count": 2,
+               "queued_at": "2026-12-25T01:10:00+08:00", "at": "2026-12-25T01:00:00+08:00"},
+        "t2": {"status": "queued", "message_id": sent["id"], "group": "测试组", "count": 2,
+               "queued_at": "2026-12-25T01:10:00+08:00", "at": "2026-12-25T01:00:00+08:00"},
+        "t3": {"at": "2026-12-25T01:00:00+08:00", "key": "k", "reason": "maintenance",
+               "evidence": {"source": "five", "time": "2026-12-25 01:00", "marks": {"SO2": ["M"]}}},
+        "t4": {"at": "2026-12-25T01:05:00+08:00", "key": "k", "reason": "repeat"},
+        "t5": {"status": "pending", "at": "2026-12-25T01:05:00+08:00", "wait_from": "2026-12-25T01:15:00+08:00"},
+        "t6": {"status": "queued", "message_id": "wx-alarm-" + "c" * 32, "group": "测试组", "count": 1,
+               "judgment": "failed", "queued_at": "2026-12-25T01:30:00+08:00", "at": "2026-12-25T01:00:00+08:00"},
+    }}
+    view = n.push_view(event, state, lambda mid: queue.message_status(mid, root=tmp_path))
+    push = view["alarm_pushes"][0]
+    assert push["message_id"] == sent["id"] and push["tag_ids"] == ["t1", "t2"] and push["count"] == 2
+    assert push["delivery"] == "sent" and push["group"] == "测试组" and push["judgment"] == "success"
+    assert push["queued_at"] == "2026-12-25T01:10:00+08:00"
+    assert view["alarm_notices"]["t1"]["status"] == "queued"
+    assert view["alarm_notices"]["t3"]["status"] == "maintenance"
+    assert view["alarm_notices"]["t3"]["evidence"]["marks"] == {"SO2": ["M"]}
+    assert view["alarm_notices"]["t4"]["status"] == "repeat"
+    # 待研判的告警只标状态、不成推送节点；研判没成功时推送节点带出标记
+    assert view["alarm_notices"]["t5"]["status"] == "pending" and "message_id" not in view["alarm_notices"]["t5"]
+    fallback = view["alarm_pushes"][1]
+    assert fallback["tag_ids"] == ["t6"] and fallback["judgment"] == "failed" and fallback["delivery"] == "unknown"
+    unknown = n.push_view(event, {"alarm_notifications": {
+        "t1": {"status": "queued", "message_id": "wx-alarm-" + "b" * 32}}},
+        lambda mid: queue.message_status(mid, root=tmp_path))
+    assert unknown["alarm_pushes"][0]["delivery"] == "unknown" and unknown["alarm_pushes"][0]["count"] == 1
+    assert n.push_view({"clue_tags": []}, {}) == {"alarm_pushes": [], "alarm_notices": {}}
 
 
 def test_alarm_push_flag_and_old_config(setup):

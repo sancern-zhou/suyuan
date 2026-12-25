@@ -293,11 +293,13 @@
                     </div>
                     <div v-for="order in selectedEvent.app_fault_orders" :key="order.workingOrderCode" class="operation-history-block">
                       <h4>同站同日故障单 · {{ order.workingOrderCode }}</h4>
-                      <p>{{ order.orderTitle }} · {{ order.orderStatusStr || order.orderStatus }}</p>
+                      <p>{{ order.orderTitle }} · {{ order.orderStatusStr || order.orderStatus }}<template v-if="order.creator"> · 建单人 {{ order.creator }}</template></p>
+                      <p v-if="order.orderContent">工单内容：{{ order.orderContent }}</p>
                       <p v-if="order.error">表单更新失败，请核对运维平台</p>
                       <p v-else-if="order.orderStatus === 'Invalid'">已作废</p>
+                      <p v-else-if="!order.forms?.length">已建单，尚无已提交的故障处理表单</p>
                       <template v-else>
-                        <p v-for="(form, index) in order.forms" :key="index">{{ form.processed_at }} {{ form.operator }} · {{ form.remark }}</p>
+                        <p v-for="(form, index) in order.forms" :key="index">{{ form.processed_at }} {{ form.operator }}<template v-if="formDetail(form)"> · {{ formDetail(form) }}</template> · {{ form.remark || '未填处理说明' }}</p>
                       </template>
                     </div>
                     <div class="operation-history-block" aria-label="操作历史">
@@ -631,6 +633,11 @@ const saveConfig = async () => {
   }
 }
 const operationRecords = computed(() => Array.isArray(selectedEvent.value?.operation_records) ? selectedEvent.value.operation_records : [])
+// 故障处理表单的处理方式：远程处理或现场维修/返厂维修/换回原机等（与工单审核面板同口径）
+const formDetail = form => {
+  const method = Number(form?.remote) ? '远程处理' : String(form?.process_type_label || '').trim()
+  return [method, form?.change_device ? `更换设备 ${form.change_device}` : ''].filter(Boolean).join(' / ')
+}
 const statusOptions = computed(() => listFilters.value.statuses)
 const CATEGORY_TYPES = {
   'external-environment': ['疑似雾炮喷淋', '疑似人员进入采样区干扰操作', '疑似外界环境影响'],

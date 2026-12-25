@@ -6,6 +6,16 @@ from datetime import timedelta
 
 from app.services.jiangsu_smart_event_automation import parse_time
 
+# 与工单审核面板 STEP_PROCESS_TYPE_LABELS 同源：故障处理节点的处理方式。
+PROCESS_TYPE_LABELS = {1: "现场维修", 2: "返厂维修", 3: "换回原机", 4: "其他"}
+
+
+def _process_type_label(value):
+    try:
+        return PROCESS_TYPE_LABELS.get(int(value))
+    except (TypeError, ValueError):
+        return None
+
 
 def order_link(row, day):
     code = str(row.get("workingOrderCode") or "").strip()
@@ -30,10 +40,12 @@ def submitted_forms(detail):
         if dto.get("isSubmit") not in (True, 1, "1", "true"):
             continue
         fault = dto.get("faultDto") or {}
+        process_type = dto.get("faultProcessType")
         result.append({
             "step": step.get("guid"), "remark": dto.get("submitRemark"),
             "operator": dto.get("processUserName"), "processed_at": dto.get("processTimeStr"),
-            "process_type": dto.get("faultProcessType"), "remote": fault.get("isRemote"),
+            "process_type": process_type, "process_type_label": _process_type_label(process_type),
+            "remote": fault.get("isRemote"),
             "change_time": fault.get("changeTime"), "change_device": fault.get("changeDeviceId"),
         })
     return result
@@ -76,6 +88,8 @@ async def refresh(service, now, *, limit=30):
             for key in ("orderStatus", "orderStatusStr"):
                 if wo.get(key):
                     patch[key] = wo[key]
+            if str(wo.get("createUserName") or "").strip():
+                patch["creator"] = str(wo["createUserName"]).strip()
             if wo.get("orderStatus") and not wo.get("orderStatusStr"):
                 patch["orderStatusStr"] = {"Finish": "已完成", "Invalid": "已作废", "Doing": "处理中",
                                           "Wait": "待处理"}.get(wo["orderStatus"], wo["orderStatus"])

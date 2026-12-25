@@ -746,6 +746,15 @@ class JiangsuSmartEventService:
         """Off-loop `_save_store` for callers running on an event loop."""
         await asyncio.to_thread(self._save_store, store)
 
+    async def alarm_push_state(self) -> dict[str, Any]:
+        """当前告警通知记账（只读）。库优先模式只查状态行，避免整库加载。"""
+        if self._db_mode():
+            from app.services.jiangsu_smart_event_db import load_state_value_async
+            value = await load_state_value_async("alarm_push_state")
+        else:
+            value = self._load_store().get("alarm_push_state")
+        return value if isinstance(value, dict) else {}
+
     @staticmethod
     def _filter_events(
         events: list[dict[str, Any]], *, status: str | None, keyword: str | None, limit: int
@@ -1004,6 +1013,10 @@ class JiangsuSmartEventService:
         watermark = automation_parse_time((store.get("automation") or {}).get("ai_auto_start_at"))
         return auto_dispatch_eligible(bucket, watermark)
 
+    def _alarm_gate_active(self) -> bool:
+        """告警通知开启：告警先判定（静默/重复/待推送）再决定是否触发研判。"""
+        return self.load_config().get("alarm_push_enabled") is True
+
     def _create_ai_task(
         self, event: dict[str, Any], *, actor: dict[str, Any] | None = None,
         base_task: dict[str, Any] | None = None, reason: str | None = None,
@@ -1152,6 +1165,9 @@ class JiangsuSmartEventService:
         created_tasks: list[dict[str, Any]] = []
         created_event_ids: list[str] = []
         merged_event_ids: list[str] = []
+        # 告警通知开启时研判与推送同口径：告警是否触发研判要等证据刷新后按标识静默/冷却
+        # 判定，建卡推迟到 automation.dispatch_queue；这里只落事件与线索。
+        defer_cards = self._alarm_gate_active()
         now = datetime.now().astimezone().isoformat()
         for candidate in incoming:
             event_id = str(candidate["event_id"])
@@ -1190,14 +1206,14 @@ class JiangsuSmartEventService:
                 }
                 bucket["updated_at"] = now
                 has_active_card = any(item.get("status") in {"待执行", "待调度", "执行中"} for item in cards)
-                if not has_active_card and self._auto_card_allowed(store, bucket):
+                if not defer_cards and not has_active_card and self._auto_card_allowed(store, bucket):
                     base = next((item for item in reversed(cards) if item.get("status") == "已完成"), None)
                     task = self._create_ai_task(bucket, actor=actor, base_task=base, reason="merged_new_clues")
                     tasks.append(task)
                     created_tasks.append(task)
                 continue
             has_ai_task = bool(cards)
-            if not has_ai_task and self._auto_card_allowed(store, bucket):
+            if not defer_cards and not has_ai_task and self._auto_card_allowed(store, bucket):
                 task = self._create_ai_task(bucket, actor=actor)
                 tasks.append(task)
                 created_tasks.append(task)

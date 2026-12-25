@@ -22,13 +22,14 @@
             <p class="sep-draft-note">按建单日期关联，故障原因和数据影响需结合表单核实。</p>
             <article v-for="order in event.app_fault_orders" :key="order.workingOrderCode">
               <strong>{{ order.workingOrderCode }} · {{ order.orderStatusStr || order.orderStatus }}</strong>
-              <p>{{ order.orderTitle }} · {{ timeText(order.createTime) }}</p>
+              <p>{{ order.orderTitle }} · {{ timeText(order.createTime) }}<template v-if="order.creator"> · 建单人 {{ order.creator }}</template></p>
+              <p v-if="order.orderContent" class="sep-order-content">工单内容：{{ order.orderContent }}</p>
               <p v-if="order.error">表单更新失败，请在运维平台核对</p>
               <p v-else-if="order.orderStatus === 'Invalid'">已作废</p>
-              <p v-else-if="!order.forms?.length">暂无已提交的故障处理说明</p>
+              <p v-else-if="!order.forms?.length" class="sep-order-pending">已建单，尚无已提交的故障处理表单</p>
               <template v-else>
                 <p v-for="(form, index) in order.forms" :key="index">
-                  {{ form.operator }} {{ form.processed_at }} · {{ form.remark || '未填处理说明' }}
+                  {{ form.operator }} {{ form.processed_at }}<template v-if="formDetail(form)"> · {{ formDetail(form) }}</template> · {{ form.remark || '未填处理说明' }}
                 </p>
               </template>
             </article>
@@ -185,6 +186,11 @@ const statusClass = computed(() => ({
 const decisionLabel = computed(() => REVIEW_DECISION_LABELS[review.value?.decision] || review.value?.decision || '待研判')
 const humanDecisionLabel = computed(() => ({ confirm: '确认归档', reject: '退回重研' }[humanDecision.value?.action] || humanDecision.value?.action || '-'))
 const urgencyLabel = value => ({ Normal: '一般', Middle: '中等', Urgent: '紧急' }[value] || value || '-')
+// 故障处理表单的处理方式：远程处理或现场维修/返厂维修/换回原机等（与工单审核面板同口径）
+const formDetail = form => {
+  const method = Number(form?.remote) ? '远程处理' : String(form?.process_type_label || '').trim()
+  return [method, form?.change_device ? `更换设备 ${form.change_device}` : ''].filter(Boolean).join(' / ')
+}
 
 const eventFacts = computed(() => [
   { label: '站点', value: [event.value.site_name, event.value.site_id].filter(Boolean).join(' / ') || '-' },
@@ -382,6 +388,8 @@ onBeforeUnmount(() => {
 .sep-fact dd { flex: 1; min-width: 0; margin: 0; color: var(--text-1); white-space: pre-wrap; overflow-wrap: anywhere; }
 .sep-empty { margin: 4px 0; color: var(--text-3); font-size: 12px; }
 .sep-draft-note { margin: 8px 0 0; color: var(--text-3); font-size: 11px; line-height: 17px; }
+.sep-order-content { margin: 4px 0 0; color: var(--text-2); font-size: 12px; line-height: 18px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.sep-order-pending { color: #ad6800; }
 .sep-operations { margin: 0 0 0 6px; padding: 0; list-style: none; }
 .sep-operations li { position: relative; padding: 0 0 14px 16px; border-left: 1px solid var(--border-2); font-size: 12px; }
 .sep-operations li:last-child { border-color: transparent; padding-bottom: 0; }

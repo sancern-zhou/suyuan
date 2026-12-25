@@ -62,6 +62,7 @@ async def test_fetcher_logs_every_tick_phase_that_failed(monkeypatch):
         async def tick(self):
             return {"status": "partial",
                     "evidence": {"status": "failed", "error": "boom"},
+                    "alarm_notice": {"status": "failed", "error": "classify down"},
                     "alarm_push": {"status": "failed", "error": "queue down"},
                     "app_orders": {"status": "failed", "error": "TimeoutError"}}
 
@@ -72,4 +73,5 @@ async def test_fetcher_logs_every_tick_phase_that_failed(monkeypatch):
     monkeypatch.setattr("app.services.jiangsu_smart_event_automation.JiangsuSmartEventAutomation", FakeAutomation)
     monkeypatch.setattr(structlog, "get_logger", lambda *args, **kwargs: Logger())
     await JiangsuSmartEventAlarmSyncFetcher(service=object()).fetch_and_store()
-    assert logged == [("smart_event_tick_phase_failed", phase) for phase in ("evidence", "alarm_push", "app_orders")]
+    assert logged == [("smart_event_tick_phase_failed", phase)
+                      for phase in ("evidence", "alarm_notice", "alarm_push", "app_orders")]

@@ -57,15 +57,21 @@ async def test_cross_day_feedback_and_no_writeback(monkeypatch):
 
     async def detail(code):
         assert code == "F1"
-        return {"wo": {"orderStatus": "Finish"}, "workFlowInfo": {"stepList": [
+        submitted = {"isSubmit": True, "submitRemark": "更换采样泵", "faultProcessType": 1,
+                     "processUserName": "李四", "processTimeStr": "2026-12-24 09:00:00",
+                     "faultDto": {"isRemote": 0}}
+        return {"wo": {"orderStatus": "Finish", "createUserName": "张三"}, "workFlowInfo": {"stepList": [
             {"formCode": "FaultProcess", "orderDetailDto": {"isSubmit": False, "submitRemark": "草稿"}},
             {"formCode": "Approve", "orderDetailDto": {"isSubmit": True, "submitRemark": "审核"}},
-            {"formCode": "FaultProcess", "orderDetailDto": {"isSubmit": True, "submitRemark": "更换采样泵"}},
+            {"formCode": "FaultProcess", "orderDetailDto": submitted},
         ]}}
 
     monkeypatch.setattr(orders, "read_detail", detail)
     assert (await orders.refresh(Service(), now))["checked"] == 1
     assert [f["remark"] for f in link["forms"]] == ["更换采样泵"]
+    form = link["forms"][0]
+    assert form["process_type_label"] == "现场维修" and form["operator"] == "李四" and form["remote"] == 0
+    assert link["creator"] == "张三"
     assert event["archived"] and "ai_data_impact" not in event
     assert (await orders.refresh(Service(), now))["checked"] == 0
 

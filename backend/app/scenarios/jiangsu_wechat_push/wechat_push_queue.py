@@ -175,6 +175,18 @@ def find_message(
     return None
 
 
+def message_status(
+    message_id: str, *, root: Path | None = None
+) -> str | None:
+    """消息当前所在状态目录：pending / sent / failed；查不到返回 None。"""
+    if not _SAFE_MESSAGE_ID.fullmatch(message_id or ""):
+        return None
+    for status in (PENDING_DIR, SENT_DIR, FAILED_DIR):
+        if (_status_dir(status, root) / f"{message_id}.json").exists():
+            return status
+    return None
+
+
 def list_pending_messages(
     limit: int = 10,
     *,

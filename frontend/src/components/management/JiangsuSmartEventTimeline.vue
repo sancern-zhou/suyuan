@@ -456,6 +456,9 @@ const nodeDetail = node => {
   if (node.kind === 'compliance') return [node.orderType, node.orderStatus, node.who].filter(Boolean).join(' · ')
   if (node.kind === 'door') return [node.doorName, node.eventType].filter(Boolean).join(' · ')
   if (node.kind === 'video') return [node.cameraIndexCode, node.processResult, node.processUserName].filter(Boolean).join(' · ')
+  if (node.kind === 'alarm_push') return node.summary || ''
+  if (node.kind === 'app_order') return [node.summary, node.who, node.orderContent].filter(Boolean).join(' · ')
+  if (node.kind === 'order_form') return [node.summary, node.who, node.changeDevice ? `更换设备 ${node.changeDevice}` : ''].filter(Boolean).join(' · ')
   if (node.kind === 'operation') return node.action === 'dispatch_order' ? '' : [node.summary, node.who].filter(Boolean).join(' · ')
   return ''
 }
@@ -867,6 +870,9 @@ button.is-marked { outline: 3px solid #d97706; outline-offset: 2px; }
 :is(.sev-event, .sev-callout)[data-kind="dispatch"], :is(.sev-event, .sev-callout)[data-kind="platform"] { --tone: #2c649c; --tone-border: #a9c6e3; --tone-bg: #eef6ff; }
 :is(.sev-event, .sev-callout)[data-kind="feedback"] { --tone: #aa6a1e; --tone-border: #e8cda1; --tone-bg: #fdf6ea; }
 :is(.sev-event, .sev-callout)[data-kind="closed"] { --tone: #4b6478; --tone-border: #c3d0dc; --tone-bg: #f0f4f8; }
+:is(.sev-event, .sev-callout)[data-kind="push"] { --tone: #2c649c; --tone-border: #a9c6e3; --tone-bg: #eef6ff; }
+:is(.sev-event, .sev-callout)[data-kind="order"] { --tone: #0c7668; --tone-border: #a9d8cf; --tone-bg: #ecf7f4; }
+:is(.sev-event, .sev-callout)[data-kind="submit"] { --tone: #417348; --tone-border: #b9d4bd; --tone-bg: #eef6ef; }
 .sev-node-legend { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
 .sev-node-legend-item { display: inline-flex; align-items: center; gap: 3px; color: var(--text-3); white-space: nowrap; }
 .sev-node-legend-item .sev-event-icon { width: 11px; height: 11px; }

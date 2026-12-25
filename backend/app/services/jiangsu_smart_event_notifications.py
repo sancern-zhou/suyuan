@@ -1,10 +1,17 @@
-"""江苏平台告警通知。只改变通知记录，不改变事件、研判或工单。"""
+"""江苏平台告警通知：告警判定与研判同一口径。
+
+证据刷新后先判定每条平台告警（``classify_alarms``）：命中维护质控标识（静默）或处在 6 小时
+冷却期（重复）的告警既不发群消息，也不触发研判（``AlarmGate``，由
+automation.dispatch_queue 执行）；其余告警记为待推送，等覆盖它的那一轮研判出结果
+后再发（``notify``）。
+"""
 from __future__ import annotations
 
 import asyncio
 import hashlib
 import re
-from datetime import timedelta
+from collections import Counter
+from datetime import datetime, timedelta, timezone
 
 from app.scenarios.jiangsu_wechat_push import dispatch_routing, wechat_push_queue
 from app.services.jiangsu_smart_event_automation import parse_time
@@ -12,6 +19,28 @@ from app.services.jiangsu_smart_event_marks import factor, silent_marks
 
 INSTRUMENT = "仪器状态超上下限报警"
 COOLDOWN = timedelta(hours=6)
+PENDING = "pending"
+SUPPRESSED = ("maintenance", "repeat")
+# 研判迟迟不出结果（证据一直没到位、执行卡住）时的等待上限：超过后先发告警原文，不让告警在群里缺席。
+JUDGMENT_WAIT = timedelta(hours=2)
+FALLBACK_FLAGS = {
+    "failed": "AI 研判未成功，以下为告警原文",
+    "unavailable": "尚未研判，以下为告警原文",
+    "timeout": "研判超时未出结果，以下为告警原文",
+}
+
+
+def display_time(value):
+    """群消息里的时间：月-日 时:分（本地时区），解析不了时保留原文。"""
+    parsed = parse_time(value)
+    return parsed.astimezone().strftime("%m-%d %H:%M") if parsed else str(value or "")
+
+
+def alarm_tags(event):
+    """参与推送判定的告警线索：平台告警（偏差报警只做旁证，不推送）。"""
+    return [tag for tag in event.get("clue_tags") or []
+            if isinstance(tag, dict) and tag.get("tag_id") and tag.get("tag_source") == "子站报警"
+            and tag.get("tag_name") and tag["tag_name"] != "偏差报警"]
 
 
 def classify(event, tag, when, entry):
@@ -33,50 +62,115 @@ def classify(event, tag, when, entry):
     return "|".join([str(event.get("site_id")), rule, ",".join(factors), parameter])
 
 
-async def _enqueue(event, tags):
-    route = await dispatch_routing.resolve_station_group(str(event.get("site_id") or ""))
-    if not route.get("ok"):
-        return {"status": "skipped", "reason": route.get("reason")}
-    event_id = event["event_id"]
-    ids = sorted(t["tag_id"] for t in tags)
-    digest = hashlib.sha256(repr((event_id, ids)).encode()).hexdigest()[:32]
-    lines = [f"【智能事件告警】{event.get('site_name') or event.get('site_id')}",
-             f"{tags[-1]['tag_start_time']} · 本次合并 {len(tags)} 条"]
-    lines.append(tags[-1].get("tag_display_text") or tags[-1]["tag_name"])
-    if event.get("ai_diagnosis_note") and not event.get("pending_delta") and event.get("ai_judgment"):
-        lines.append("研判参考：" + str(event["ai_diagnosis_note"])[:180])
+def message_body(event, fallback):
+    """推送正文：一段话（类似待派发工单的工单内容，含事件、数据影响与可能原因）。
+
+    只在覆盖这批告警的研判完成后调用，优先 AI 生成的 work_order_content，
+    没有则退回结论文本。
+    """
+    structured = event.get("ai_structured_judgment")
+    content = str(structured.get("work_order_content") or "").strip() if isinstance(structured, dict) else ""
+    if content:
+        return content
+    note = str(event.get("ai_diagnosis_note") or "").strip()
+    if note and event.get("ai_judgment"):
+        return note[:180]
+    return fallback
+
+
+def alarm_digest(tags):
+    """没有研判结论时的正文：一条告警给原文；多条按规则归并计数，再附最新一条原文。"""
+    def text(tag):
+        return str(tag.get("tag_display_text") or tag["tag_name"]).strip()
+
+    if len(tags) == 1:
+        return text(tags[0])
+    counts = Counter(str(tag.get("tag_name") or "告警") for tag in tags)
+    rules = "、".join(f"{name}×{count}" if count > 1 else name for name, count in counts.items())
+    return f"{rules}，最新一条：{text(tags[-1])}"
+
+
+class AlarmGate:
+    """研判与推送的同口径闸门：已判定不发群消息的告警（标识静默、冷却期重复）不触发研判。"""
+
+    def __init__(self, store: dict):
+        state = store.get("alarm_push_state")
+        notes = state.get("alarm_notifications") if isinstance(state, dict) else None
+        self.suppressed = {str(tag_id) for tag_id, entry in (notes or {}).items()
+                           if isinstance(entry, dict) and entry.get("status") in SUPPRESSED}
+
+    def normalize(self, event: dict) -> bool:
+        """待消化线索只留需要研判的部分：已抑制的告警不算新线索。返回是否有改动。"""
+        delta = event.get("pending_delta")
+        if not isinstance(delta, dict):
+            return False
+        ids = [str(x) for x in delta.get("clue_ids") or []]
+        kept = [x for x in ids if x not in self.suppressed]
+        if kept == ids:
+            return False
+        if kept or delta.get("evidence_changed"):
+            delta["clue_ids"] = kept
+        else:
+            event.pop("pending_delta", None)
+        return True
+
+    def wants(self, event: dict) -> bool:
+        """事件是否还需要一轮研判（须先 ``normalize``）。
+
+        未研判事件里还有未抑制的告警；已研判事件的待消化线索或证据变化仍需研判。
+        尚未判定的告警（通知开启前的存量）按需要研判处理。
+        """
+        from app.services.jiangsu_smart_event import JiangsuSmartEventService
+
+        if not JiangsuSmartEventService._bucket_judged(event):
+            tags = alarm_tags(event)
+            return not tags or any(str(tag["tag_id"]) not in self.suppressed for tag in tags)
+        delta = event.get("pending_delta")
+        if not isinstance(delta, dict):
+            return False
+        return bool(delta.get("clue_ids")) or bool(delta.get("evidence_changed"))
+
+
+async def _persist(service, store, state):
+    # 通知 IO 期间，其他用户可能已派单。只写通知状态，避免覆盖并发更新。
+    if getattr(service, "_db_mode", lambda: False)():
+        await service.asave_store({"alarm_push_state": state})
     else:
-        lines.append("原因待核实，请查看事件详情")
-    lines.append(f"请核实告警，如需处理请在运维 APP 新建故障单（{event_id}）")
-    record = await asyncio.to_thread(
-        wechat_push_queue.enqueue_wechat_message, "smart_event_alarm", "\n".join(lines),
-        target_group=route["group_name"], message_id="wx-alarm-" + digest,
-        metadata={"event_id": event_id, "tag_ids": ids},
-    )
-    return {"status": "queued", "message_id": record["id"]}
+        await service.asave_store(store)
 
 
-async def notify(service, now, config):
-    """由已有单写 tick 锁串行执行。跨日按站点、规则、因子和参数合并。"""
+def _candidates(store, service, now, cutoff, history):
+    """窗口内尚未判定的告警。标识静默靠证据里的质控标识，证据未就绪的新告警先等（最多 10 分钟）。"""
     from app.services.jiangsu_smart_event import _is_archived
 
-    enabled = config.get("alarm_push_enabled") is True
-    if not enabled:
+    for event in store.get("events", []):
+        if _is_archived(event):
+            continue
+        for tag in alarm_tags(event):
+            at = parse_time(tag.get("tag_start_time"))
+            if not at or not cutoff <= at <= now or str(tag["tag_id"]) in history:
+                continue
+            if ((not event.get("evidence_checked_at") or service._needs_event_evidence(event))
+                    and at > now - timedelta(minutes=10)):
+                continue
+            yield at, event, tag
+
+
+async def classify_alarms(service, now, config):
+    """证据刷新后、派发研判前判定每条新告警：待推送 / 标识静默 / 冷却期重复。
+
+    由已有单写 tick 锁串行执行。冷却按站点、规则、因子和参数跨日合并：同一轮里同
+    事件的同类告警一并待推送，其余 6 小时内的同类告警记为重复。
+    """
+    if config.get("alarm_push_enabled") is not True:
         return {"status": "disabled"}
     store = await service.aload_store()
     state = store.setdefault("alarm_push_state", {})
 
-    async def persist():
-        # 通知 IO 期间，其他用户可能已派单。只写通知状态，避免覆盖并发更新。
-        if getattr(service, "_db_mode", lambda: False)():
-            await service.asave_store({"alarm_push_state": state})
-        else:
-            await service.asave_store(store)
-
     since = parse_time(config.get("alarm_push_start")) or parse_time(state.get("alarm_push_since"))
     if not since:
         state["alarm_push_since"] = now.isoformat()
-        await persist()
+        await _persist(service, store, state)
         return {"status": "initialized"}
     cutoff = max(since, now - timedelta(hours=config["rescan_lookback_hours"]))
     history = state.setdefault("alarm_notifications", {})
@@ -87,59 +181,164 @@ async def notify(service, now, config):
     for value in history.values():
         if value.get("key"):
             last[value["key"]] = max(parse_time(value["at"]), last.get(value["key"], since))
-    candidates = []
-    for event in store.get("events", []):
-        if _is_archived(event):
-            continue
-        for tag in event.get("clue_tags") or []:
-            if (tag.get("tag_source") != "子站报警" or not tag.get("tag_id")
-                    or not tag.get("tag_name") or tag["tag_name"] == "偏差报警"):
-                continue
-            at = parse_time(tag.get("tag_start_time"))
-            if at and cutoff <= at <= now and tag["tag_id"] not in history:
-                candidates.append((at, event, tag))
-    outcomes = []
-    pending = {}
-    latest_batch = {}
-    changed = False
-    for at, event, tag in sorted(candidates, key=lambda item: item[0]):
-        if not event.get("evidence_checked_at") or service._needs_event_evidence(event):
-            if at > now - timedelta(minutes=10):
-                continue
+    counts = dict.fromkeys((*SUPPRESSED, PENDING), 0)
+    fresh = set()
+    for at, event, tag in sorted(_candidates(store, service, now, cutoff, history), key=lambda item: item[0]):
         entry = {"at": at.isoformat()}
         key = classify(event, tag, at, entry)
         entry["key"] = key
         if key is None:
-            entry["reason"] = "maintenance"
-        elif key in latest_batch and at - last[key] < COOLDOWN:
-            batch = latest_batch[key]
-            pending[batch][1].append(tag)
-            pending[batch][2][tag["tag_id"]] = entry
-            last[key] = at
-            continue
-        elif key in last and at - last[key] < COOLDOWN:
-            entry["reason"] = "repeat"
+            entry["reason"] = entry["status"] = "maintenance"
+        elif (key, event["event_id"]) not in fresh and key in last and at - last[key] < COOLDOWN:
+            entry["reason"] = entry["status"] = "repeat"
             last[key] = max(at, last[key])
         else:
-            batch = (key, event["event_id"], tag["tag_id"])
-            pending[batch] = (event, [tag], {tag["tag_id"]: entry})
-            latest_batch[key] = batch
+            entry["status"] = PENDING
+            # 等研判的起点：判定之后才开始计时，告警扫描晚了不占用等待额度。
+            entry["wait_from"] = now.isoformat()
+            fresh.add((key, event["event_id"]))
             last[key] = at
+        history[str(tag["tag_id"])] = entry
+        counts[entry["status"]] += 1
+    if sum(counts.values()):
+        await _persist(service, store, state)
+    return {"status": "success", "classified": counts}
+
+
+def readiness(event, cards, entries, now):
+    """待推送告警能不能发、用哪种正文。
+
+    success：覆盖这些告警的那一轮研判已完成；failed / unavailable / timeout：研判不会再
+    出结果（重试用尽 / 没有研判在排队 / 等待超过上限），先发告警原文并在消息里注明；
+    None：继续等。
+    """
+    judged = {str(x) for x in event.get("judged_clue_ids") or []}
+    delta = event.get("pending_delta") if isinstance(event.get("pending_delta"), dict) else {}
+    undigested = {str(x) for x in delta.get("clue_ids") or []}
+    if all(tag_id in judged and tag_id not in undigested for tag_id in entries):
+        return "success"
+    queued = any(card.get("status") in {"待执行", "待调度", "执行中"} for card in cards)
+    retrying = any(card.get("status") == "执行失败" and not card.get("retry_exhausted")
+                   and parse_time(card.get("next_retry_at")) for card in cards)
+    if queued or retrying:
+        if any(now - (parse_time(entry.get("wait_from") or entry["at"]) or now) > JUDGMENT_WAIT
+               for entry in entries.values()):
+            return "timeout"
+        return None
+    return "failed" if any(card.get("status") == "执行失败" for card in cards) else "unavailable"
+
+
+async def _enqueue(event, tags, service=None, mode="success"):
+    route = await dispatch_routing.resolve_station_group(str(event.get("site_id") or ""))
+    if not route.get("ok"):
+        return {"status": "skipped", "reason": route.get("reason")}
+    event_id = event["event_id"]
+    ids = sorted(t["tag_id"] for t in tags)
+    digest = hashlib.sha256(repr((event_id, ids)).encode()).hexdigest()[:32]
+    message_id = "wx-alarm-" + digest
+    tags = sorted(tags, key=lambda tag: parse_time(tag.get("tag_start_time")) or datetime.min.replace(tzinfo=timezone.utc))
+    fallback = alarm_digest(tags)
+    lines = [f"【智能事件告警】{event.get('site_name') or event.get('site_id')}",
+             f"{display_time(tags[-1].get('tag_start_time'))} · 本次合并 {len(tags)} 条"]
+    if mode == "success":
+        lines.append(message_body(event, fallback))
+    else:
+        lines.append(FALLBACK_FLAGS[mode])
+        lines.append(fallback[:300])
+    media: list[str] = []
+    if service is not None:
+        from app.services.jiangsu_smart_event_push_shots import render_push_shots
+        media = await render_push_shots(service, event, message_id)
+    record = await asyncio.to_thread(
+        wechat_push_queue.enqueue_wechat_message, "smart_event_alarm", "\n".join(lines),
+        target_group=route["group_name"], message_id=message_id,
+        metadata={"event_id": event_id, "tag_ids": ids, "judgment": mode}, media=media,
+    )
+    # 记下目标群、合并条数与入队时间：工作台时间线的「推送告警」节点与送达状态都靠这几项。
+    return {"status": "queued", "message_id": record["id"], "group": route["group_name"],
+            "count": len(tags), "queued_at": datetime.now().astimezone().isoformat(),
+            "media": len(media), "judgment": mode}
+
+
+async def notify(service, now, config):
+    """研判出结果后发群消息：待推送告警等到覆盖它的那一轮研判完成。
+
+    由已有单写 tick 锁串行执行；一个事件一轮研判发一条，合并该轮覆盖的待推送告警。
+    """
+    from app.services.jiangsu_smart_event import _is_archived
+
+    if config.get("alarm_push_enabled") is not True:
+        return {"status": "disabled"}
+    store = await service.aload_store()
+    state = store.setdefault("alarm_push_state", {})
+    history = state.setdefault("alarm_notifications", {})
+    cards_by_event: dict[str, list[dict]] = {}
+    for card in store.get("tasks", []):
+        if card.get("task_type") == "ai_judgment":
+            cards_by_event.setdefault(card.get("event_id"), []).append(card)
+    outcomes = []
+    changed = False
+    for event in store.get("events", []):
+        if _is_archived(event):
             continue
-        history[tag["tag_id"]] = entry
-        changed = True
-    for event, tags, entries in pending.values():
+        entries = {str(tag["tag_id"]): history[str(tag["tag_id"])] for tag in alarm_tags(event)
+                   if (history.get(str(tag["tag_id"])) or {}).get("status") == PENDING}
+        if not entries:
+            continue
+        mode = readiness(event, cards_by_event.get(event.get("event_id"), []), entries, now)
+        if mode is None:
+            continue
+        tags = [tag for tag in alarm_tags(event) if str(tag["tag_id"]) in entries]
         try:
-            result = await _enqueue(event, tags)
+            result = await _enqueue(event, tags, service=service, mode=mode)
         except Exception as exc:
             result = {"status": "failed", "reason": type(exc).__name__}
         outcomes.append({"event_id": event["event_id"], **result})
         if result["status"] == "queued":
             for entry in entries.values():
                 entry.update(result)
-            history.update(entries)
             changed = True
     if changed:
-        await persist()
+        await _persist(service, store, state)
     return {"status": "partial" if any(x["status"] != "queued" for x in outcomes) else "success",
             "outcomes": outcomes}
+
+
+def push_view(event, state, status_of=None):
+    """事件详情用的推送记录（只读）：每条已入队消息一条，另带告警线索上的判定结果。
+
+    ``state`` 是事件库的 ``alarm_push_state``；``status_of(message_id)`` 返回
+    ``pending`` / ``sent`` / ``failed``（查不到返回 None，按 unknown 展示）。
+    """
+    state = state if isinstance(state, dict) else {}
+    notes = state.get("alarm_notifications")
+    notes = notes if isinstance(notes, dict) else {}
+    tag_ids = [str(tag.get("tag_id")) for tag in (event.get("clue_tags") or [])
+               if isinstance(tag, dict) and tag.get("tag_id")]
+    notices = {}
+    pushes = {}
+    for tag_id in tag_ids:
+        entry = notes.get(tag_id)
+        if not isinstance(entry, dict):
+            continue
+        notice = {"status": entry.get("status") or entry.get("reason") or "recorded"}
+        for key in ("at", "reason", "message_id", "evidence"):
+            if entry.get(key) not in (None, "", {}):
+                notice[key] = entry[key]
+        notices[tag_id] = notice
+        message_id = entry.get("message_id")
+        if not message_id:
+            continue
+        push = pushes.setdefault(message_id, {
+            "message_id": message_id, "tag_ids": [],
+            "queued_at": entry.get("queued_at") or entry.get("at"),
+            "group": entry.get("group") or "", "count": 0,
+            "judgment": entry.get("judgment") or "success",
+        })
+        push["tag_ids"].append(tag_id)
+    for message_id, push in pushes.items():
+        push["tag_ids"].sort()
+        push["count"] = push["count"] or len(push["tag_ids"])
+        push["delivery"] = (status_of(message_id) if status_of else None) or "unknown"
+    return {"alarm_pushes": sorted(pushes.values(), key=lambda item: str(item.get("queued_at") or "")),
+            "alarm_notices": notices}

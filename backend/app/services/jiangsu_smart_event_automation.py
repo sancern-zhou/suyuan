@@ -52,6 +52,12 @@ def is_human_review_continuation(card: dict) -> bool:
     return bool(continuity.get("feedback"))
 
 
+def is_automatic_card(card: dict) -> bool:
+    """自动建的研判卡。人工动作（反馈/审核退回、手动重判）建的卡不经过告警闸门。"""
+    return not is_human_review_continuation(card) and str(
+        (card.get("created_by") or {}).get("user_id") or "system") == "system"
+
+
 def is_retry_resume(card: dict, *, now=None, lookback_hours: float = 24) -> bool:
     """最近尝试过且尚有重试次数的卡：Worker 重启后继续按原重试策略执行。
 
@@ -272,19 +278,30 @@ class JiangsuSmartEventAutomation:
         except Exception as exc:  # noqa: BLE001 - 证据刷新落库冲突不阻塞本轮派发；下轮 tick 会按需重试
             results["evidence"] = {"status": "failed", "error": str(exc)}
             results["status"] = "partial"
+        # 告警判定夹在证据刷新与派发研判之间：标识静默靠证据里的质控标识，研判与推送按同一份判定取舍。
+        try:
+            from app.services.jiangsu_smart_event_notifications import classify_alarms
+            results["alarm_notice"] = await classify_alarms(service, now, config)
+        except Exception as exc:
+            results["alarm_notice"] = {"status": "failed", "error": str(exc)}
+            results["status"] = "partial"
         try:
             results["ai_queue"] = await self.dispatch_queue(now=now)
         except Exception as exc:
             results["ai_queue"] = {"status": "failed", "error": str(exc)}
             results["status"] = "partial"
-        try:
-            from app.services.jiangsu_smart_event_notifications import notify
-            results["alarm_push"] = await notify(service, now, config)
-            if results["alarm_push"]["status"] == "partial":
+        if isinstance(results["ai_queue"], dict) and results["ai_queue"].get("status") == "failed":
+            # 这一轮不确定建没建卡：先不发，免得把"暂时没结果"当成"不会研判"发了告警原文。
+            results["alarm_push"] = {"status": "deferred", "reason": "ai_queue_failed"}
+        else:
+            try:
+                from app.services.jiangsu_smart_event_notifications import notify
+                results["alarm_push"] = await notify(service, now, config)
+                if results["alarm_push"]["status"] == "partial":
+                    results["status"] = "partial"
+            except Exception as exc:
+                results["alarm_push"] = {"status": "failed", "error": str(exc)}
                 results["status"] = "partial"
-        except Exception as exc:
-            results["alarm_push"] = {"status": "failed", "error": str(exc)}
-            results["status"] = "partial"
         # 先处理本轮告警，避免慢速表单读取延迟群通知。
         if "compliance_sync" in results:
             try:
@@ -302,11 +319,14 @@ class JiangsuSmartEventAutomation:
 
         ``human_only=True`` 时只派发人工反馈/审核退回产生的增量卡，用于演示
         冻结等暂停自动抓取的场景：人工动作仍应执行，但不派生自动卡。
+        告警通知开启时，哪些告警触发研判与是否推送同一份判定：静默/重复告警
+        不建自动卡、不派发（见 notifications.AlarmGate）；人工建的卡不受影响。
         任务（重）启动时把自动研判水位线拨到当前时刻（见
         :meth:`_refresh_auto_watermark`）：水位线之前发生的事件一律视为历史，
         不自动建卡/派卡（人工增量卡除外），返回值以 ``stock_blocked`` 上报拦截量。
         """
         from app.services.jiangsu_smart_event import SMART_EVENT_TASK_ID, _is_archived
+        from app.services.jiangsu_smart_event_notifications import AlarmGate
         from app.scheduled_tasks import get_scheduled_task_service
         service = self.service
         config = service.load_config()
@@ -327,12 +347,16 @@ class JiangsuSmartEventAutomation:
         events = {event["event_id"]: event for event in store.get("events", [])}
         cards = store.setdefault("tasks", [])
         auto_watermark = self._refresh_auto_watermark(store, task.enabled, auto_enabled, now)
+        # 告警通知开启时研判与推送同口径：静默/重复告警不建卡、不派发（建卡已推迟到判定之后）。
+        gate = AlarmGate(store) if config.get("alarm_push_enabled") is True else None
         if auto_enabled:
             for event in events.values():
                 if _is_archived(event):
                     continue
                 if not auto_dispatch_eligible(event, auto_watermark):
                     continue
+                if gate is not None:
+                    gate.normalize(event)
                 package = event.get("evidence_package") or {}
                 update_task_priority(event, package)
                 if "sources" in package:
@@ -340,9 +364,14 @@ class JiangsuSmartEventAutomation:
                 related = [card for card in cards if card.get("event_id") == event["event_id"] and card.get("task_type") == "ai_judgment"]
                 if not related or (event.get("pending_delta") and all(card.get("status") in {"已完成", "已取消"} for card in related)):
                     base = next((card for card in reversed(related) if card.get("status") == "已完成"), None)
-                    if not service._bucket_judged(event) or event.get("pending_delta"):
-                        cards.append(service._create_ai_task(event, base_task=base, reason="delayed_evidence"))
+                    if (not service._bucket_judged(event) or event.get("pending_delta")) and (gate is None or gate.wants(event)):
+                        delta = event.get("pending_delta") if isinstance(event.get("pending_delta"), dict) else {}
+                        cards.append(service._create_ai_task(
+                            event, base_task=base,
+                            reason="merged_new_clues" if gate is not None and delta.get("clue_ids") else "delayed_evidence"))
             await service.asave_store(store)
+            # 保存会把 store["tasks"] 换成新列表；后面还要改卡状态，必须拿保存后的那一份。
+            cards = store["tasks"]
         active = sum(card.get("status") == "执行中" and not _is_archived(events.get(card.get("event_id"), {})) for card in cards)
         slots = max(0, config["ai_max_concurrency"] - active)
         def _auto_pending(card):
@@ -363,6 +392,17 @@ class JiangsuSmartEventAutomation:
                         or is_retry_resume(card, now=now,
                                            lookback_hours=config.get("rescan_lookback_hours", 24))
                         or auto_dispatch_eligible(events[card["event_id"]], auto_watermark))]
+        if gate is not None:
+            # 建卡时还没判定的告警（通知开启前的存量卡）若已全部抑制，这张自动卡不再执行。
+            dropped = [card for card in pending
+                       if is_automatic_card(card) and not gate.wants(events[card["event_id"]])]
+            for card in dropped:
+                card["status"] = "已取消"
+                card["cancel_reason"] = "alarm_suppressed"
+                card["updated_at"] = now.isoformat()
+            if dropped:
+                await service.asave_store(store)
+            pending = [card for card in pending if card.get("status") != "已取消"]
         if not auto_enabled and not pending:
             return {"status": "disabled", "dispatched": 0}
         ready = []

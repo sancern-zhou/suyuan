@@ -326,9 +326,57 @@ test('node icons and legend tell every event kind apart', () => {
   assert.deepEqual(icon({ kind: 'operation', action: 'event_feedback' }).kind, 'feedback')
   assert.deepEqual(icon({ kind: 'operation', action: 'archive_event' }).kind, 'closed')
   assert.deepEqual(icon({ kind: 'operation', action: 'anything_else' }).kind, 'operation')
+  assert.deepEqual(icon({ kind: 'alarm_push' }), { kind: 'push', icon: 'send', label: '推送告警' })
+  assert.deepEqual(icon({ kind: 'app_order' }), { kind: 'order', icon: 'clipboard', label: '运维建单' })
+  assert.deepEqual(icon({ kind: 'order_form' }), { kind: 'submit', icon: 'check', label: '提交处理' })
   assert.deepEqual(icon({ kind: 'mystery' }).kind, 'other')
   assert.deepEqual(SMART_EVENT_NODE_LEGEND.map(item => item.kind),
-    ['onset', 'clue', 'recovered', 'judgment', 'dispatch', 'feedback', 'platform'])
+    ['onset', 'clue', 'recovered', 'judgment', 'push', 'order', 'submit', 'feedback', 'dispatch', 'platform'])
+})
+
+test('推送告警与运维故障单：建单、提交处理各成节点，群名与送达状态进摘要', () => {
+  const event = {
+    event_start_time: '2026-12-07T11:00:00',
+    clue_tags: [],
+    alarm_pushes: [
+      { message_id: 'wx-alarm-aaa', queued_at: '2026-12-07T12:30:00+08:00', group: '江苏苏力', delivery: 'sent', count: 2, tag_ids: ['t1', 't2'], judgment: 'success' },
+      { message_id: 'wx-alarm-bbb', queued_at: '2026-12-07T13:40:00+08:00', group: '江苏苏力', delivery: 'pending', count: 1, tag_ids: ['t3'] },
+      { message_id: 'wx-alarm-ccc', queued_at: '2026-12-07T15:40:00+08:00', group: '江苏苏力', delivery: 'sent', count: 1, tag_ids: ['t4'], judgment: 'failed' },
+    ],
+    app_fault_orders: {
+      F1: {
+        workingOrderCode: 'F1', orderTitle: '江阴迎阳桥故障单', orderStatus: 'Finish', orderStatusStr: '已完成',
+        createTime: '2026-12-07T13:30:00', creator: '王五', orderContent: '采样流量异常，现场查看',
+        forms: [
+          { step: 'g1', operator: '李四', processed_at: '2026-12-07T13:55:00', remark: '更换采样泵', process_type_label: '现场维修', remote: 0 },
+          { step: 'g2', operator: '李四', processed_at: '2026-12-07T23:59:00', remark: '', remote: 1 },
+        ],
+      },
+    },
+  }
+  const nodes = buildSmartEventNodes({ event })
+  const byId = Object.fromEntries(nodes.map(node => [node.id, node]))
+  assert.equal(byId['push:wx-alarm-aaa'].kind, 'alarm_push')
+  assert.equal(byId['push:wx-alarm-aaa'].side, 'people')
+  assert.equal(byId['push:wx-alarm-aaa'].summary, '江苏苏力 · 已发送 · 合并 2 条')
+  assert.equal(byId['push:wx-alarm-bbb'].summary, '江苏苏力 · 待发送')
+  // 研判没成功时发的是告警原文：节点摘要里带出来
+  assert.equal(byId['push:wx-alarm-ccc'].summary, '江苏苏力 · 已发送 · 研判未成功，发的是告警原文')
+  assert.equal(byId['push:wx-alarm-ccc'].judgment, 'failed')
+  assert.equal(byId['order:F1:create'].kind, 'app_order')
+  assert.equal(byId['order:F1:create'].summary, 'F1 · 江阴迎阳桥故障单 · 已完成')
+  assert.equal(byId['order:F1:create'].who, '王五')
+  assert.equal(byId['order:F1:create'].orderContent, '采样流量异常，现场查看')
+  assert.equal(byId['order:F1:form:g1'].kind, 'order_form')
+  assert.equal(byId['order:F1:form:g1'].summary, '更换采样泵 · 现场维修')
+  assert.equal(byId['order:F1:form:g2'].summary, '未填处理说明 · 远程处理')
+  const added = nodes.filter(node => ['alarm_push', 'app_order', 'order_form'].includes(node.kind))
+  assert.equal(added.length, 6)
+  assert.ok(added.every(node => node.core && node.side === 'people'))
+  // 新节点是摊开的关键节点：推送、建单、提交各有一类标记
+  const markers = smartEventMarkers(nodes, smartEventRange(event, nodes), 900)
+  const kinds = markers.list.flatMap(group => (group.kind ? [group.kind] : group.nodes.map(node => smartEventNodeIcon(node).kind)))
+  for (const kind of ['push', 'order', 'submit']) assert.ok(kinds.includes(kind), kind)
 })
 
 test('structured narrative synthesizes chain nodes for timed fields and keeps the rest', () => {

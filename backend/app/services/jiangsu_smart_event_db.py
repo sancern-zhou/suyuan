@@ -150,6 +150,18 @@ async def load_store_async(event_ids=None) -> dict:
     return StoreSnapshot(value, deepcopy(value))
 
 
+async def load_state_value_async(key: str):
+    """只读单个状态键（如 alarm_push_state），避免为一张详情卡整库加载。"""
+    from app.db.models.jiangsu_smart_event_db import SmartEventStateDB
+    from app.db.sync_bridge import bridge_session
+
+    async with bridge_session() as session:
+        row = (await session.execute(
+            select(SmartEventStateDB).where(SmartEventStateDB.key == key)
+        )).scalars().first()
+        return row.value if row is not None else {}
+
+
 async def save_store_async(store) -> dict:
     from app.db.models.jiangsu_smart_event_db import SmartEventDB, SmartEventStateDB, SmartEventTaskDB
     from app.db.sync_bridge import bridge_session

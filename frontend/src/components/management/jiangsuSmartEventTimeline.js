@@ -27,7 +27,13 @@ export const SMART_EVENT_SIDE = TIMELINE_SIDES
 export const SMART_EVENT_KIND_LABELS = Object.freeze({
   clue: '线索告警', judgment: 'AI 研判', qc: '质控记录', acquisition: '数采告警', instrument: '仪器异常',
   environment: '动力环境异常', disposition: '数据处置', compliance: '运维工单', door: '门禁记录', video: '安防告警', operation: '处置操作', chain: '事件脉络',
+  alarm_push: '推送告警', app_order: '运维建单', order_form: '提交处理',
 })
+
+// 告警推送的微信送达标示（来自推送队列目录：待发 / 已发送 / 发送失败）
+const PUSH_DELIVERY_LABELS = Object.freeze({ pending: '待发送', sent: '已发送', failed: '发送失败', unknown: '送达未知' })
+// 推送等研判出结果才发；研判没成功（或没排上队）时发的是告警原文，节点摘要里要看得出来
+const PUSH_JUDGMENT_LABELS = Object.freeze({ failed: '研判未成功，发的是告警原文', unavailable: '尚未研判，发的是告警原文', timeout: '研判超时，发的是告警原文' })
 
 // 处置操作的动作 → 时间线与节点面板上的名称（与面板 OPERATION_ACTION_LABELS 同源，防漂移放这里）
 export const OPERATION_ACTION_LABELS = Object.freeze({
@@ -440,6 +446,87 @@ export function buildSmartEventNodes({ event, review, evidencePackage } = {}) {
     })
   })
 
+  // 告警推送：推给运维单位微信群的每条消息（合并后一条一个节点）；群名、送达状态、合并条数进摘要
+  ;(event?.alarm_pushes || []).forEach(push => {
+    const at = toTime(push?.queued_at)
+    if (at === null || !push?.message_id) return
+    const group = String(push.group || '').trim()
+    const delivery = String(push.delivery || '').trim()
+    const judgment = String(push.judgment || '').trim()
+    nodes.push({
+      id: `push:${push.message_id}`,
+      kind: 'alarm_push',
+      side: TIMELINE_SIDES.PEOPLE,
+      origin: 'system',
+      start: at,
+      end: null,
+      at,
+      title: '推送告警',
+      summary: [
+        group,
+        PUSH_DELIVERY_LABELS[delivery] || '',
+        Number(push.count || 0) > 1 ? `合并 ${push.count} 条` : '',
+        PUSH_JUDGMENT_LABELS[judgment] || '',
+      ].filter(Boolean).join(' · '),
+      who: '',
+      group,
+      delivery,
+      judgment,
+      tagIds: Array.isArray(push.tag_ids) ? push.tag_ids : [],
+      tone: 'process',
+      core: true,
+    })
+  })
+
+  // 运维在运维 APP 自建的故障单（同站同日只读关联）：建单节点 + 每份已提交的故障处理表单节点
+  Object.values(event?.app_fault_orders || {}).forEach((order, index) => {
+    if (!order || typeof order !== 'object') return
+    const code = String(order.workingOrderCode || `order-${index}`)
+    const createdAt = toTime(order.createTime)
+    if (createdAt !== null) {
+      nodes.push({
+        id: `order:${code}:create`,
+        kind: 'app_order',
+        side: TIMELINE_SIDES.PEOPLE,
+        origin: 'system',
+        start: createdAt,
+        end: null,
+        at: createdAt,
+        title: '运维建单',
+        summary: [code, String(order.orderTitle || '').trim(), String(order.orderStatusStr || order.orderStatus || '').trim()]
+          .filter(Boolean).join(' · '),
+        who: String(order.creator || '').trim(),
+        orderCode: code,
+        orderContent: String(order.orderContent || '').trim(),
+        tone: 'process',
+        core: true,
+      })
+    }
+    ;(Array.isArray(order.forms) ? order.forms : []).forEach((form, formIndex) => {
+      const at = toTime(form?.processed_at)
+      if (at === null) return
+      const processText = Number(form.remote) ? '远程处理' : String(form.process_type_label || '').trim()
+      nodes.push({
+        id: `order:${code}:form:${form.step || formIndex}`,
+        kind: 'order_form',
+        side: TIMELINE_SIDES.PEOPLE,
+        origin: 'system',
+        start: at,
+        end: null,
+        at,
+        title: '提交处理',
+        summary: [String(form.remark || '').trim() || '未填处理说明', processText].filter(Boolean).join(' · '),
+        who: String(form.operator || '').trim(),
+        remark: String(form.remark || '').trim(),
+        processType: processText,
+        changeDevice: String(form.change_device || '').trim(),
+        orderCode: code,
+        tone: 'process',
+        core: true,
+      })
+    })
+  })
+
   return nodes.sort(byStart)
 }
 
@@ -579,6 +666,9 @@ export function smartEventNodeIcon(node = {}) {
   if (node.kind === 'door') return { kind: 'door', icon: 'door', label: '门禁记录' }
   if (node.kind === 'video') return { kind: 'video', icon: 'video', label: '安防告警' }
   if (node.kind === 'disposition') return { kind: 'disposition', icon: 'table', label: '数据处置' }
+  if (node.kind === 'alarm_push') return { kind: 'push', icon: 'send', label: '推送告警' }
+  if (node.kind === 'app_order') return { kind: 'order', icon: 'clipboard', label: '运维建单' }
+  if (node.kind === 'order_form') return { kind: 'submit', icon: 'check', label: '提交处理' }
   if (node.kind === 'operation') {
     if (node.action === 'dispatch_order') return { kind: 'dispatch', icon: 'send', label: '派单处置' }
     if (node.action === 'platform_dispatch' || node.action === 'platform_order_sync') return { kind: 'platform', icon: 'tag', label: '平台工单' }
@@ -595,8 +685,12 @@ export const SMART_EVENT_NODE_LEGEND = Object.freeze([
   { kind: 'clue', icon: 'alert', short: '告警线索' },
   { kind: 'recovered', icon: 'trending', short: '数据恢复' },
   { kind: 'judgment', icon: 'sparkles', short: 'AI 研判' },
-  { kind: 'dispatch', icon: 'send', short: '派单处置' },
+  { kind: 'push', icon: 'send', short: '推送告警' },
+  { kind: 'order', icon: 'clipboard', short: '运维建单' },
+  { kind: 'submit', icon: 'check', short: '提交处理' },
   { kind: 'feedback', icon: 'message', short: '事件反馈' },
+  // 历史事件上的派单与平台工单节点（新流程不再产生）
+  { kind: 'dispatch', icon: 'send', short: '派单处置' },
   { kind: 'platform', icon: 'tag', short: '平台工单' },
 ])
 
@@ -682,8 +776,8 @@ export function smartEventChainEvents(nodes, narrative) {
 // 说明「数据怎么异常」的线索（告警、数采、仪器、质控）排在后面，点开浮窗仍是这一簇的全部节点。
 // 同级取时间最早的：表里没有的类型（告警线索、数采、仪器等）互相同级，只有质控不合格仍先于它们（沿用原先的领头规则）。
 const LEAD_PRIORITY = Object.freeze({
-  onset: 0, recovered: 1, video: 2, door: 3, dispatch: 4, platform: 4, feedback: 4, closed: 4, operation: 4,
-  judgment: 5, disposition: 6, 'qc-fail': 7,
+  onset: 0, recovered: 1, video: 2, door: 3, dispatch: 4, platform: 4, push: 4, order: 4, submit: 4,
+  feedback: 4, closed: 4, operation: 4, judgment: 5, disposition: 6, 'qc-fail': 7,
 })
 
 // 事件带的分组：分簇与工单审核同一套（按屏幕距离，见 faultEventGroups），领头图标按 LEAD_PRIORITY 选，
@@ -698,10 +792,11 @@ export function smartEventGroups(events, range, width) {
 
 // 摊开成独立标记的关键节点类型；线索类（告警、数采、仪器、质控）留在簇标记里
 const SMART_KEY_KINDS = new Set([
-  'onset', 'recovered', 'video', 'door', 'dispatch', 'platform', 'feedback', 'closed', 'operation', 'judgment', 'disposition',
+  'onset', 'recovered', 'video', 'door', 'dispatch', 'platform', 'push', 'order', 'submit',
+  'feedback', 'closed', 'operation', 'judgment', 'disposition',
 ])
 // 人在现场与处置画在轴线下方；数据（异常开始/数据恢复）、AI 研判、数据处置与线索在上方
-const SMART_BELOW_KINDS = new Set(['video', 'door', 'dispatch', 'platform', 'feedback', 'closed', 'operation'])
+const SMART_BELOW_KINDS = new Set(['video', 'door', 'dispatch', 'platform', 'push', 'order', 'submit', 'feedback', 'closed', 'operation'])
 
 // 事件带的标记：先按屏幕距离并簇，再把簇里的关键节点摊开成独立标记、上下错行（见 spreadEventMarkers），
 // 不点开就能逐个看到；返回 { list, above, below }（上下各用了几行）。

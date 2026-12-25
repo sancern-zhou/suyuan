@@ -64,7 +64,7 @@ async def test_smart_event_workbench_detail_returns_current_review_and_dispatch_
 
     event = {"event_id": "e1", "event_status": "待复核", "review_id": "r1", "site_name": "甲站",
              "event_type": "疑似雾炮喷淋", "ai_event_type": "疑似雾炮喷淋",
-             "clue_tags": [{"tag_name": "疑似雾炮喷淋"}]}
+             "clue_tags": [{"tag_id": "t1", "tag_name": "疑似雾炮喷淋"}]}
     review = {"review_id": "r1", "status": "pending_review", "version": 2, "sections": [], "history": [{"big": True}]}
 
     class FakeService:
@@ -72,14 +72,21 @@ async def test_smart_event_workbench_detail_returns_current_review_and_dispatch_
             assert event_id == "e1"
             return dict(event)
 
+        async def alarm_push_state(self):
+            return {"alarm_notifications": {
+                "t1": {"status": "queued", "message_id": "wx-alarm-" + "a" * 32, "group": "江苏苏力",
+                       "count": 1, "queued_at": "2026-12-25T01:10:00+08:00", "at": "2026-12-25T01:00:00+08:00"}}}
+
     captured = {}
 
     def fake_load_reviews(ids, *, columns=None):
         captured["ids"], captured["columns"] = ids, columns
         return {"r1": review}
 
+    from app.scenarios.jiangsu_wechat_push import wechat_push_queue
     monkeypatch.setattr(routes, "JiangsuSmartEventService", FakeService)
     monkeypatch.setattr(routes, "load_reviews", fake_load_reviews)
+    monkeypatch.setattr(wechat_push_queue, "message_status", lambda message_id, **kw: "sent")
     from types import SimpleNamespace
     response = await routes.get_smart_event_workbench("e1", user=SimpleNamespace(username="运维甲"))
     payload = json.loads(response.body)
@@ -91,8 +98,12 @@ async def test_smart_event_workbench_detail_returns_current_review_and_dispatch_
     assert payload["event"]["platform_order_type_label"] == "雾炮喷淋报警"
     assert payload["event"]["dispatch_draft"]["assignee"] == "运维甲"
     assert payload["event"]["dispatch_draft"]["title"] == "甲站智能事件处置工单"
+    push, = payload["event"]["alarm_pushes"]
+    assert push["delivery"] == "sent" and push["group"] == "江苏苏力" and push["tag_ids"] == ["t1"]
+    assert payload["event"]["alarm_notices"]["t1"]["status"] == "queued"
     # 装饰字段写回的是返回给前端的副本，原始事件对象不被改动
     assert "dispatch_draft" not in event
+    assert "alarm_pushes" not in event
 
     async def missing(event_id, **query):
         return None

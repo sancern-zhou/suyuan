@@ -17,7 +17,13 @@ export default defineConfig(({ mode }) => {
       // Project deployments must never overwrite another project's static assets.
       outDir: env.VITE_BUILD_OUT_DIR || 'dist',
       manifest: true,
-      rollupOptions: { input: { main: resolve(__dirname, 'index.html'), chart: resolve(__dirname, 'chart.html') } }
+      rollupOptions: {
+        input: {
+          main: resolve(__dirname, 'index.html'),
+          chart: resolve(__dirname, 'chart.html'),
+          shot: resolve(__dirname, 'shot.html')
+        }
+      }
     },
     define: {
       __SUYUAN_PROJECT_CONFIG__: JSON.stringify(projectConfig)

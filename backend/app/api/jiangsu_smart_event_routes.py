@@ -50,6 +50,15 @@ def _json(payload: Any) -> Response:
     )
 
 
+async def _attach_alarm_pushes(service: JiangsuSmartEventService, event: dict[str, Any]) -> None:
+    """给事件详情挂上告警推送记录与送达状态（时间线的「推送告警」节点用），只读。"""
+    from app.scenarios.jiangsu_wechat_push import wechat_push_queue
+    from app.services.jiangsu_smart_event_notifications import push_view
+
+    state = await service.alarm_push_state()
+    event.update(await asyncio.to_thread(push_view, event, state, wechat_push_queue.message_status))
+
+
 def _video_image_rows(event: dict[str, Any] | None) -> list[dict[str, Any]]:
     """Collect video/security-alarm rows from the evidence package (legacy fallback included)."""
     event = event if isinstance(event, dict) else {}
@@ -337,8 +346,9 @@ async def get_smart_event(
     user: CurrentUser = Depends(require_current_user),
 ) -> dict:
     default_start, default_end = _default_times()
+    service = JiangsuSmartEventService()
     try:
-        event = await JiangsuSmartEventService().get_event(
+        event = await service.get_event(
             event_id,
             start_time=start_time or default_start,
             end_time=end_time or default_end,
@@ -348,6 +358,7 @@ async def get_smart_event(
         raise HTTPException(status_code=502, detail={"code": "smart_event_upstream_unavailable", "message": str(exc)}) from exc
     if event is None:
         raise HTTPException(status_code=404, detail="smart_event_not_found")
+    await _attach_alarm_pushes(service, event)
     # 派单弹窗按平台定义的类型枚举展示；已派单事件保留当时写入的类型。
     # 无默认分类时由本人手动选择平台告警类型。
     order_type = (
@@ -376,6 +387,7 @@ async def get_smart_event_workbench(
     event = await service.get_event(event_id)
     if event is None:
         raise HTTPException(status_code=404, detail="smart_event_not_found")
+    await _attach_alarm_pushes(service, event)
     review = None
     if event.get("review_id"):
         reviews = await asyncio.to_thread(
