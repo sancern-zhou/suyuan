@@ -1,6 +1,6 @@
 """推送告警的附图：事件时间线 + 目标污染物（含同区对比/互证污染物）时序图。
 
-用无头 Chrome 打开前端构建产物里的 ``shot.html``（与工作台同一套时间线组件），
+用无头 Chrome 打开前端构建产物里的 ``shot.html``（微信专用静态排版），
 传入事件、审核记录与证据包后分别截取事件带与小时曲线。任何失败都返回空列表，
 推送文案照常发出。
 """
@@ -72,35 +72,19 @@ def _render_sync(payload: dict, out_dir: Path, stem: str) -> list[Path]:
             )
             try:
                 context = browser.new_context(
-                    viewport={"width": 1220, "height": 1500}, device_scale_factor=2
+                    viewport={"width": 410, "height": 900}, device_scale_factor=3,
+                    timezone_id="Asia/Shanghai",
                 )
                 page = context.new_page()
                 page.set_default_timeout(RENDER_TIMEOUT_MS)
                 page.goto(server.base_url + "/shot.html")
                 page.wait_for_function("window.suyuanShotReady === true")
                 page.evaluate("(value) => window.renderSuyuanShot(value)", payload)
-                page.wait_for_selector(".sev-events")
-                # 有同区对比时打开，时序图带上同城比对/互证污染物
-                peer = page.locator("button", has_text="同区对比")
-                if peer.count() and peer.first.get_attribute("aria-pressed") == "false":
-                    peer.first.click()
-                # 推送只给目标污染物与对比/互证曲线：关掉气象走势行
-                for _ in range(6):
-                    extra = [
-                        button for button in page.locator('.sev-controls button[aria-pressed="true"]').all()
-                        if (button.inner_text() or "").strip() not in ("同区对比", "内容浮窗")
-                    ]
-                    if not extra:
-                        break
-                    extra[0].click()
-                    page.wait_for_timeout(150)
-                page.evaluate("() => (document.fonts ? document.fonts.ready.then(() => true) : true)")
-                # 等浮窗高度回填（ResizeObserver）与 ECharts 首帧动画
-                page.wait_for_timeout(1000)
+                page.wait_for_selector(".push-timeline")
                 timeline_path = out_dir / f"{stem}-timeline.png"
-                timeline_path.write_bytes(page.locator(".sev-events").screenshot())
+                timeline_path.write_bytes(page.locator(".push-timeline").screenshot())
                 written.append(timeline_path)
-                plot = page.locator(".fault-plot")
+                plot = page.locator(".push-series")
                 if plot.count():
                     series_path = out_dir / f"{stem}-series.png"
                     plot.first.screenshot(path=str(series_path))
