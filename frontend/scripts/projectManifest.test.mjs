@@ -46,7 +46,7 @@ test('jiangsu operations project exposes its dedicated operations modes', () => 
   ])
   assert.equal(config.frontend.defaultAgentMode, 'ops')
   assert.equal(config.frontend.brandName, '苏环运智')
-  assert.equal(config.frontend.brandLink, 'http://11.54.200.200:8183/#/platform/platformSelection')
+  assert.equal(config.frontend.brandLink, 'http://sdwan.suncereltd.cn:26013/#/platform/platformSelection')
   // 江苏部署决策：助手人设「苏小环」+ 默认档位自动档（yaml 键经 camelize 透传）。
   assert.equal(config.frontend.assistantName, '苏小环')
   assert.equal(config.frontend.defaultModelTier, 'auto')

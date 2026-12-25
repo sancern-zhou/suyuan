@@ -13,7 +13,8 @@ frontend:
   # 默认模型档位为自动档（7634ffa2 同批决策），配置化后共享层回落 flash。
   default_model_tier: auto
   # 点击侧边栏品牌名跳转上一级统一鉴权平台的平台选择页；留空则品牌不可点击。
-  brand_link: "http://11.54.200.200:8183/#/platform/platformSelection"
+  # 2026-12-24 外网入口复用 26013 映射（/suyuan/ 子路径）: 内网直连的 8183 IP 对公网用户不可达，改为公网域名（内网也可通）
+  brand_link: "http://sdwan.suncereltd.cn:26013/#/platform/platformSelection"
   features:
     # 2026-11-05 收敛：助手浮窗统一走 main 共享层（assistantFloating），本地 Dock 退役。
     assistant_floating: true
