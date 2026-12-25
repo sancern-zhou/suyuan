@@ -1287,6 +1287,18 @@ test('时间滑条：默认聚焦故障开始→数据恢复，事件带随缩�
   await expect(timeline.locator('.fault-node-legend')).toContainText('门禁记录')
   await expect(timeline.locator('.fault-node-legend')).toContainText('安防告警')
 
+  // 节点图例默认全部选中；取消选中「故障开始」后该类型节点（标记与浮窗）从时间轴隐藏，图例项保留可再选
+  const faultLegendItem = timeline.locator('.fault-node-legend-item').filter({ hasText: '故障开始' })
+  await expect(faultLegendItem).toHaveAttribute('aria-pressed', 'true')
+  await expect(timeline.locator('.fault-event[data-kind="fault"]')).toHaveCount(1)
+  await faultLegendItem.click()
+  await expect(faultLegendItem).toHaveAttribute('aria-pressed', 'false')
+  await expect(timeline.locator('.fault-event[data-kind="fault"]')).toHaveCount(0)
+  await expect(timeline.locator('.fault-callout[data-kind="fault"]')).toHaveCount(0)
+  await faultLegendItem.click()
+  await expect(faultLegendItem).toHaveAttribute('aria-pressed', 'true')
+  await expect(timeline.locator('.fault-event[data-kind="fault"]')).toHaveCount(1)
+
   // 图上滚轮放大：视野收窄，右侧的数据恢复被挤出事件带，故障开始仍在。
   // 关键节点浮窗展开后事件带更高，先把图滚进默认 720px 视口，保证滚轮落点可见
   await plot.scrollIntoViewIfNeeded()

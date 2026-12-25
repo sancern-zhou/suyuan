@@ -3,7 +3,7 @@ import test from 'node:test'
 import {
   OPERATION_ACTION_LABELS, SMART_EVENT_NODE_LEGEND, buildSmartEventNodes, clueTitle,
   foldClueNodes, foldPopupNodes, operationActionLabel, pollutantMeta, smartEventCallouts, smartEventChainEvents,
-  smartEventEvidenceWindow,
+  smartEventEvidenceWindow, smartEventLegend,
   smartEventGroups, smartEventMarkers, smartEventNarrative, smartEventNodeIcon, smartEventRange, smartEventReviewRange,
   smartEventTargetCodes, smartEventTracks, smartEventWindow, targetPollutant,
 } from './jiangsuSmartEventTimeline.js'
@@ -131,7 +131,6 @@ test('buildSmartEventNodes turns clues, rounds, operations, and package facts in
   assert.equal(kinds.judgment[1].title, '第 2 轮研判')
   assert.equal(kinds.judgment[1].response, '第二轮结论')
   assert.ok(kinds.judgment.every(node => node.core))
-
   // 质控不合格、仪器状态、数采告警、数据处置都在系统侧；处置沿用工单审核的 tone 语义
   assert.equal(kinds.qc[0].outcome, 'fail')
   assert.equal(kinds.qc[0].core, true)
@@ -334,6 +333,30 @@ test('node icons and legend tell every event kind apart', () => {
     ['onset', 'clue', 'recovered', 'judgment', 'push', 'order', 'submit', 'feedback', 'dispatch', 'platform'])
 })
 
+test('研判轮次的结果短词：历史轮取落库事件类型，最新轮取事件类型或结论兜底', () => {
+  const event = {
+    event_start_time: '2026-12-07T11:00:00',
+    judgment_history: [
+      { round: 1, completed_at: '2026-12-07T11:30:00', event_type: '数据异常待研判', final_response: '第一轮很长的正文' },
+    ],
+    ai_judgment: { completed_at: '2026-12-07T12:00:00', final_response: '第二轮很长的正文' },
+    ai_event_type: '疑似仪器故障',
+  }
+  const nodes = buildSmartEventNodes({ event })
+  const judgments = nodes.filter(node => node.kind === 'judgment')
+  assert.deepEqual(judgments.map(node => [node.title, node.result]), [
+    ['第 1 轮研判', '数据异常待研判'],
+    ['第 2 轮研判', '疑似仪器故障'],
+  ])
+  // 历史轮没有 event_type 时留空，不乱用当前事件类型；最新轮可以从事件结论的 event_type 兜底
+  const fallback = buildSmartEventNodes({
+    event: { ...event, ai_event_type: '', judgment_history: [{ round: 1, completed_at: '2026-12-07T11:30:00' }] },
+    review: { sections: [{ title: '事件结论', fields: [{ key: 'event_type', value: '合规运维核查' }] }] },
+  })
+  assert.deepEqual(fallback.filter(node => node.kind === 'judgment').map(node => node.result),
+    ['', '合规运维核查'])
+})
+
 test('推送告警与运维故障单：建单、提交处理各成节点，群名与送达状态进摘要', () => {
   const event = {
     event_start_time: '2026-12-07T11:00:00',
@@ -377,6 +400,13 @@ test('推送告警与运维故障单：建单、提交处理各成节点，群�
   const markers = smartEventMarkers(nodes, smartEventRange(event, nodes), 900)
   const kinds = markers.list.flatMap(group => (group.kind ? [group.kind] : group.nodes.map(node => smartEventNodeIcon(node).kind)))
   for (const kind of ['push', 'order', 'submit']) assert.ok(kinds.includes(kind), kind)
+  // 推送告警浮窗：标题与时间同一行，摘要（群名与送达状态）仍保留
+  const pushCallouts = smartEventCallouts(markers, smartEventRange(event, nodes), 900)
+    .list.filter(item => item.kind === 'push')
+  assert.equal(pushCallouts.length, 3)
+  assert.ok(pushCallouts.every(item => item.inlineTime && item.title === '推送告警'))
+  assert.ok(pushCallouts.some(item => item.text.includes('已发送 · 合并 2 条')))
+  assert.ok(pushCallouts.some(item => item.text.includes('研判未成功，发的是告警原文')))
 })
 
 test('structured narrative synthesizes chain nodes for timed fields and keeps the rest', () => {
@@ -535,7 +565,7 @@ test('smartEventCallouts：关键标记各出一条内容浮窗（AI 解读、�
   const doors = [1, 2].map(index => ({ id: `door:${index}`, kind: 'door', at: at(`09:0${index + 2}:00`), title: `王五 ${index === 1 ? '入' : '出'}`, doorName: '站房门', eventType: '正常' }))
   const dispatch = { id: 'operation:1', kind: 'operation', action: 'dispatch_order', at: at('09:05:00'), title: '派单处置', summary: '派单处置：靖江监测站智能事件处置工单', who: '审核员' }
   const platform = { id: 'operation:2', kind: 'operation', action: 'platform_dispatch', at: at('09:06:00'), title: '平台工单创建', summary: '平台告警工单已创建：IF2612070001' }
-  const judgment = { id: 'judgment:1', kind: 'judgment', at: at('11:00:00'), title: '第 1 轮研判', response: '综合判断为合规运维。\n依据：门禁记录与抓拍都在场。' }
+  const judgment = { id: 'judgment:1', kind: 'judgment', at: at('11:00:00'), title: '第 1 轮研判', response: '综合判断为合规运维。\n依据：门禁记录与抓拍都在场。', result: '合规运维核查' }
 
   const markers = smartEventMarkers([mutation, clue, onset, ...videos, ...doors, dispatch, platform, judgment], range, 700)
   const narrative = { [onset.id]: { title: '异常开始', text: '09:00 起 PM2.5 小时值降到 1μg/m³，采样流量同步偏低。' } }
@@ -553,9 +583,9 @@ test('smartEventCallouts：关键标记各出一条内容浮窗（AI 解读、�
   const single = smartEventCallouts(smartEventMarkers([clue, coded], range, 700), range, 700, {})
   const singleDoor = single.list.find(item => item.kind === 'door')
   assert.deepEqual([singleDoor.title, singleDoor.text], ['赵六', '站房门'])
-  // 派单处置与平台工单只给标题，不再带「…工单 · 操作人」这类摘要
-  assert.deepEqual([byKind.dispatch.text, byKind.platform.text, byKind.judgment.text],
-    ['', '', '综合判断为合规运维。 依据：门禁记录与抓拍都在场。'])
+  // 派单处置与平台工单只给标题，不再带「…工单 · 操作人」这类摘要；研判只给结果短词，标题与时间同一行
+  assert.deepEqual([byKind.dispatch.text, byKind.platform.text, byKind.judgment.text, byKind.judgment.inlineTime],
+    ['', '', '合规运维核查', true])
   for (const item of callouts.list) assert.equal(item.fromX, item.toX)
   // 浮窗都在标记带外侧，两两不相交（首选侧同层被占时会翻到对侧或叠到更外一层）
   assert.ok(byKind.onset.top + byKind.onset.height <= callouts.axisTop - markers.above * 22)
@@ -569,9 +599,13 @@ test('smartEventCallouts：关键标记各出一条内容浮窗（AI 解读、�
   const bare = smartEventCallouts(smartEventMarkers([mutation, clue], range, 700), range, 700, narrative)
   assert.deepEqual([bare.list, bare.height], [[], 20])
 
-  // 最新一轮研判有结构化结论：浮窗直接给「事件类型；数据影响；等级」；同一簇的旧轮次也保留全文
-  const rounds = [1, 2].map(round => ({ id: `judgment:${round}`, kind: 'judgment', at: at(`11:0${round}:00`), title: `第 ${round} 轮研判`, response: `第${round}轮正文。` }))
-  rounds[0].response = '完整正文'.repeat(40)
+  // 研判只给结果短词：历史轮取节点落库的事件类型，最新轮缺事件类型时从「事件结论」的 event_type 兜底；
+  // 不展示研判正文，标题与时间同一行
+  const rounds = [1, 2].map(round => ({
+    id: `judgment:${round}`, kind: 'judgment', at: at(`11:0${round}:00`), title: `第 ${round} 轮研判`,
+    response: `第${round}轮正文。`,
+  }))
+  rounds[0].result = '数据异常待研判'
   const mergedMarkers = smartEventMarkers([mutation, clue, onset, ...rounds], range, 700)
   const full = smartEventNarrative([{ title: '事件结论', fields: [
     { key: 'event_type', label: '类型', value: '合规运维' },
@@ -579,16 +613,33 @@ test('smartEventCallouts：关键标记各出一条内容浮窗（AI 解读、�
   ] }], rounds)
   const judgments = smartEventCallouts(mergedMarkers, range, 700, full).list.filter(item => item.kind === 'judgment')
   assert.equal(judgments.length, 2)
-  assert.equal(judgments[0].text, rounds[0].response)
+  assert.deepEqual(judgments.map(item => item.text), ['数据异常待研判', '合规运维'])
+  assert.ok(judgments.every(item => item.inlineTime && item.title.startsWith('第 ')))
   const mergedJudgment = judgments[1]
   assert.deepEqual(
-    [mergedJudgment.count, mergedJudgment.lead.id, mergedJudgment.title, mergedJudgment.text],
-    [1, 'judgment:2', '第 2 轮研判', '事件类型：合规运维；数据影响：无；等级：P3'],
+    [mergedJudgment.count, mergedJudgment.lead.id, mergedJudgment.title],
+    [1, 'judgment:2', '第 2 轮研判'],
   )
-  // 没有「事件结论」区块（存量记录）：保留每轮正文
+  // 没有「事件结论」区块且历史轮缺事件类型：仍给一个短词，不回退到研判正文
   const legacyJudgment = smartEventCallouts(mergedMarkers, range, 700, { byNode: { 'judgment:2': { title: '第 2 轮研判', text: '解读' } } })
     .list.find(item => item.lead.id === 'judgment:2')
-  assert.equal(legacyJudgment.text, '第2轮正文。')
+  assert.equal(legacyJudgment.text, '已研判')
+})
+
+test('smartEventLegend lists present node kinds in a stable order for the toggleable legend', () => {
+  const at = new Date('2026-12-07T09:00:00').getTime()
+  const legend = smartEventLegend([
+    { id: 'judgment:1', kind: 'judgment', at },
+    { id: 'door:1', kind: 'door', at, title: '王五 入' },
+    { id: 'video:1', kind: 'video', at, title: '人脸抓拍告警 · 站房内', eventTypeLabel: '人脸抓拍告警' },
+    { id: 'clue:1', kind: 'clue', at, title: '告警线索' },
+    { id: `chain:onset:${at}`, kind: 'chain', at },
+    { id: 'judgment:2', kind: 'judgment', at: at + 1000, title: '第 2 轮研判' },
+  ])
+  assert.deepEqual(legend.map(item => [item.kind, item.label]), [
+    ['onset', '异常开始'], ['clue', '告警线索'], ['judgment', 'AI 研判'], ['video', '安防告警'], ['door', '门禁记录'],
+  ])
+  assert.deepEqual(smartEventLegend([]), [])
 })
 
 test('timeline range covers the evidence natural day; ongoing days clip at now', () => {

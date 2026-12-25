@@ -37,11 +37,20 @@
         >
           <div ref="eventBand" class="fault-events" :style="{ paddingInline: `${LEFT}px ${rightPad}px` }">
             <div class="fault-event-legend">
-              <!-- 节点图例：不同节点不同图标与颜色，不点开也能认出类型 -->
-              <span class="fault-node-legend" aria-label="节点图例">
-                <span v-for="item in nodeLegend" :key="item.kind" class="fault-node-legend-item">
+              <!-- 节点图例：不同节点不同图标与颜色，不点开也能认出类型；点击图例切换该类型节点显示/隐藏，默认全部选中 -->
+              <span class="fault-node-legend" aria-label="节点图例" role="group">
+                <button
+                  v-for="item in nodeLegend"
+                  :key="item.kind"
+                  type="button"
+                  class="fault-node-legend-item"
+                  :class="{ 'is-hidden': !kindVisible(item.kind) }"
+                  :aria-pressed="kindVisible(item.kind)"
+                  :aria-label="`${item.short}：${kindVisible(item.kind) ? '显示中，点击隐藏' : '已隐藏，点击显示'}`"
+                  @click="toggleNodeKind(item.kind)"
+                >
                   <NodeIcon :icon="item.icon" :kind="item.kind" icon-class="fault-event-icon"/>{{ item.short }}
-                </span>
+                </button>
               </span>
               <!-- 取证窗口外的主干流转节点（复核、办结多发生在窗口之后）：时间轴画不到，列在标题行里，
                    悬停与固定和带上的节点一样带 AI 解读 -->
@@ -424,6 +433,18 @@ const events = computed(() => {
     : base
   return [...merged, ...props.chainNodes].sort((left, right) => left.at - right.at)
 })
+// 节点图例开关：默认全部选中；取消选中时该类型节点从时间轴（标记、浮窗、标题行与窗口外清单）隐藏，图例项保留可再选。
+const hiddenNodeKinds = ref(new Set())
+const iconOf = faultNodeIcon
+const kindVisible = kind => !hiddenNodeKinds.value.has(kind)
+const visibleEvents = computed(() => events.value.filter(node => kindVisible(iconOf(node).kind)))
+const toggleNodeKind = kind => {
+  const next = new Set(hiddenNodeKinds.value)
+  if (next.has(kind)) next.delete(kind)
+  else next.add(kind)
+  hiddenNodeKinds.value = next
+  closeEvidence()
+}
 const evidenceWindow = computed(() => {
   const start = toTime(props.entry.window_start)
   const end = toTime(props.entry.window_end)
@@ -470,9 +491,9 @@ const pendingImpacts = computed(() => impacts.value.filter(item => (item.exclusi
 const isOutside = node => node.at < range.value.start || node.at > range.value.end
 // 取证窗口外的主干流转节点：真实工单的运维单位复核多发生在取证窗口（2~3 天）之后，时间轴画不到，
 // 但它们是脉络的一环，列在事件带标题行里；「更多事件」的窗口外清单不再重复列它们
-const tailEvents = computed(() => range.value ? events.value.filter(node => node.core && node.kind === 'process' && isOutside(node)) : [])
+const tailEvents = computed(() => range.value ? visibleEvents.value.filter(node => node.core && node.kind === 'process' && isOutside(node)) : [])
 const tailIds = computed(() => new Set(tailEvents.value.map(node => node.id)))
-const hasMoreEvents = computed(() => range.value && events.value.some(node => (!node.core || isOutside(node)) && !tailIds.value.has(node.id)))
+const hasMoreEvents = computed(() => range.value && visibleEvents.value.some(node => (!node.core || isOutside(node)) && !tailIds.value.has(node.id)))
 // 事件带只画当前视野内的事件：随时间滑条缩放，取证窗口外的核心流转节点仍由 tail 标签承担。
 // 挨近的节点先并成簇，簇里的关键节点（故障开始、数据恢复、安防告警、门禁、工单流转）再摊开成独立标记、
 // 上下错行（轴线上方是数据与线索，下方是人在现场与处置），不点开就能逐个看到；质控/告警留成簇标记。
@@ -482,7 +503,7 @@ const NO_MARKERS = Object.freeze({ list: [], above: 0, below: 0 })
 const plotWidth = computed(() => Math.max(0, width.value - LEFT - rightPad.value))
 const ready = computed(() => range.value && plotWidth.value > 0)
 const eventMarkers = computed(() => (ready.value
-  ? faultEventMarkers(events.value.filter(node => node.core || showEvents.value), viewRange.value, plotWidth.value)
+  ? faultEventMarkers(visibleEvents.value.filter(node => node.core || showEvents.value), viewRange.value, plotWidth.value)
   : NO_MARKERS))
 const NO_CALLOUTS = Object.freeze({ list: [], above: 0, below: 0, axisTop: 0, height: 20, dropped: [] })
 // 内容浮窗默认摊开；关掉时只按标记带排高度（layoutCallouts 不给浮窗就是这个结果）
@@ -505,11 +526,10 @@ const stemOf = row => (row < 0 ? `${-row * MARKER_ROW - 11}px` : `${row * MARKER
 const calloutLabel = item => [
   fmtDayClock(item.at), item.title, item.text, item.count > 1 ? `共 ${item.count} 条` : '', '查看详情',
 ].filter(Boolean).join(' ')
-const outsideEvents = computed(() => range.value ? events.value.filter(node => isOutside(node) && !tailIds.value.has(node.id)) : [])
+const outsideEvents = computed(() => range.value ? visibleEvents.value.filter(node => isOutside(node) && !tailIds.value.has(node.id)) : [])
 const tailGroup = node => ({ id: `tail:${node.id}`, nodes: [node], lead: node, at: node.at })
 const tailLabel = node => [fmtDayClock(node.at), displayTitle(node), node.resultText].filter(Boolean).join(' ')
 // 节点分类图标与图例：不点开浮窗也能认出节点类型
-const iconOf = faultNodeIcon
 const nodeLegend = FAULT_NODE_LEGEND
 const displayTitle = faultDisplayTitle
 const rowHeight = computed(() => {
@@ -760,7 +780,7 @@ function pointAtPointer(event) {
   const rounded = Math.round((start + (x / plotWidth) * (end - start)) / HOUR) * HOUR
   return hourPoint(Math.min(last, Math.max(first, rounded)), yAt(event))
 }
-const hourPoint = (at, y = 76) => ({ at, nodes: events.value.filter(node => node.at === at), y })
+const hourPoint = (at, y = 76) => ({ at, nodes: visibleEvents.value.filter(node => node.at === at), y })
 function onPointerMove(event) {
   if (event.pointerType === 'touch' || event.target.closest('[data-evidence-point], .fault-callout') || !event.target.closest('.fault-plot, .fault-event-track')) return
   const point = pointAtPointer(event)
@@ -894,6 +914,7 @@ watch(() => props.entry?.working_order_code, () => {
   closeEvidence()
   clearVideoImages()
   previewImageUrl.value = ''
+  hiddenNodeKinds.value = new Set()
 }, { flush: 'sync' })
 onBeforeUnmount(() => {
   document.removeEventListener('keydown', dismissHoverOutside)
@@ -1047,9 +1068,23 @@ button.is-marked { outline: 3px solid #d97706; outline-offset: 2px; }
 }
 .fault-callout-time { display: block; margin-top: 2px; color: var(--text-3); font-size: 11px; font-variant-numeric: tabular-nums; }
 .fault-callout:hover, .fault-callout:focus-visible { border-color: currentColor; box-shadow: 0 0 0 2px #d8e8f9; }
-/* 图例：事件带标题行左侧，图标+简称 */
+/* 图例：事件带标题行左侧，图标+简称；点击切换对应类型节点显示/隐藏，默认全部选中 */
 .fault-node-legend { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
-.fault-node-legend-item { display: inline-flex; align-items: center; gap: 3px; color: var(--text-3); white-space: nowrap; }
+.fault-event-legend .fault-node-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-3);
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.fault-event-legend .fault-node-legend-item:hover { color: var(--text-1); text-decoration: none; }
+.fault-event-legend .fault-node-legend-item:focus-visible { outline: 2px solid #256da9; outline-offset: 1px; border-radius: 2px; }
+.fault-event-legend .fault-node-legend-item.is-hidden { opacity: .42; text-decoration: line-through; }
 .fault-node-legend-item .fault-event-icon { width: 11px; height: 11px; }
 .fault-event.is-fail { color: #aa3730; border-color: #e7b6ad; background: #fff1ee; }
 .fault-event:hover, .fault-event.is-active, .fault-event:focus-visible { border-color: currentColor; box-shadow: 0 0 0 2px #d8e8f9; }

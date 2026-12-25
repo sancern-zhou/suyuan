@@ -152,8 +152,13 @@ test('详情两栏：左栏事件档案、右栏事件带与目标污染物曲�
   // 已有浮窗的节点不在标题行重复列：异常开始和最新研判直接看内容
   await expect(timeline.locator('.sev-node-legend-item').filter({ hasText: '异常开始' })).toHaveCount(0)
   await expect(timeline.locator('.sev-callout[data-kind="onset"]')).toContainText('异常开始')
-  await expect(timeline.locator('.sev-callout[data-kind="judgment"]')).toContainText('第 1 轮研判')
-  await expect(timeline.locator('.sev-callout[data-kind="judgment"]')).toContainText('事件类型：数据异常；数据影响：无数据影响；等级：P3')
+  const judgmentCallout = timeline.locator('.sev-callout[data-kind="judgment"]')
+  await expect(judgmentCallout).toContainText('第 1 轮研判')
+  // 研判浮窗只给结果短词（事件类型），标题与时间同一行，不再铺结构化结论
+  await expect(judgmentCallout).toContainText('数据异常')
+  await expect(judgmentCallout.locator('strong .sev-callout-time')).toContainText('12-04 11:00')
+  await expect(judgmentCallout).not.toContainText('事件类型：')
+  await expect(judgmentCallout).not.toContainText('判定为仪器采样故障')
   // 异常开始与线索各自成标记：09:00 的触发线索与 10:00 的线索各一个，不再被异常开始盖住
   await expect(timeline.locator('.sev-event[data-kind="onset"]')).toHaveCount(1)
   await expect(timeline.locator('.sev-event[data-kind="clue"]')).toHaveCount(2)
@@ -301,9 +306,11 @@ test('合并节点：关键节点各有标记与内容浮窗，上下分行、�
   await expect(cards).toHaveCount(6)
   await expect(timeline.locator('.sev-callout-lines line')).toHaveCount(6)
   await expect(callout('onset')).toContainText('09:00 起 PM2.5 小时值降到 1μg/m³，采样流量同步偏低。')
-  // 研判浮窗给最新一轮的结构化结论，不是研判正文的开头
+  // 研判浮窗给结果短词与同一行的标题/时间，不是研判正文或结构化结论全文
   await expect(callout('judgment')).toContainText('第 1 轮研判')
-  await expect(callout('judgment')).toContainText('事件类型：数据异常；数据影响：无数据影响；等级：P3')
+  await expect(callout('judgment')).toContainText('数据异常')
+  await expect(callout('judgment').locator('strong .sev-callout-time')).toContainText('12-04 11:00')
+  await expect(callout('judgment')).not.toContainText('事件类型：')
   await expect(callout('judgment')).not.toContainText('判定为仪器采样故障')
   // 成串的抓拍并成一条：标题带条数、正文点开看抓拍，卡片本身不带图；门禁给人员与方向；派单只给标题
   await expect(callout('video')).toContainText('人脸抓拍告警')
@@ -398,7 +405,7 @@ test('合并节点：关键节点各有标记与内容浮窗，上下分行、�
   await expect(cards).toHaveCount(6)
 
   // 存量研判没有「异常开始」：这一簇换成安防告警落在轴线，门禁/派单在下方，线索簇在上方；
-  // 无结构化结论时，研判浮窗仍可显示原始意见摘要
+  // 存量研判浮窗仍给事件类型短词，不展示研判正文
   const legacy = { ...reviewOf, sections: [] }
   await mountDetail(page, { event: crowded, review: legacy })
   const security = markers('video')
@@ -411,11 +418,86 @@ test('合并节点：关键节点各有标记与内容浮窗，上下分行、�
   await expect(markers('onset')).toHaveCount(0)
   await expect(callout('onset')).toHaveCount(0)
   await expect(cards).toHaveCount(5)
-  await expect(callout('judgment')).toContainText('判定为仪器采样故障')
+  await expect(callout('judgment')).toContainText('数据异常')
+  await expect(callout('judgment')).not.toContainText('判定为仪器采样故障')
   await expect(markers('acquisition').locator('.sev-event-count')).toHaveText('2')
   await expect(band).toHaveCount(7)
   await page.screenshot({ path: testInfo.outputPath('merged-cluster-video.png') })
   expect(errors).toEqual([])
+})
+
+test('推送告警与各轮研判：标题与时间同一行，研判只展示结果短词', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const roundsEvent = {
+    ...baseEvent,
+    ai_event_type: '合规运维核查',
+    alarm_pushes: [
+      { message_id: 'wx-1', queued_at: '2026-12-04T09:30:00', group: '江苏苏力', delivery: 'sent', count: 1, judgment: 'success' },
+    ],
+    judgment_history: [
+      { round: 1, completed_at: '2026-12-04T10:20:00', event_type: '数据异常待研判', final_response: '第一轮完整研判正文不应上轴。' },
+      { round: 2, completed_at: '2026-12-04T10:40:00', event_type: '疑似仪器故障', final_response: '第二轮完整研判正文不应上轴。' },
+    ],
+    ai_judgment: { final_response: '最新一轮完整研判正文不应上轴。', completed_at: '2026-12-04T11:00:00' },
+  }
+  await mountDetail(page, { event: roundsEvent })
+  const timeline = page.getByRole('region', { name: '事件脉络', exact: true })
+  const card = kind => timeline.locator(`.sev-event-track > .sev-callout[data-kind="${kind}"]`)
+
+  // 推送告警：标题与时间都在标题行，摘要（送达状态）仍在下面
+  const push = card('push')
+  await expect(push).toHaveCount(1)
+  await expect(push.locator('strong .sev-callout-title')).toHaveText('推送告警')
+  await expect(push.locator('strong .sev-callout-time')).toContainText('12-04 09:30')
+  await expect(push.locator('p')).toContainText('已发送')
+
+  // 各轮研判：逐轮一条，标题与时间在同一行；不展示完整研判正文，只给结果短词
+  const judgments = card('judgment')
+  await expect(judgments).toHaveCount(3)
+  const rows = await judgments.evaluateAll(list => list.map(el => ({
+    title: el.querySelector('strong .sev-callout-title')?.textContent,
+    time: el.querySelector('strong .sev-callout-time')?.textContent,
+    result: el.querySelector('p')?.textContent,
+  })))
+  expect(rows).toEqual([
+    { title: '第 1 轮研判', time: '12-04 10:20', result: '数据异常待研判' },
+    { title: '第 2 轮研判', time: '12-04 10:40', result: '疑似仪器故障' },
+    { title: '第 3 轮研判', time: '12-04 11:00', result: '合规运维核查' },
+  ])
+  await expect(timeline).not.toContainText('完整研判正文不应上轴')
+  await expect(timeline).not.toContainText('事件类型：')
+
+  // 标题与时间实际在同一行：顶边对齐且时间在标题右侧
+  for (const locator of [push, judgments.first()]) {
+    const boxes = await locator.evaluate(el => {
+      const title = el.querySelector('strong .sev-callout-title').getBoundingClientRect()
+      const time = el.querySelector('strong .sev-callout-time').getBoundingClientRect()
+      return { titleTop: title.top, timeTop: time.top, titleRight: title.right, timeLeft: time.left }
+    })
+    expect(Math.abs(boxes.titleTop - boxes.timeTop)).toBeLessThan(6)
+    expect(boxes.timeLeft).toBeGreaterThanOrEqual(boxes.titleRight - 0.5)
+  }
+
+  // 节点图例默认全部选中；取消选中某类型后，该类型节点与浮窗从时间轴隐藏，图例项保留可再选
+  const typeLegend = timeline.locator('.sev-type-legend-item')
+  const judgmentLegend = typeLegend.filter({ hasText: 'AI 研判' })
+  const pushLegend = typeLegend.filter({ hasText: '推送告警' })
+  await expect(judgmentLegend).toHaveAttribute('aria-pressed', 'true')
+  await expect(pushLegend).toHaveAttribute('aria-pressed', 'true')
+  await judgmentLegend.click()
+  await expect(judgmentLegend).toHaveAttribute('aria-pressed', 'false')
+  await expect(judgments).toHaveCount(0)
+  await expect(timeline.locator('.sev-event[data-kind="judgment"]')).toHaveCount(0)
+  await expect(push).toHaveCount(1)
+  await judgmentLegend.click()
+  await expect(judgmentLegend).toHaveAttribute('aria-pressed', 'true')
+  await expect(judgments).toHaveCount(3)
+  await pushLegend.click()
+  await expect(pushLegend).toHaveAttribute('aria-pressed', 'false')
+  await expect(push).toHaveCount(0)
+  await pushLegend.click()
+  await expect(pushLegend).toHaveAttribute('aria-pressed', 'true')
+  await expect(push).toHaveCount(1)
 })
 
 test('已派单事件：左栏显示平台工单信息与流转记录，不再显示待派发工单', async ({ page }) => {

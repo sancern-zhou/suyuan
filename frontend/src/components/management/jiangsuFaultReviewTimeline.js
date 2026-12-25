@@ -853,12 +853,13 @@ export const CALLOUT_TEXT_WIDTH = 200
 export const CALLOUT_IMAGE_WIDTH = 150
 const CALLOUT_IMAGE_HEIGHT = 62
 
-// 浮窗的尺寸（与组件样式里的内边距、行高一致，布局按它排行高）；标题下固定一行节点时间（约 18px）
-export function calloutSize({ text = '', image = null } = {}) {
+// 浮窗的尺寸（与组件样式里的内边距、行高一致，布局按它排行高）；标题下固定一行节点时间（约 18px），
+// 时间与标题同一行（inlineTime）时不再占这一行。
+export function calloutSize({ text = '', image = null, inlineTime = false } = {}) {
   const width = image ? CALLOUT_IMAGE_WIDTH : CALLOUT_TEXT_WIDTH
   const textWidth = [...String(text)].reduce((sum, char) => sum + (char.charCodeAt(0) > 0x7f ? 12 : 6.5), 0)
   const lines = text ? Math.ceil(textWidth / (width - 16)) : 0
-  return { width, height: 12 + 16 + 18 + (image ? CALLOUT_IMAGE_HEIGHT + 2 : 0) + (text ? lines * 16 + 2 : 0) }
+  return { width, height: 12 + 16 + (inlineTime ? 0 : 18) + (image ? CALLOUT_IMAGE_HEIGHT + 2 : 0) + (text ? lines * 16 + 2 : 0) }
 }
 
 // 成串的门禁/抓拍在浮窗上的文字：一条带条数，单条给地点/相机

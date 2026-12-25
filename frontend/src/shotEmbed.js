@@ -6,7 +6,7 @@ const payload = shallowRef(null)
 createApp({
   setup: () => () => payload.value ? h(JiangsuSmartEventPush, payload.value) : null,
 }).mount('#app')
-document.body.style.cssText = 'margin:0;background:white;font-family:"Microsoft YaHei","Noto Sans CJK SC",sans-serif'
+document.body.style.cssText = 'margin:0;background:#fff;color:#333;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei","Helvetica Neue",Helvetica,Arial,sans-serif'
 window.renderSuyuanShot = async value => {
   payload.value = value
   await nextTick()

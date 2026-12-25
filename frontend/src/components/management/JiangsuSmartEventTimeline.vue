@@ -37,6 +37,21 @@
           @blur.self="deferClose"
         >
           <div ref="eventBand" class="sev-events" :style="{ paddingInline: `${LEFT}px ${rightPad}px` }">
+            <div v-if="nodeLegend.length" class="sev-type-legend" role="group" aria-label="节点图例">
+              <button
+                v-for="item in nodeLegend"
+                :key="item.kind"
+                type="button"
+                class="sev-type-legend-item"
+                :class="{ 'is-hidden': !isNodeKindVisible(item.kind) }"
+                :aria-pressed="isNodeKindVisible(item.kind)"
+                :aria-label="`${item.label}：${isNodeKindVisible(item.kind) ? '显示中，点击隐藏' : '已隐藏，点击显示'}`"
+                @click="toggleNodeKind(item.kind)"
+              >
+                <NodeIcon :icon="item.icon" :kind="item.kind"/>
+                {{ item.label }}
+              </button>
+            </div>
             <div class="sev-event-legend">
               <span v-if="keyEvents.length" class="sev-node-legend" aria-label="其他关键节点">
                 <strong>关键节点</strong>
@@ -86,7 +101,7 @@
                 :key="item.id"
                 type="button"
                 class="sev-callout"
-                :class="`is-${item.side}`"
+                :class="[`is-${item.side}`, { 'is-inline-time': item.inlineTime }]"
                 :style="{ left: `${item.left}px`, top: `${item.top}px`, width: `${item.width}px` }"
                 :data-kind="item.kind"
                 :aria-label="calloutLabel(item)"
@@ -96,9 +111,10 @@
                   <NodeIcon :icon="iconOf(item.lead).icon" :kind="item.kind"/>
                   <span class="sev-callout-title">{{ item.title }}</span>
                   <span v-if="item.count > 1" class="sev-callout-count">×{{ item.count }}</span>
+                  <time v-if="item.inlineTime" class="sev-callout-time">{{ fmtDayClock(item.at) }}</time>
                 </strong>
-                <time class="sev-callout-time">{{ fmtDayClock(item.at) }}</time>
-                <p v-if="item.text">{{ item.text }}</p>
+                <time v-if="!item.inlineTime" class="sev-callout-time">{{ fmtDayClock(item.at) }}</time>
+                <p v-if="item.text" :class="{ 'sev-callout-result': item.kind === 'judgment' }">{{ item.text }}</p>
               </button>
               <button
                 v-for="group in eventMarkers.list"
@@ -278,6 +294,7 @@ import {
   smartEventCallouts,
   smartEventChainEvents,
   smartEventEvidenceWindow,
+  smartEventLegend,
   smartEventMarkers,
   smartEventNarrative,
   smartEventNodeIcon,
@@ -335,6 +352,18 @@ const nodes = computed(() => buildSmartEventNodes({
 const clock = ref(Date.now())
 const narrative = computed(() => smartEventNarrative(props.review?.sections || [], nodes.value))
 const events = computed(() => smartEventChainEvents(nodes.value, narrative.value))
+// 节点图例开关：默认全部选中；取消选中时该类型节点从时间轴（标记、浮窗、标题行与窗口外清单）隐藏，图例项保留可再选。
+const hiddenNodeKinds = ref(new Set())
+const isNodeKindVisible = kind => !hiddenNodeKinds.value.has(kind)
+const visibleEvents = computed(() => events.value.filter(node => isNodeKindVisible(smartEventNodeIcon(node).kind)))
+const nodeLegend = computed(() => smartEventLegend(events.value.filter(node => node.core)))
+const toggleNodeKind = kind => {
+  const next = new Set(hiddenNodeKinds.value)
+  if (next.has(kind)) next.delete(kind)
+  else next.add(kind)
+  hiddenNodeKinds.value = next
+  closeEvidence()
+}
 const range = computed(() => smartEventReviewRange(props.event, props.evidencePackage, events.value, clock.value))
 const window = computed(() => smartEventEvidenceWindow(props.event, props.evidencePackage))
 const targets = computed(() => smartEventTargetCodes(props.event, props.evidencePackage))
@@ -382,9 +411,9 @@ const rowHeight = computed(() => {
 const ratioOf = at => Math.min(1, Math.max(0, (at - viewRange.value.start) / (viewRange.value.end - viewRange.value.start)))
 const isOutside = node => !range.value || node.at < range.value.start || node.at > range.value.end
 // 事件时段外的核心节点：时间轴画不到，列在事件带标题行里；「更多事件」清单不再重复列它们
-const tailEvents = computed(() => events.value.filter(node => node.core && (node.kind !== 'clue' || node.trigger) && isOutside(node)))
-const outsideEvents = computed(() => events.value.filter(node => !node.core && isOutside(node)))
-const hasMoreEvents = computed(() => events.value.some(node => !node.core))
+const tailEvents = computed(() => visibleEvents.value.filter(node => node.core && (node.kind !== 'clue' || node.trigger) && isOutside(node)))
+const outsideEvents = computed(() => visibleEvents.value.filter(node => !node.core && isOutside(node)))
+const hasMoreEvents = computed(() => visibleEvents.value.some(node => !node.core))
 // 事件带只画当前视野内的核心节点；其余节点由「更多事件」控制。
 // 挨近的节点先并成簇，簇里的关键节点（异常开始、数据恢复、安防告警、门禁、派单等）再摊开成独立标记、
 // 上下错行（轴线上方是系统与数据，下方是人在现场与处置），不点开就能逐个看到；线索类留成簇标记。
@@ -393,7 +422,7 @@ const NO_MARKERS = Object.freeze({ list: [], above: 0, below: 0 })
 // 首帧宽度还没量出来时不出标记与浮窗（否则会按 1px 宽排版、连线的 viewBox 还会是负数）
 const plotWidth = computed(() => Math.max(0, width.value - LEFT - rightPad.value))
 const eventMarkers = computed(() => range.value && plotWidth.value > 0
-  ? smartEventMarkers(events.value.filter(node => (node.core || showEvents.value) && !isOutside(node)), viewRange.value, plotWidth.value)
+  ? smartEventMarkers(visibleEvents.value.filter(node => (node.core || showEvents.value) && !isOutside(node)), viewRange.value, plotWidth.value)
   : NO_MARKERS)
 const NO_CALLOUTS = Object.freeze({ list: [], above: 0, below: 0, axisTop: 0, height: 20, dropped: [] })
 // 内容浮窗默认摊开；关掉时只按标记带排高度（layoutCallouts 不给浮窗就是这个结果）
@@ -407,7 +436,7 @@ const callouts = computed(() => {
 })
 // 浮窗展开时，标题行只留触发线索和因空间不足未出浮窗的关键节点；仪器/数采类不再逐条平铺
 const keyEvents = computed(() => {
-  const core = events.value.filter(node => node.core && (node.kind !== 'clue' || node.trigger) && !isOutside(node))
+  const core = visibleEvents.value.filter(node => node.core && (node.kind !== 'clue' || node.trigger) && !isOutside(node))
   if (!showCallouts.value) return core
   const dropped = new Set(callouts.value.dropped)
   return core.filter(node => node.trigger || dropped.has(node.id))
@@ -638,7 +667,7 @@ const pinTail = (node, event) => {
   pin(tailPoint(node, event), event.currentTarget)
 }
 
-const hourPoint = (at, y = 76) => ({ at, nodes: events.value.filter(node => node.at === at), y })
+const hourPoint = (at, y = 76) => ({ at, nodes: visibleEvents.value.filter(node => node.at === at), y })
 function pointAtPointer(event) {
   const plotWidth = width.value - LEFT - rightPad.value
   if (!stage.value || !range.value || plotWidth <= 0) return null
@@ -717,6 +746,7 @@ watch(() => props.event?.event_id, () => {
   closeEvidence()
   clearVideoImages()
   previewImageUrl.value = ''
+  hiddenNodeKinds.value = new Set()
 }, { flush: 'sync' })
 onBeforeUnmount(() => {
   document.removeEventListener('keydown', dismissHoverOutside)
@@ -762,6 +792,12 @@ button.is-marked { outline: 3px solid #d97706; outline-offset: 2px; }
 .sev-stage { position: relative; min-height: 100%; }
 .sev-stage:focus-visible { outline: 2px solid #256da9; outline-offset: -3px; }
 .sev-events { position: relative; min-height: 48px; padding-block: 5px 9px; }
+.sev-type-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding-bottom: 4px; color: var(--text-3); font-size: 11px; }
+.sev-type-legend-item { display: inline-flex; align-items: center; gap: 3px; padding: 0; border: 0; background: none; color: inherit; font: inherit; white-space: nowrap; cursor: pointer; }
+.sev-type-legend-item .sev-event-icon { width: 11px; height: 11px; }
+.sev-type-legend-item:hover { color: var(--text-1); }
+.sev-type-legend-item:focus-visible { outline: 2px solid #256da9; outline-offset: 1px; border-radius: 2px; }
+.sev-type-legend-item.is-hidden { opacity: .42; text-decoration: line-through; }
 .sev-event-legend { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 18px; padding-bottom: 5px; color: var(--text-3); font-size: 11px; }
 .sev-event-legend button { border: 0; padding: 0; background: none; color: #285d94; font: inherit; cursor: pointer; }
 .sev-event-legend button:hover { text-decoration: underline; }
@@ -838,8 +874,10 @@ button.is-marked { outline: 3px solid #d97706; outline-offset: 2px; }
   cursor: pointer;
 }
 .sev-callout > strong { display: flex; flex: none; align-items: center; gap: 4px; min-width: 0; white-space: normal; }
+.sev-callout.is-inline-time > strong { flex-wrap: nowrap; }
 .sev-callout > strong .sev-event-icon { width: 13px; height: 13px; flex: none; }
 .sev-callout-title { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; color: var(--text-1); }
+.sev-callout.is-inline-time .sev-callout-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sev-callout-count { flex: none; font-weight: 600; }
 .sev-callout > p {
   margin: 0;
@@ -847,7 +885,9 @@ button.is-marked { outline: 3px solid #d97706; outline-offset: 2px; }
   white-space: normal;
   overflow-wrap: anywhere;
 }
+.sev-callout > p.sev-callout-result { color: var(--tone, var(--text-1)); font-weight: 600; }
 .sev-callout-time { display: block; margin-top: 2px; color: var(--text-3); font-size: 11px; font-variant-numeric: tabular-nums; }
+.sev-callout.is-inline-time .sev-callout-time { flex: none; margin-top: 0; white-space: nowrap; }
 .sev-callout:hover, .sev-callout:focus-visible { border-color: currentColor; box-shadow: 0 0 0 2px #d8e8f9; }
 .sev-events .sev-event-legend { flex-wrap: wrap; max-height: 84px; overflow: auto; font-size: 12px; }
 .sev-node-legend strong { color: var(--text-1); }

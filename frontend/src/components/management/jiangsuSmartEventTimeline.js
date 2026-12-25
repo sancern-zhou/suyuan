@@ -116,6 +116,18 @@ const clueRows = event => eventAlarmRows(event).map(row => {
   return { ...row, tag }
 })
 
+// 结论区块的事件类型是短词（如「疑似仪器故障」），作为无 ai_event_type 时的兜底。
+const reviewEventType = review => {
+  for (const section of Array.isArray(review?.sections) ? review.sections : []) {
+    for (const field of Array.isArray(section?.fields) ? section.fields : []) {
+      if (String(field?.key || '').trim() !== 'event_type') continue
+      const value = String(field?.value || '').trim()
+      if (value) return value
+    }
+  }
+  return ''
+}
+
 // 系统与人的全部带时间事实 → 时间线节点。
 export function buildSmartEventNodes({ event, review, evidencePackage } = {}) {
   const nodes = []
@@ -148,11 +160,17 @@ export function buildSmartEventNodes({ event, review, evidencePackage } = {}) {
     })
   }
 
-  // 研判轮次：历史轮 + 当前轮（ai_judgment 就是最新一轮的结论）
+  // 研判轮次：历史轮 + 当前轮（ai_judgment 就是最新一轮的结论）；结果短词取各轮落库的事件类型
+  const history = Array.isArray(event?.judgment_history) ? event.judgment_history : []
   const rounds = [
-    ...(event?.judgment_history || []),
+    ...history,
     ...(event?.ai_judgment?.final_response
-      ? [{ round: (event?.judgment_history || []).length + 1, ...event.ai_judgment }]
+      ? [{
+        ...event.ai_judgment,
+        round: history.length + 1,
+        event_type: event.ai_judgment.event_type || event.ai_event_type
+          || event.ai_structured_judgment?.event_type || reviewEventType(review),
+      }]
       : []),
   ]
   rounds.forEach((round, index) => {
@@ -168,6 +186,7 @@ export function buildSmartEventNodes({ event, review, evidencePackage } = {}) {
       at,
       title: `第 ${round.round ?? index + 1} 轮研判`,
       response: round.final_response || '',
+      result: String(round.event_type || '').trim(),
       tone: 'judge',
       core: true,
     })
@@ -694,6 +713,27 @@ export const SMART_EVENT_NODE_LEGEND = Object.freeze([
   { kind: 'platform', icon: 'tag', short: '平台工单' },
 ])
 
+// 节点图例顺序：先沿用核心节点图例，再补上其余会出现的类型，只列当前事件实际有的类型。
+const SMART_EVENT_LEGEND_ORDER = Object.freeze([
+  ...SMART_EVENT_NODE_LEGEND.map(item => item.kind),
+  'video', 'door', 'qc-fail', 'disposition', 'closed', 'operation', 'qc',
+  'acquisition', 'instrument', 'environment', 'compliance', 'other',
+])
+const SMART_EVENT_LEGEND_RANK = new Map(SMART_EVENT_LEGEND_ORDER.map((kind, index) => [kind, index]))
+
+// 事件节点的类型图例：每种实际出现的节点类型出一条（图标与简称取节点自身口径），供时间线切换显示/隐藏。
+export function smartEventLegend(events = []) {
+  const byKind = new Map()
+  for (const node of Array.isArray(events) ? events : []) {
+    if (!node) continue
+    const info = smartEventNodeIcon(node)
+    if (!byKind.has(info.kind)) byKind.set(info.kind, { kind: info.kind, icon: info.icon, label: info.label })
+  }
+  return [...byKind.values()].sort((left, right) =>
+    (SMART_EVENT_LEGEND_RANK.get(left.kind) ?? SMART_EVENT_LEGEND_ORDER.length)
+    - (SMART_EVENT_LEGEND_RANK.get(right.kind) ?? SMART_EVENT_LEGEND_ORDER.length))
+}
+
 // ---- AI 研判 → 事件脉络节点 ----
 //
 // 只走结构化（输出契约的「事件脉络」区块），确定性挂载：LLM 为每个脉络节点写一条解读，
@@ -723,11 +763,13 @@ export function smartEventNarrative(sections = [], events = []) {
     group.fields.push({ label: String(field.label || '').trim(), value: String(field.value).trim() })
   }
   const latestJudgment = events.filter(node => node.kind === 'judgment').at(-1)
-  const conclusion = conclusionText(live.find(section => section.title === '事件结论')?.fields || [])
+  const conclusionFields = live.find(section => section.title === '事件结论')?.fields || []
+  const conclusion = conclusionText(conclusionFields)
+  const eventType = String(conclusionFields.find(field => String(field.key || '').trim() === 'event_type')?.value || '').trim()
   const structured = live.some(section => section.fields.some(field => NARRATIVE_KEY.test(String(field.key).trim())))
   if (!structured) {
     for (const section of live) for (const field of section.fields) keep(section.title, field)
-    return { byNode, rest, nodes: [], structured: false, judgmentId: latestJudgment?.id, conclusion }
+    return { byNode, rest, nodes: [], structured: false, judgmentId: latestJudgment?.id, conclusion, eventType }
   }
 
   const attach = (node, text) => {
@@ -759,7 +801,7 @@ export function smartEventNarrative(sections = [], events = []) {
     }
   }
   nodes.sort((left, right) => left.at - right.at)
-  return { byNode, rest, nodes, structured: true, judgmentId: latestJudgment?.id, conclusion }
+  return { byNode, rest, nodes, structured: true, judgmentId: latestJudgment?.id, conclusion, eventType }
 }
 
 // 事件带的全部节点：记录节点 + AI 脉络合成的节点，按时间排序。
@@ -818,6 +860,8 @@ function conclusionText(fields) {
 }
 
 // 研判逐轮展示，门禁、抓拍仍按组展示；抓拍浮窗不带图（点开弹窗后才看抓拍），派单处置只给标题不给摘要与操作人。
+// 推送告警与各轮研判的标题、时间同一行；研判浮窗只展示结果短词（事件类型），不铺研判正文与结构化结论。
+const INLINE_TIME_KINDS = new Set(['push', 'judgment'])
 export function smartEventCallouts(markers, range, width, narrative = {}, heights) {
   const byNode = narrative.byNode || narrative
   const callouts = []
@@ -834,18 +878,20 @@ export function smartEventCallouts(markers, range, width, narrative = {}, height
     let text = ''
     if (kind === 'onset' || kind === 'recovered') text = byNode[lead.id]?.text || ''
     else if (kind === 'judgment') {
-      text = (narrative.judgmentId === lead.id ? narrative.conclusion : '')
-        || String(lead.response || '').replace(/\s+/g, ' ').trim()
+      text = String(lead.result || '').trim()
+        || (narrative.judgmentId === lead.id ? String(narrative.eventType || '').trim() : '')
+        || '已研判'
     } else if (kind === 'door' || kind === 'video') text = recordCalloutText(kind, lead, count)
     // 派单处置与平台工单只给标题（「…工单 · 操作人」的摘要没有观察价值），数据处置同理
     else if (kind !== 'disposition' && kind !== 'dispatch' && kind !== 'platform') text = [lead.summary, lead.who].filter(Boolean).join(' · ')
+    const inlineTime = INLINE_TIME_KINDS.has(kind)
     callouts.push({
       id: kind === 'judgment' ? `callout:${lead.id}` : `callout:${marker.kind ? '' : `${kind}:`}${marker.id}`, kind, nodes, lead, count, text,
       title: kind === 'video' ? lead.eventTypeLabel || '安防告警'
         : kind === 'door' ? doorCalloutTitle(lead) : lead.title,
       at: lead.at, markerAt: marker.at, row: marker.row,
       side: marker.row < 0 ? 'above' : marker.row > 0 ? 'below' : sideOfKind(kind),
-      cluster: marker.cluster || marker.id, ...calloutSize({ text }),
+      cluster: marker.cluster || marker.id, inlineTime, ...calloutSize({ text, inlineTime }),
     })
   }
   for (const marker of markers.list) {
