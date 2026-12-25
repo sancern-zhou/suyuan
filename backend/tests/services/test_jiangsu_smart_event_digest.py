@@ -168,7 +168,10 @@ def test_digest_is_deterministic_and_respects_cap():
     # 拆分分片带 -a/-b 后缀，且同一来源的分片编号一致
     names = [entry["name"] for entry in entries]
     assert "digest-01-monitoring-a" in names and "digest-01-monitoring-b" in names
-    assert any(name.startswith("digest-03-acquisition_alarm") for name in names)
+    # 告警类来源的明细合并进诊断告警汇总页（排在第一个告警类来源的位置上），不再有逐源的告警页
+    assert "digest-03-alarm_digest-a" in names and not any("acquisition_alarm" in name for name in names)
+    alarms = "".join(entry["text"] for entry in entries if "alarm_digest" in entry["name"])
+    assert all(f"告警内容 {index}" in alarms for index in range(90))
     # 行不丢弃：120 行监测全部出现在分片中
     body = "".join(entry["text"] for entry in entries if entry["name"].startswith("digest-01-monitoring"))
     for index in range(120):
@@ -421,21 +424,23 @@ def test_pre_event_door_and_video_records_are_highlighted():
     package["sources"]["video"] = {"status": "success", "record_count": 2, "data": [
         {"alarm_id": 101, "event_type": "FaceStrange", "event_type_label": "人脸抓拍告警",
          "captured_at": "2026-10-26 09:30:00", "camera_name": "站房内摄像机", "image_available": True},
-        {"alarm_id": 102, "event_type": "FaceStrange", "captured_at": "2026-10-26 07:30:00",
-         "camera_name": "站房内摄像机", "image_available": False},
+        {"alarm_id": 102, "event_type": "FaceStrange", "event_type_label": "人脸抓拍告警",
+         "captured_at": "2026-10-26 07:30:00", "camera_name": "站房内摄像机", "image_available": False},
     ]}
     entries = build_evidence_digest(package)
     door_page = "\n".join(e["text"] for e in entries if "door" in e["name"])
     video_page = "\n".join(e["text"] for e in entries if "video" in e["name"])
-    for page in (door_page, video_page):
-        assert "前后6小时内的记录" in page
-        assert "运维进站优先核验" in page
+    assert "前后6小时内的门禁记录" in door_page and "运维进站优先核验" in door_page
     assert "李四" in door_page and "09:40:00" in door_page
     # 多条线索时区分首条与末条；窗口取线索前后各 6 小时，凌晨的记录才落在窗口外。
     assert "首条线索前20分钟" in door_page and "末条线索后1小时" in door_page
     assert "首条线索前2小时" in door_page
+    # 安防抓拍压成时间串：每条写 ID、时间与相对线索的时刻；没有缓存图片的不再逐行成表。
     assert "人脸抓拍告警" in video_page and "09:30:00" in video_page
     assert "首条线索前2小时30分" in video_page
+    assert "安防告警 2 条" in video_page and "|ID|时间|" not in video_page
+    assert "10-26 07:30:00（首条线索前2小时30分），ID 102" in video_page
+    assert "10-26 09:30:00（首条线索前30分钟），ID 101" in video_page
     # 窗口外的记录仍保留在完整明细表里（不因窗口过滤而丢失），也不进「前后 6 小时」段
     assert "王五" in door_page and "08:00:00" in door_page
     # 首页只留离线索最近的那条；多条线索时按首条线索前、触发前、触发后分开计数。
@@ -778,9 +783,10 @@ def test_station_alarm_digest_lists_filtered_diagnostics_including_non_environme
              "description": "站房温度"},
         ]}}],
     }
-    text = _text_of(package, "station_alarm")
-    assert "重发表堆积" in text and "分类码" in text and "末次检测" in text
-    assert "站房温度" in text
+    text = _text_of(package, "alarm_digest")
+    # 两条告警都离线索时刻（10-26 01:00）在 6 小时窗口之外：只给计数，带查询范围
+    assert "重发表堆积：12-20 19:00 共 1 次（已恢复）" in text and "站房温度：12-21 01:00 共 1 次（未恢复）" in text
+    assert "查询范围 2026-12-20 02:00:00—2026-12-21 02:00:00" in text
 
 
 def test_constant_and_duplicate_columns_are_folded_not_dropped():
@@ -796,16 +802,14 @@ def test_constant_and_duplicate_columns_are_folded_not_dropped():
          "uId": "561ce1cf0d0c4d64a466c240e57817a6"},
     ]
     package["sources"]["acquisition_alarm"] = {"status": "success", "record_count": 2, "data": rows}
-    text = _text_of(package, "acquisition_alarm")
-    # 每行相同的列只写一次；与另一列逐行相同的列注明"同"
-    assert "站码=3103A（各行相同）" in text and "站名=泗阳生态公园（各行相同）" in text
-    assert "处理状态=未处理（各行相同）" in text
-    assert "末次检测同告警时间" in text
-    # 恢复时间两行不同，必须留在表里
-    assert "2026-10-26T02:40:00" in text
-    assert "|站码|" not in text
-    # uId 是接口主键，研判用不到，不进摘要
+    text = _text_of(package, "alarm_digest")
+    # 全部相同的站码只写一次；研判用不到的处理状态、末次检测、uId、ID 不进摘要
+    assert "站码=3103A（全部相同）" in text
+    assert "处理状态" not in text and "末次检测" not in text
     assert "uId" not in text and "fdee8d4e" not in text
+    # 告警内容与时刻逐条保留，恢复时间跟在各自告警之后
+    assert "NO污染物浓度值突变：10-26 01:10:00（恢复 01:10:00）" in text
+    assert "总管静压突变：10-26 02:10:00（恢复 02:40:00）" in text
 
 
 def test_gate_alarms_use_alarm_columns_without_null_fields():
@@ -815,6 +819,7 @@ def test_gate_alarms_use_alarm_columns_without_null_fields():
              "lauchTime": "2026-10-26T13:01:56", "resumeTime": "2026-10-26T13:47:06", "source": "监测数据",
              "uId": "16a0c4721f7448d9a38666590e4c20da"}
     span = {"first_t": "2026-10-26T00:00:00", "last_t": "2026-10-26T13:00:00"}
+    package["time_windows"]["event"] = {"start": "2026-10-26 13:01:56", "end": "2026-10-26 13:01:56"}
     package["sources"]["instrument_status"] = {
         "status": "success", "record_count": 3564,
         "metadata": {"endpoint": "airdata/MoniterHData/GetMoniterStationDataListAsync",
@@ -829,9 +834,15 @@ def test_gate_alarms_use_alarm_columns_without_null_fields():
              "mean": 764.9786, "first": 764.075, "last": 762.825, **span}]}},
     }
     text = _text_of(package, "instrument_status")
-    # 触发采集的告警事实保留，接口原始字段里的空值和主键不保留
-    assert "|94839|2026-10-26T13:01:56|2026-10-26T13:47:06|CO监测设备离线|严重的|监测数据|" in text
-    assert "bsdIntellectAlarmHandle" not in text and "imgPath" not in text and "16a0c472" not in text
+    merged = _text_of(package, "alarm_digest")
+    # 触发采集的告警事实只出现在去重汇总页；接口原始字段里的空值和主键不保留
+    assert "CO监测设备离线（严重的）：10-26 13:01:56（恢复 13:47:06）" in merged
+    assert "## 来源：监测数据" in merged
+    assert "bsdIntellectAlarmHandle" not in merged and "imgPath" not in merged and "16a0c472" not in merged
+    assert "94839" not in merged
+    # 来源页留判定条件并指向汇总页
+    assert "gate.alarms 共 1 条，已并入诊断告警汇总（digest-03-alarm_digest.txt）" in text
+    assert "CO监测设备离线" not in text
     # 采集溯源（接口、查询时间、重复的条数）不进摘要；投影类型和原始行数保留
     assert "endpoint" not in text and "queried_at" not in text
     assert '"projection":"instrument_status_series/v1"' in text and '"raw_record_count":3564' in text
@@ -926,7 +937,10 @@ def test_entry_page_lists_every_source_once_and_stays_short():
     # 每个来源一行：名称、内容标题、摘要文件、状态、记录数、原因各出现一次；没有摘要页的来源也列出
     assert "|monitoring（本站小时监测）|digest-01-monitoring.txt|success|12|" in index_text
     assert "|instrument_status（仪器状态量程与异常点）|—|skipped|0|summary=事件时段未命中目标污染物的仪器告警，未抓取仪器状态。|" in index_text
-    assert "|acquisition_alarm（数采诊断告警明细）|digest-03-acquisition_alarm.txt|success|1|" in index_text
+    # 告警明细并入了去重汇总页：汇总页单列一行，来源行指向它，不再各列一遍文件名
+    assert ("|诊断告警汇总（acquisition_alarm 去重合并）|digest-03-alarm_digest.txt|—|—|—|"
+            in index_text)
+    assert "|acquisition_alarm（数采诊断告警明细）|明细见「诊断告警汇总」行|success|1|" in index_text
     assert "|door（门禁进出记录）|—|empty|0|" in index_text
     assert "|采集口径说明（collection_notes）|digest-04-collection_notes.txt|—|—|—|" in index_text
     # 未采集来源的判定条件属于采集口径：写在采集口径页，导读里只有一句原因
@@ -983,8 +997,10 @@ def test_instrument_digest_separates_total_and_abnormal_points_with_runs():
     assert "连续 2026-12-21T08:00:00~2026-12-21T09:00:00（2点" in text
 
 
-def test_instrument_abnormal_facts_precede_gate_alarms_and_repeats_are_grouped():
+def test_instrument_page_keeps_abnormal_facts_and_gate_alarms_move_to_digest():
+    """仪器异常事实留在仪器状态页；闸门告警（含连续多日的同类告警）只在去重汇总页出现一次。"""
     package = sample_package()
+    package["time_windows"]["event"] = {"start": "2026-12-21T07:04:09", "end": "2026-12-21T07:04:09"}
     alarms = [
         {"id": 100 + index, "lauchTime": f"2026-12-{15 + index % 5:02d}T08:14:27",
          "lastDetectTime": f"2026-12-{15 + index % 5:02d}T15:16:07", "resumeTime": "1900-01-01T00:00:00",
@@ -1005,16 +1021,19 @@ def test_instrument_abnormal_facts_precede_gate_alarms_and_repeats_are_grouped()
         ]}},
     }
     text = _text_of(package, "instrument_status")
-    assert text.index("异常参数") < text.index("触发采集的仪器告警")
-    assert "共 31 条，按告警内容分组汇总" in text
-    assert "其他监测设备离线：30 条" in text and "ID首末=100、129" in text
-    assert "跨度检查：不合格" in text and "|999|2026-12-21T07:04:09|" in text
-    # 大量重复告警不逐条展开：只保留一条分组摘要和单条明细。
-    assert text.count("其他监测设备离线") == 1
+    merged = _text_of(package, "alarm_digest")
+    assert "异常参数" in text and "其他监测设备离线" not in text
+    assert "gate.alarms 共 31 条，已并入诊断告警汇总" in text
+    # 5 天里每天同一时刻的一条告警 + 跨度检查一次：31 条记录去重为 6 次
+    assert "去重为 6 次告警" in merged
+    assert "跨度检查：不合格，相对误差超警告限（严重的）：12-21 07:04:09（未恢复）" in merged
+    assert "其他监测设备离线：12-15 08:14—12-19 08:14 共 5 次（均未恢复）" in merged
+    assert merged.count("其他监测设备离线") == 1
 
 
 def test_digest_keeps_time_only_rows_after_constant_column_fold():
     package = sample_package()
+    package["time_windows"]["event"] = {"start": "2026-12-21T06:00:00", "end": "2026-12-21T06:00:00"}
     package["sources"]["acquisition_alarm"] = {
         "status": "success", "record_count": 2,
         "data": [
@@ -1024,33 +1043,36 @@ def test_digest_keeps_time_only_rows_after_constant_column_fold():
              "criticalLevelStr": "一般的", "source": "动环监控", "processStatusStr": "未处理"},
         ],
     }
-    text = _text_of(package, "acquisition_alarm")
-    # 折完只剩时间列时也不能丢：两条不同时间的告警必须都在摘要里。
-    assert "2026-12-21T00:31:00" in text and "2026-12-21T06:51:00" in text
+    text = _text_of(package, "alarm_digest")
+    # 折完只剩时间也不能丢：同一内容、两个时刻的告警必须都在摘要里。
+    assert "总管静压突变（一般的）：12-21 00:31:00（未恢复）；12-21 06:51:00（未恢复）" in text
 
 
-def test_grouped_alarm_ids_are_sparse_not_implicit_ranges():
+def test_alarm_digest_omits_ids_and_catalog_codes():
     package = sample_package()
+    package["time_windows"]["event"] = {"start": "2026-10-26T08:14:36", "end": "2026-10-26T08:14:36"}
     package["sources"]["acquisition_alarm"] = {
         "status": "success", "record_count": 30,
         "data": [
-            *({"id": 67046 if index == 0 else 67076, "lauchTime": "2026-12-21T07:04:09",
+            *({"id": 67046 if index == 0 else 67076, "lauchTime": "2026-10-26T07:04:09",
                "descriptionDE": "跨度检查：不合格，相对误差超警告限", "criticalLevelStr": "严重的",
                "source": "监测数据", "processStatusStr": "未处理"} for index in range(2)),
-            *({"id": 100 + index, "lauchTime": "2026-12-21T08:14:36",
+            *({"id": 100 + index, "lauchTime": "2026-10-26T08:14:36",
                "descriptionDE": "其他监测设备离线", "criticalLevelStr": "严重的",
                "source": "监测数据", "processStatusStr": "未处理"} for index in range(28)),
         ],
     }
-    text = _text_of(package, "acquisition_alarm")
-    # 跨度检查组只有 67046、67076 两个 ID；中间 67047-67075 不属于该组，不能写成连续区间。
-    assert "ID首末=67046、67076" in text
-    assert "67046~67076" not in text
-    assert "其他监测设备离线：28 条" in text and "ID首末=100、127" in text
+    text = _text_of(package, "alarm_digest")
+    # 接口主键与分类码对研判没有用：不列 ID，也就不存在把稀疏 ID 写成连续区间的问题。
+    assert "67046" not in text and "67076" not in text and "ID首末" not in text and "分类码" not in text
+    assert "跨度检查：不合格，相对误差超警告限（严重的）：10-26 07:04:09（未恢复）" in text
+    assert "其他监测设备离线（严重的）：10-26 08:14:36（未恢复）" in text
+    assert "去重为 2 次告警" in text
 
 
-def test_grouped_alarm_separates_unrecovered_sentinel_from_real_recovery():
+def test_alarm_recovery_prefers_real_resume_time_over_sentinel():
     package = sample_package()
+    package["time_windows"]["event"] = {"start": "2026-12-20T08:14:28", "end": "2026-12-20T08:14:28"}
     package["sources"]["instrument_status"] = {
         "status": "success",
         "record_count": 15,
@@ -1067,15 +1089,11 @@ def test_grouped_alarm_separates_unrecovered_sentinel_from_real_recovery():
         ]},
         "data": {"five_minute": {"series": []}},
     }
-    text = _text_of(package, "instrument_status")
+    text = _text_of(package, "alarm_digest")
     lines = [line for line in text.splitlines() if "其他监测设备离线" in line]
-    # 分组摘要只列 14 条未恢复记录；具有真实恢复时间的 ID=99 保持单条明细。
-    assert len(lines) == 2
-    assert any("其他监测设备离线：14 条" in line and "恢复状态=未恢复" in line
-               and "ID首末=1、14" in line for line in lines)
-    assert any("|99|2026-12-20T08:14:28|" in line and "2026-12-21T08:13:26" in line
-               and "其他监测设备离线" in line for line in lines)
-    assert all("恢复时间=1900-01-01" not in line for line in lines)
+    # 同一时刻的触发行（1900 哨兵）与恢复行并作一次告警：写真实恢复时间，不写哨兵。
+    assert lines == ["- 其他监测设备离线（严重的）：12-20 08:14:28（恢复 12-21 08:13:26）"]
+    assert "1900" not in text
 
 
 def test_panorama_distinguishes_mark_and_alarm_times():
@@ -1095,3 +1113,204 @@ def test_panorama_distinguishes_mark_and_alarm_times():
     assert "较末告提前2小时44分24秒" in text
     assert text.count("抓拍至") == 2 and "恢复：设备离线" not in text
     assert "合规运维核查" not in text
+
+
+# ---------------------------------------------------------------- 证据瘦身：去重合并、按临近时段取舍（2026-12-25）
+
+
+def test_alarm_digest_merges_sources_and_hourly_rereports():
+    """同一告警在站房、数采、闸门各有一份，平台持续期间还按小时补报：按「内容+告警时间」并作一次。"""
+    package = sample_package()
+    package["time_windows"]["event"] = {"start": "2026-12-25T17:00:00", "end": "2026-12-25T17:00:00"}
+    package["sources"]["acquisition_alarm"] = {"status": "success", "record_count": 4, "data": [
+        {"id": 1, "stationCode": "3073A", "descriptionDE": "设备【PM10】离线", "lauchTime": "2026-12-25T11:10:26",
+         "resumeTime": "1900-01-01T00:00:00", "warningStatus": "0", "criticalLevelStr": "严重的", "source": "监测数据"},
+        *({"id": 10 + index, "stationCode": "3073A", "descriptionDE": "【C相电压】数值：240.7 V",
+           "lauchTime": "2026-12-25T12:10:05", "lastDetectTime": f"2026-12-25T{12 + index}:10:05",
+           "resumeTime": "1900-01-01T00:00:00", "warningStatus": "0", "criticalLevelStr": "中等的", "source": "动环监控"}
+          for index in range(3)),
+    ]}
+    voltage = [
+        {"alarmId": "b", "stationCode": "3073A", "description": "【C相电压】数值：240.7 V",
+         "alarmTime": "2026-12-25 12:10:05", "alarmStatus": "0", "resumeTime": "1900-01-01 00:00:00", "alarmGrade": "一般告警"},
+        {"alarmId": "b", "stationCode": "3073A", "description": "【C相电压】数值：240.7 V",
+         "alarmTime": "2026-12-25 12:10:05", "alarmStatus": "1", "resumeTime": "2026-12-25 16:01:19", "alarmGrade": "一般告警"},
+    ]
+    package["sources"]["station_alarm"] = {
+        "status": "success", "record_count": 4,
+        "data": [{"station": {"station_code": "3073A"}, "result": {"alarmLogs": [
+            {"alarmId": "a", "stationCode": "3073A", "description": "设备【PM10】离线", "alarmTime": "2026-12-25 11:10:26",
+             "alarmStatus": "0", "resumeTime": "1900-01-01 00:00:00", "alarmGrade": "严重告警"},
+            {"alarmId": "a", "stationCode": "3073A", "description": "设备【PM10】离线", "alarmTime": "2026-12-25 11:10:26",
+             "alarmStatus": "1", "resumeTime": "2026-12-25 11:37:18", "alarmGrade": "严重告警"},
+            *voltage]}}]}
+    package["sources"]["environment"] = {
+        "status": "success", "data": {"tableData": [], "normal_record_count": 16},
+        "gate": {"environment_alarm_count": 2, "alarms": voltage}}
+    entries = build_evidence_digest(package)
+    merged = "".join(e["text"] for e in entries if "alarm_digest" in e["name"])
+    # 三个来源 10 条记录只有 2 次告警：逐小时补报、触发/恢复配对、跨来源重复都不再各占一行。
+    assert "去重为 2 次告警" in merged
+    assert "站码=3073A（全部相同）" in merged
+    # 数采里这条离线没有恢复行，恢复时间取自站房告警里的同一告警
+    assert "- 设备【PM10】离线（严重的）：12-25 11:10:26（恢复 11:37:18）" in merged
+    assert "- 【C相电压】数值：240.7 V（一般告警）：12-25 12:10:05（恢复 16:01:19）" in merged
+    assert "×" not in merged
+    # 来源表：汇总页单列一行；只有告警明细的来源不出空页，指向汇总页
+    index_text = "\n".join(e["text"] for e in entries if e["name"].startswith("digest-00-index"))
+    assert ("|诊断告警汇总（environment、acquisition_alarm、station_alarm 去重合并）|digest-03-alarm_digest.txt|—|—|—|"
+            in index_text)
+    assert "|acquisition_alarm（数采诊断告警明细）|明细见「诊断告警汇总」行|success|4|" in index_text
+    assert "|station_alarm（站房设备告警统计）|明细见「诊断告警汇总」行|success|4|" in index_text
+    assert not any("acquisition_alarm" in e["name"] or "station_alarm" in e["name"] for e in entries)
+    environment = _text_of(package, "environment")
+    assert "gate.alarms 共 2 条，已并入诊断告警汇总（digest-03-alarm_digest.txt），本页不再重复。" in environment
+    assert "【C相电压】数值：240.7 V" not in environment
+
+
+def test_alarm_digest_lists_near_window_and_counts_the_rest():
+    """线索前后 6 小时内逐次列出；窗口外只给计数；此前发生、至今未恢复且末次检测落在窗口内的也算相关。"""
+    package = sample_package()
+    package["time_windows"]["event"] = {"start": "2026-12-25T17:00:00", "end": "2026-12-25T17:00:00"}
+
+    def row(description, at, resumed="1900-01-01T00:00:00", detected=None):
+        item = {"descriptionDE": description, "lauchTime": at, "resumeTime": resumed,
+                "criticalLevelStr": "严重的", "source": "监测数据"}
+        if detected:
+            item["lastDetectTime"] = detected
+        return item
+
+    package["sources"]["acquisition_alarm"] = {"status": "success", "record_count": 5, "data": [
+        row("PM10污染物浓度值突变", "2026-12-25T17:03:14", "2026-12-25T17:08:19"),
+        row("设备【PM10】离线", "2026-12-25T11:00:00", "2026-12-25T11:30:00"),
+        row("【网络异常】数值：数据传输通讯失败", "2026-12-25T05:00:00", detected="2026-12-25T17:30:00"),
+        row("站房温度", "2026-12-25T02:00:00", "2026-12-25T02:10:00"),
+        row("站房温度", "2026-12-26T02:00:00", "2026-12-26T02:10:00"),
+    ]}
+    text = _text_of(package, "alarm_digest")
+    assert "## 线索前后6小时内（12-25 11:00—12-25 23:00，含此前发生且仍未恢复的告警）：3 次，逐次列出" in text
+    assert "PM10污染物浓度值突变（严重的）：12-25 17:03:14（恢复 17:08:19）" in text
+    assert "设备【PM10】离线（严重的）：12-25 11:00:00（恢复 11:30:00）" in text
+    assert "【网络异常】数值：数据传输通讯失败（严重的）：12-25 05:00:00（未恢复；末次检测 17:30:00）" in text
+    # 窗口外只给计数：02:00 的两次温度告警（跨日）并成一行，不写各自的恢复时间
+    assert "## 该时段之外另有 2 次告警，只给计数" in text
+    assert "站房温度：12-25 02:00—12-26 02:00 共 2 次（均已恢复）" in text
+    assert "02:10:00" not in text
+
+
+def test_alarm_rows_with_unparseable_time_are_kept_verbatim():
+    package = sample_package()
+    package["sources"]["acquisition_alarm"] = {"status": "success", "record_count": 2, "data": [
+        {"id": 7, "descriptionDE": "旧结构告警", "lauchTime": "昨天中午", "warningStatus": "0"},
+        {"id": 8, "descriptionDE": "正常告警", "lauchTime": "2026-10-26T01:00:00", "warningStatus": "0"},
+    ]}
+    text = _text_of(package, "alarm_digest")
+    assert "## 告警时间无法解析的记录（原样保留）" in text and "旧结构告警" in text and "昨天中午" in text
+    assert "去重为 1 次告警" in text
+
+
+def test_stale_pages_left_by_older_rendering_are_removed(tmp_path):
+    """渲染规则瘦身后续页变少：旧的多余页必须删掉，否则模型按旧文件名还能读到被瘦身的明细。"""
+    package = sample_package()
+    stale = ["digest-04-environment-h.txt", "digest-06-station_alarm-k.txt"]
+    for name in stale:
+        (tmp_path / name).write_text("# 旧页\n", encoding="utf-8")
+    (tmp_path / "sources").mkdir()
+    (tmp_path / "sources" / "monitoring.json").write_text("{}", encoding="utf-8")
+    manifest = ensure_evidence_digest(tmp_path, package)
+    names = {item["name"] + ".txt" for item in manifest}
+    assert not names & set(stale)
+    assert not any((tmp_path / name).exists() for name in stale)
+    assert all((tmp_path / name).is_file() for name in names)
+    # 只清摘要页：原始来源文件不动
+    assert (tmp_path / "sources" / "monitoring.json").is_file()
+
+
+def test_marked_readings_fill_dashes_in_comparison_and_index():
+    """对比计算只认纯数值，带标记的读数被剔除后留的是「—」：摘要补上原始读数，免得被读成缺测。"""
+    package = sample_package()
+    hour = package["sources"]["monitoring"]["data"]["station_hour"]["data"][1]
+    hour.update({"pM10": "985(Hsp)", "pM10_Mark": "Hsp"})
+    deltas = package["sources"]["comparison"]["regional_deltas"]
+    deltas["window"] = {"start": "2026-10-26 01:00:00", "end": "2026-10-26 01:00:00"}
+    deltas["target_station"] = {"means": {"PM2.5": 40.0}}
+    deltas["event_hourly_alignment"] = [
+        {"time": f"2026-10-26T{h:02d}:00:00", "target": {"PM2.5": 40.0}, "nearby": {"PM10": 55.0, "PM2.5": 33.0}}
+        for h in range(6)]
+    comparison = _text_of(package, "comparison")
+    assert "|2026-10-26T01:00:00|985(Hsp)|55|" in comparison
+    assert "|2026-10-26T00:00:00|—|55|" in comparison  # 没有带标记读数可补的小时仍是 —
+    assert "|PM10|—（窗口内读数带标记，未计入均值：01:00 985(Hsp)）|55|58|5|9.1|2|3.4|" in comparison
+    index_text = "\n".join(e["text"] for e in build_evidence_digest(package)
+                           if e["name"].startswith("digest-00-index"))
+    # 线索时刻的读数与邻站同期值放导读首页，模型不必为这几个数字翻监测页和对比页
+    assert "## 线索时刻读数（本站原始值，括号内是数据标记；邻站为同期均值）" in index_text
+    assert "10-26 01:00 本站 PM10 985(Hsp)、PM2.5 25" in index_text
+    assert "；邻站 PM10 55、PM2.5 33" in index_text
+    # 各来源的状态与条数在来源表里逐行都有，首页只点出没成功的（empty 是正常无记录）
+    assert "来源状态/条数" not in index_text and "未成功来源" not in index_text
+
+
+def test_video_capture_lists_are_compacted_and_only_cached_images_are_near():
+    package = sample_package()
+    package["time_windows"]["event"] = {"start": "2026-10-26T10:00:00", "end": "2026-10-26T10:00:00"}
+    captures = [{"id": index, "alarm_id": index, "event_type": "FaceStrange", "event_type_label": "人脸抓拍告警",
+                 "captured_at": f"2026-10-26 {9 + index * 2 // 60:02d}:{index * 2 % 60:02d}:00",
+                 "camera_name": "站房内摄像机"} for index in range(1, 61)]
+    captures[57]["image_path"] = "backend/x/58.jpg"
+    package["sources"]["video"] = {"status": "success", "record_count": 60, "data": captures}
+    entries = [e for e in build_evidence_digest(package) if "video" in e["name"]]
+    text = "\n".join(e["text"] for e in entries)
+    # 60 条同质抓拍压成一段：首末时刻注明相对线索，段内只列 ID 与时间，不再一行一条占好几页
+    assert len(entries) == 1
+    assert "安防告警 60 条" in text and "|ID|时间|" not in text
+    assert "10-26 09:02:00（触发前58分钟）—11:00:00（触发后1小时），共 60 条：1 09:02:00、" in text
+    assert "60 11:00:00" in text
+    # 「前后 6 小时」段只列已缓存、模型能直接查看的图片，不再把抓拍原样再列一遍
+    assert "前后6小时内已缓存的抓拍图片，共 1 条" in text
+    assert ("|触发后56分钟|58|人脸抓拍告警|FaceStrange|站房内摄像机|2026-10-26 10:56:00|backend/x/58.jpg|"
+            in text)
+    assert text.count("2026-10-26 10:56:00") == 1
+
+
+def test_video_rows_with_descriptions_stay_as_tables():
+    """带画面描述、处理结果等信息的安防告警不是同质列表：照常逐行成表，不压缩。"""
+    package = sample_package()
+    package["sources"]["video"] = {"status": "success", "data": [
+        {"id": 1, "event_type_label": "行为分析告警", "captured_at": "2026-10-26 09:00:00",
+         "image_description": "有人进入采样区", "image_path": "a.jpg"},
+        {"id": 2, "event_type_label": "行为分析告警", "captured_at": "2026-10-26 09:30:00",
+         "image_description": "雾炮作业", "image_path": "b.jpg"},
+    ]}
+    text = _text_of(package, "video")
+    assert "有人进入采样区" in text and "雾炮作业" in text
+    assert "安防告警 2 条" not in text
+
+
+def test_five_minute_marks_are_merged_into_ranges():
+    package = sample_package()
+    package["sources"]["monitoring"]["data"]["station_5minute"] = {"status": "success", "data": [
+        {"timePoint": "2026-10-26T00:50:00", "o3_Mark": "PZ"}, {"timePoint": "2026-10-26T00:55:00", "o3_Mark": "PZ"},
+        {"timePoint": "2026-10-26T01:50:00", "cO_Mark": "PZ", "co_Mark": "PZ"},
+        {"timePoint": "2026-10-26T01:55:00", "cO_Mark": "PZ", "co_Mark": "PZ"},
+        {"timePoint": "2026-10-26T02:50:00", "o3_Mark": "N"},
+        {"timePoint": "2026-10-26T03:00:00", "sO2_Mark": "PS"},
+        {"timePoint": "2026-10-26T09:55:00", "nO2_Mark": "PZ"}, {"timePoint": "2026-10-26T10:00:00", "nO2_Mark": "PZ"},
+    ]}
+    text = _text_of(package, "monitoring")
+    assert "五分钟标识：success（7 个五分钟点带标识，按连续时段合并）" in text
+    assert "10-26 00:50—00:55 o3=PZ" in text
+    assert "10-26 01:50—01:55 co=PZ" in text  # cO_Mark 与 co_Mark 是同一污染物，不重复写
+    assert "10-26 03:00 so2=PS" in text
+    assert "10-26 09:55—10:00 no2=PZ" in text  # 间隔 5 分钟仍是同一段
+
+
+def test_empty_source_without_records_has_no_page_but_stays_in_index():
+    """查询成功但没有记录（门禁常如此）：来源表那一行已写明，不再出一页只有状态行的摘要。"""
+    package = sample_package()
+    package["sources"]["door"] = {"status": "empty", "record_count": 0, "summary": "门禁记录查询完成：返回 0 条记录。",
+                                  "data": {"list": [], "pageNo": 0, "pageSize": 1000, "total": 0}}
+    entries = build_evidence_digest(package)
+    assert not any("door" in e["name"] for e in entries)
+    index_text = "\n".join(e["text"] for e in entries if e["name"].startswith("digest-00-index"))
+    assert "|door（门禁进出记录）|—|empty|0|summary=门禁记录查询完成：返回 0 条记录。|" in index_text

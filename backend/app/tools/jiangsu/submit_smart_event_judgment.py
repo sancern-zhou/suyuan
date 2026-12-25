@@ -75,7 +75,7 @@ class SmartEventJudgment(task_review.ReviewModel):
         description=(
             "待派发工单的工单内容：一段面向现场运维人员的连续文字（不分点、不用 Markdown），"
             "写明现象、影响和可能的原因或排查方向（证据不足时说明需现场核实，不得编造）；"
-            "只概括关键现象，不逐条罗列全部信息，全文不超过 120 字"))
+            "只概括关键现象，不逐条罗列全部信息，全文不超过 120 字（按字符计，标点也算），建议写到 100 字以内"))
     narrative: Narrative = Field(description="事件脉络：把研判过程挂到事件链的节点上")
     analysis: Analysis | None = Field(
         default=None, description="有数据影响时必填的四段分析；无数据影响时不填，核验过程写进 checks")
@@ -324,10 +324,30 @@ class SubmitSmartEventJudgmentTool(LLMTool):
 
 
 def _error_text(exc: ValueError) -> str:
-    """校验错误压成一行，模型下一步就能改对。"""
+    """校验错误压成一行中文回执：写明哪个字段、当前多少、限多少，模型下一步照着改。
+
+    长度超限不自动截断（保持 120 字上限），只把事实说清：2026-12-25 实测只回英文的
+    “String should have at most 120 characters”时模型只能盲缩，139→131→124 连续三次被拒。
+    """
     from pydantic import ValidationError
 
-    if isinstance(exc, ValidationError):
-        return "；".join(
-            f"{'.'.join(str(part) for part in item['loc'])}: {item['msg']}" for item in exc.errors())
-    return str(exc)
+    if not isinstance(exc, ValidationError):
+        return str(exc)
+    parts = []
+    for item in exc.errors():
+        field = ".".join(str(part) for part in item["loc"])
+        value = item.get("input")
+        context = item.get("ctx") if isinstance(item.get("ctx"), dict) else {}
+        label = f"工单内容 {field}" if field == "work_order_content" else field
+        if item.get("type") in {"string_too_long", "too_long"} and isinstance(value, (str, list)):
+            limit = context.get("max_length")
+            unit = "字" if isinstance(value, str) else "项"
+            parts.append(f"{label}：当前 {len(value)} {unit}，超过上限 {limit} {unit}，"
+                         f"请删减到 {limit} {unit}以内后重新提交（只改这一项，其余字段原样保留）")
+        elif item.get("type") in {"string_too_short", "too_short"} and isinstance(value, (str, list)):
+            limit = context.get("min_length")
+            unit = "字" if isinstance(value, str) else "项"
+            parts.append(f"{label}：当前 {len(value)} {unit}，至少要有 {limit} {unit}")
+        else:
+            parts.append(f"{label}: {item['msg']}")
+    return "；".join(parts)

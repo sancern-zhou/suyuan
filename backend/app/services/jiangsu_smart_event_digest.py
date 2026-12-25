@@ -35,6 +35,16 @@ SOURCE_TITLES = {
     "door": "门禁进出记录",
     "video": "安防告警记录（视频画面）",
 }
+# 告警类来源的明细不逐源罗列：同一条告警会在站房、数采、动环闸门、仪器闸门各有一份，平台还把
+# 触发与恢复拆成两行（2026-12-25 实测一个事件 548 行记录只有 106 次告警）。四个来源合并成一份
+# 去重后的汇总页，各来源页只留自己的非告警内容。
+ALARM_DIGEST_NAME = "alarm_digest"
+ALARM_DIGEST_TITLE = "诊断告警汇总（站房/数采/动环闸门/仪器闸门去重）"
+ALARM_FEEDS = ("instrument_status", "environment", "acquisition_alarm", "station_alarm")
+# 来源表里给「明细全在汇总页」的来源写的指向文字（不是文件名）。
+ALARM_POINTER = "明细见「诊断告警汇总」行"
+# 页清单里记下汇总页覆盖了哪些来源的私有键，不对应任何来源。
+ALARM_FEEDS_KEY = "_alarm_feeds"
 
 
 def source_file_name(name: str) -> str:
@@ -303,12 +313,40 @@ def _hourly(rows, *, package=None, target=None):
         yield f"已省略 {omitted} 条重复本站记录。"
 
 
-def _regional(deltas):
+def _monitoring_index(rows, site):
+    """本站小时行按时刻索引。对比计算只认纯数值，带数据标记的读数（值本身就是 985(Hsp) 这样的文本）
+    在均值、对齐、趋势里都被当成无值；摘要据此补注原文，免得模型把「—」读成缺测。"""
+    index = {}
+    for row in _list(rows):
+        if not isinstance(row, dict) or (_station_code(row) or site) != site:
+            continue
+        at = presence.parse_time(row.get("timePoint"))
+        if at is not None:
+            index[at] = row
+    return index
+
+
+def _marked_reading(row, label):
+    """该污染物带非 N 数据标记时的原始读数（原文自带标记后缀）；无值或无标记返回空串。"""
+    key = next((key for key, name in _POLLUTANTS if name == label), None)
+    if key is None or not isinstance(row, dict):
+        return ""
+    value = str(row.get(key) if row.get(key) is not None else "").strip()
+    mark = next((str(item).strip() for name, item in row.items()
+                 if str(name).lower() == f"{key.lower()}_mark"), "")
+    return value if value and value != "—" and mark.upper() not in {"", "N"} else ""
+
+
+def _regional(deltas, monitor=None):
     if not isinstance(deltas, dict):
         yield _cell(deltas)
         return
     yield "## index.sources.comparison.regional_deltas（index.json 原值，CO mg/m³，其余常规污染物 μg/m³）"
     yield _fields(deltas, ("window", "trend_window"))
+    monitor = monitor if isinstance(monitor, dict) else {}
+    window = deltas.get("window")
+    low = presence.parse_time(_dict(window).get("start")) if isinstance(window, dict) else None
+    high = presence.parse_time(_dict(window).get("end")) if isinstance(window, dict) else None
     means = []
     for key in ("target_station", "nearby_stations", "city_rest_stations"):
         group = _dict(deltas.get(key))
@@ -316,13 +354,26 @@ def _regional(deltas):
         if facts:
             yield f"{key} {facts}"
         means.append(_dict(group.get("means")))
+
+    def target_mean(label):
+        """本站均值为空且窗口内读数都带标记时写明原因，不留给模型猜是不是缺测。"""
+        value = means[0].get(label)
+        if _present(value) or low is None or high is None:
+            return value
+        readings = [f"{at:%H:%M} {_marked_reading(row, label)}" for at, row in sorted(monitor.items())
+                    if low <= at <= high and _marked_reading(row, label)]
+        if not readings:
+            return value
+        return ("—（窗口内读数带标记，未计入均值：" + "、".join(readings[:3])
+                + ("…" if len(readings) > 3 else "") + "）")
+
     values = means + [_dict(deltas.get(key)) for key in (
         "nearby_station_delta", "nearby_station_delta_pct", "same_city_delta", "same_city_delta_pct")]
     order = [p for p in _list(deltas.get("pollutant_order")) if isinstance(p, str) and p]
     pollutants = list(dict.fromkeys(order + sorted({p for group in values for p in group})))
     if any(values):
         yield from _table(["污染物", "本站均值", "邻站均值", "全市其余均值", "本站−邻站", "邻站Δ%", "本站−全市其余", "全市其余Δ%"],
-                          [[p, *(group.get(p) for group in values)] for p in pollutants])
+                          [[p, target_mean(p), *(group.get(p) for group in values[1:])] for p in pollutants])
     for key, label in (("trend_comparison", "全天趋势"), ("event_trend_comparison", "事件窗口趋势")):
         trends = deltas.get(key)
         if not _present(trends):
@@ -346,7 +397,8 @@ def _regional(deltas):
     if not _present(alignment):
         yield "未提供逐小时对齐记录（event_hourly_alignment）。"
     else:
-        yield "事件及前后逐小时对齐 event_hourly_alignment（本站 target，邻站 nearby 为邻站均值，— 表示该侧缺测）"
+        yield ("事件及前后逐小时对齐 event_hourly_alignment（本站 target，邻站 nearby 为邻站均值；"
+               "— 表示该侧无可用值；形如 985(Hsp) 的本站值是带数据标记的原始读数，取自 monitoring，未参与对比计算）")
         table = []
         for row in _list(alignment):
             if not isinstance(row, dict):
@@ -371,10 +423,21 @@ def _regional(deltas):
                                  if side in used)]
             if any(extra for _, _, extra in table):
                 headers.append("其他")
-            yield from _table(headers, [
-                [time, *(sides.get(side, {}).get(p) for p in names for side in used),
-                 *([_cell(extra)] if len(headers) > 1 + len(names) * len(used) else [])]
-                for time, sides, extra in table])
+
+            def cells(time_text, sides, extra):
+                at = presence.parse_time(time_text)
+                row = [time_text]
+                for p in names:
+                    for side in used:
+                        value = _dict(sides.get(side)).get(p)
+                        if not _present(value) and side == "target" and at is not None:
+                            value = _marked_reading(monitor.get(at), p) or None
+                        row.append(value)
+                if len(headers) > 1 + len(names) * len(used):
+                    row.append(_cell(extra))
+                return row
+
+            yield from _table(headers, [cells(*item) for item in table])
         if not isinstance(alignment, list):
             yield _cell(alignment)
     extra = set(deltas) - {"window", "trend_window", "pollutant_order", "target_station", "nearby_stations",
@@ -571,115 +634,212 @@ def _alarm_recovery_state(row):
     return f"恢复状态未解析：{value}"
 
 
-def _alarm_group_key(row):
-    """站房/数采/采集闸门告警按内容和状态分组；恢复/告警状态不同的记录必须分开。"""
-    description = str(row.get("descriptionDE") or row.get("description") or row.get("alarmContent")
-                      or row.get("content") or row.get("alarmType") or "未分类告警").strip()
-    return (
-        description,
-        str(row.get("criticalLevelStr") or row.get("alarmGrade") or row.get("alarmLevelStr") or "").strip(),
-        str(row.get("source") or "").strip(),
-        str(row.get("subCatalog") or row.get("alarmType") or "").strip(),
-        str(row.get("processStatusStr") or row.get("processStatus") or row.get("alarmStatus") or "").strip(),
-        str(row.get("warningStatus") or "").strip(),
-        _alarm_recovery_state(row),
-    )
+def _alarm_description(row):
+    return str(row.get("descriptionDE") or row.get("description") or row.get("alarmContent")
+               or row.get("content") or row.get("alarmType") or "未分类告警").strip()
 
 
-def _span_text(values):
-    texts = [str(value) for value in values if _present(value)]
-    if not texts:
-        return ""
-    if len(texts) == 1 or len(set(texts)) == 1:
-        return texts[0]
-    parsed = [(moment, text) for text in texts if (moment := _parse_dt(text)) is not None]
-    if len(parsed) == len(texts):
-        parsed.sort(key=lambda pair: pair[0])
-        return f"{parsed[0][1]}~{parsed[-1][1]}"
-    ordered = sorted(set(texts))
-    return f"{ordered[0]}~{ordered[-1]}"
+def _alarm_time(row):
+    return row.get("lauchTime") or row.get("alarmTime")
 
 
-def _alarm_group_line(description: str, detail, rows):
-    parts = [f"- {description}：{len(rows)} 条"]
-    level, source, catalog, status, warning_status, recovery_state = detail
-    if level:
-        parts.append(f"级别={level}")
-    if source:
-        parts.append(f"来源={source}")
-    if catalog:
-        parts.append(f"分类码={catalog}")
-    if status:
-        parts.append(f"处理状态={status}")
-    if warning_status:
-        parts.append(f"告警状态={warning_status}")
-    if recovery_state:
-        parts.append(f"恢复状态={recovery_state}")
-    times = _span_text(row.get("lauchTime") or row.get("alarmTime") for row in rows)
-    if times:
-        parts.append(f"告警时间={times}")
-    last_detect = _span_text(row.get("lastDetectTime") for row in rows)
-    if last_detect:
-        parts.append(f"末次检测={last_detect}")
-    resumed = _span_text(
-        row.get("resumeTime") for row in rows if _alarm_recovery_state(row) == "已恢复"
-    )
-    if resumed:
-        parts.append(f"恢复时间={resumed}")
-    ids = [row.get("id", row.get("alarmId")) for row in rows if _present(row.get("id", row.get("alarmId")))]
-    if ids:
-        texts = [str(value) for value in ids]
-        ordered = sorted(texts, key=lambda text: (0, int(text)) if text.isdigit() else (1, text))
-        if len(set(ordered)) == 1:
-            parts.append(f"ID={ordered[0]}")
-        else:
-            # 只列本组最小/最大 ID；中间 ID 未必属于本组（如跨度检查 67046、67076），
-            # 不能写成 67046~67076 让人误以为连续覆盖。逐条 ID 见来源明细。
-            parts.append(f"ID首末={ordered[0]}、{ordered[-1]}")
-    return "；".join(parts)
+def _alarm_level(row):
+    return str(row.get("criticalLevelStr") or row.get("alarmGrade") or row.get("alarmLevelStr") or "").strip()
 
 
-def _gate_lines(source):
-    """采集闸门：判定条件一行写完；触发采集的告警按告警明细的列展示，不照搬接口原始字段。
+def _alarm_rows(name, source):
+    """一个来源里的告警记录。结构不是告警列表时返回 None，由来源页按原样输出。"""
+    data = source.get("data")
+    if name in ("instrument_status", "environment"):
+        alarms = _dict(source.get("gate")).get("alarms")
+        return alarms if isinstance(alarms, list) else None
+    if name == "acquisition_alarm":
+        return data if isinstance(data, list) else None
+    if name == "station_alarm" and isinstance(data, list):
+        rows = []
+        for item in data:
+            logs = _dict(_dict(item).get("result")).get("alarmLogs")
+            if not isinstance(logs, list):
+                return None
+            rows.extend(_list(logs))
+        return rows
+    return None
 
-    大量同类历史告警（如连续多日的“其他监测设备离线”）按内容分组汇总，避免把研判核心
-    事实挤出首屏；组内每条明细仍完整保存在 sources.instrument_status.json → gate.alarms。
+
+def _merge_alarms(sources, feeds):
+    """各来源的告警记录按「告警内容 + 告警时间」合并成一次告警。
+
+    平台把一次告警写成触发行和恢复行两笔（恢复行带真实 resumeTime，触发行是 1900 年哨兵），
+    告警持续期间还每小时补一行触发行（告警时间不变、末次检测递增），同一告警又会出现在
+    站房、数采和闸门多个来源里。只有内容与告警时间都相同才并作一次：一次告警就是一个键，
+    恢复时间取各来源里真实出现过的，末次检测取最晚的。告警时间解析不了的记录单列，不丢。
     """
-    gate = source.get("gate")
-    if not isinstance(gate, dict):
+    events = {}
+    order = []
+    unparsed = {}
+    counts = {}
+    for name in feeds:
+        source = _dict(sources.get(name))
+        rows = _alarm_rows(name, source)
+        if rows is None or not rows:
+            continue
+        counts[name] = len(rows)
+        for row in rows:
+            at = presence.parse_time(_alarm_time(row)) if isinstance(row, dict) else None
+            if at is None:
+                unparsed.setdefault(name, []).append(row)
+                continue
+            key = (_alarm_description(row), at)
+            if key not in events:
+                events[key] = {"recovered": {}, "last_detect": None, "level": "", "category": "",
+                               "feeds": [], "stations": set()}
+                order.append(key)
+            event = events[key]
+            if name not in event["feeds"]:
+                event["feeds"].append(name)
+            station = str(row.get("stationCode") or "").strip()
+            if station:
+                event["stations"].add(station)
+            if _alarm_recovery_state(row) == "已恢复":
+                resumed = str(row.get("resumeTime")).strip()
+                # 各来源的时间格式不同（T 与空格分隔），按解析后的时刻去重，展示时再写成时分秒。
+                event["recovered"][presence.parse_time(resumed) or resumed] = resumed
+            detect = presence.parse_time(row.get("lastDetectTime"))
+            if detect is not None and (event["last_detect"] is None or detect > event["last_detect"]):
+                event["last_detect"] = detect
+            event["level"] = event["level"] or _alarm_level(row)
+            event["category"] = event["category"] or str(row.get("source") or "").strip()
+    if "environment" in counts:
+        # 动环闸门里的告警按采集口径就是动环类；这些行没有 source 字段。
+        for event in events.values():
+            event["category"] = event["category"] or ("动环监控" if "environment" in event["feeds"] else "")
+    stations = {code for event in events.values() for code in event["stations"]}
+    return {"events": events, "order": order, "unparsed": unparsed, "counts": counts,
+            "multi_station": len(stations) > 1}
+
+
+def _moment_text(moment, same_day=None):
+    if moment is None:
+        return ""
+    return f"{moment:%H:%M:%S}" if same_day is not None and moment.date() == same_day.date() else f"{moment:%m-%d %H:%M:%S}"
+
+
+def _occurrence_text(event, at, multi_station=False):
+    """一次告警写成「时刻（恢复 …）」；仍未恢复的带上末次检测，说明它持续到了什么时候。"""
+    text = _moment_text(at)
+    if multi_station and event["stations"]:
+        text = f"[{'/'.join(sorted(event['stations']))}] {text}"
+    recovered = sorted(event["recovered"], key=lambda moment: moment if isinstance(moment, datetime) else at)
+    if recovered:
+        shown = [_moment_text(moment, at) if isinstance(moment, datetime) else event["recovered"][moment]
+                 for moment in recovered]
+        return f"{text}（恢复 {'、'.join(shown[:4])}{'…' if len(shown) > 4 else ''}）"
+    detect = event["last_detect"]
+    tail = f"；末次检测 {_moment_text(detect, at)}" if detect and detect > at else ""
+    return f"{text}（未恢复{tail}）"
+
+
+def _alarm_event_lines(events, keys, multi_station=False):
+    """逐次列出：按来源分类、告警内容分组，同一内容的各次写在一行。"""
+    groups = {}
+    for key in keys:
+        event = events[key]
+        groups.setdefault((event["category"], key[0], event["level"]), []).append(key[1])
+    ordered = sorted(groups, key=lambda group: min(groups[group]))
+    for category in dict.fromkeys(group[0] for group in ordered):
+        if category:
+            yield f"## 来源：{category}"
+        for group in (item for item in ordered if item[0] == category):
+            label = group[1] + (f"（{group[2]}）" if group[2] else "")
+            body = "；".join(_occurrence_text(events[(group[1], at)], at, multi_station)
+                             for at in sorted(groups[group]))
+            yield f"- {label}：{body}"
+
+
+def _alarm_summary_lines(events, keys):
+    groups = {}
+    for at, description in ((key[1], key[0]) for key in keys):
+        groups.setdefault((events[(description, at)]["category"], description), []).append(at)
+    for (_category, description), times in sorted(groups.items(), key=lambda item: min(item[1])):
+        total = len(times)
+        recovered = sum(1 for at in times if events[(description, at)]["recovered"])
+        if recovered == total:
+            state = "均已恢复" if total > 1 else "已恢复"
+        elif not recovered:
+            state = "均未恢复" if total > 1 else "未恢复"
+        else:
+            state = f"已恢复 {recovered}、未恢复 {total - recovered}"
+        yield f"- {description}：{_span(min(times), max(times))} 共 {total} 次（{state}）"
+
+
+def _alarm_digest_lines(merged, sources, package):
+    events, order = merged["events"], merged["order"]
+    counts = merged["counts"]
+    for name, count in counts.items():
+        source = _dict(sources.get(name))
+        text = f"{SOURCE_TITLES.get(name, name)}（{name}）：{count} 条记录"
+        summary = _fields(source, ("summary", "message"))
+        if summary:
+            text += f"；{summary}"
+        time_range = _list(_dict(source.get("metadata")).get("time_range"))
+        if len(time_range) == 2:
+            text += f"；查询范围 {time_range[0]}—{time_range[1]}"
+        yield text
+    for index, item in enumerate(_list(_dict(sources.get("station_alarm")).get("data"))):
+        item = _dict(item)
+        result = _dict(item.get("result"))
+        if item.get("error"):
+            yield f"station_alarm data[{index}]：{_fields(item, ('station', 'error'))}"
+        statistics = _list(result.get("alarmStatistics"))
+        if statistics:
+            yield "站房告警平台统计（含被过滤的非诊断告警）：" + "、".join(
+                f"{_dict(entry).get('name')} {_dict(entry).get('count')}" for entry in statistics)
+    total = sum(counts.values())
+    yield (f"以上共 {total} 条记录，按「告警内容+告警时间」去重为 {len(order)} 次告警"
+           f"（其余 {total - len(order)} 条是其他来源的同一告警、持续期间的补报或触发/恢复配对，不再重复列出）；"
+           "逐条原文见各来源文件。")
+    stations = {code for event in events.values() for code in event["stations"]}
+    if len(stations) == 1:
+        yield f"站码={next(iter(stations))}（全部相同）"
+    multi_station = merged["multi_station"]
+    if merged["unparsed"]:
+        yield "## 告警时间无法解析的记录（原样保留）"
+        for rows in merged["unparsed"].values():
+            yield from _records(rows, _ALARM)
+    alignment = presence.align(sources, package)
+    if alignment is None:
+        yield "线索时刻不可用，无法按临近时段筛选：以下列出全部告警。"
+        yield from _alarm_event_lines(events, order, multi_station)
         return
+    margin = timedelta(minutes=presence.NEAR_MINUTES)
+    low, high = alignment.start - margin, alignment.end + margin
+
+    def near(key):
+        event, at = events[key], key[1]
+        detect = event["last_detect"]
+        # 此前发生、到现在仍未恢复且末次检测落在时段内的告警同样相关（如持续离线、通讯失败）。
+        return low <= at <= high or (bool(detect) and not event["recovered"] and detect >= low)
+
+    hits = [key for key in order if near(key)]
+    rest = [key for key in order if key not in hits]
+    yield (f"## 线索前后{presence.window_text()}内（{low:%m-%d %H:%M}—{high:%m-%d %H:%M}，"
+           f"含此前发生且仍未恢复的告警）：{len(hits)} 次" + ("，逐次列出" if hits else ""))
+    yield from _alarm_event_lines(events, hits, multi_station)
+    if rest:
+        yield (f"## 该时段之外另有 {len(rest)} 次告警，只给计数"
+               "（不解释本次线索，逐条见来源文件）")
+        yield from _alarm_summary_lines(events, rest)
+
+
+def _gate_rest_lines(source, alarm_pages):
+    """闸门的判定条件留在来源页；闸门里的告警只出现在去重汇总页。"""
+    gate = _dict(source.get("gate"))
     rest = {key: item for key, item in gate.items() if key != "alarms"}
     if _present(rest):
         yield "gate=" + _cell(rest)
-    alarms = [row for row in _list(gate.get("alarms")) if isinstance(row, dict)]
-    if not alarms:
-        return
-    groups = {}
-    order = []
-    for row in alarms:
-        key = _alarm_group_key(row)
-        if key not in groups:
-            groups[key] = []
-            order.append(key)
-        groups[key].append(row)
-    repeated = any(len(rows) > 1 for rows in groups.values())
-    if not repeated:
-        yield "触发采集的仪器告警（gate.alarms）："
-        yield from _records(alarms, _ALARM)
-        return
-    yield (f"触发采集的仪器告警（gate.alarms）：共 {len(alarms)} 条，按告警内容分组汇总"
-           "（逐条明细见 index.json → sources.instrument_status.gate.alarms）")
-    singletons = []
-    for key in order:
-        rows = groups[key]
-        description, level, source_name, catalog, status, warning_status, recovery_state = key
-        if len(rows) == 1:
-            singletons.append(rows[0])
-            continue
-        yield _alarm_group_line(
-            description, (level, source_name, catalog, status, warning_status, recovery_state), rows)
-    if singletons:
-        yield from _records(singletons, _ALARM)
+    alarms = _list(gate.get("alarms"))
+    if alarms and alarm_pages:
+        yield f"gate.alarms 共 {len(alarms)} 条，已并入诊断告警汇总（{'、'.join(alarm_pages)}），本页不再重复。"
 
 
 def _parse_dt(value):
@@ -697,10 +857,12 @@ def _parse_dt(value):
 
 
 def _near_clue_lines(name, source, package):
-    """线索时刻前后临近时段内的门禁/安防告警单独列出，供运维进站核验优先阅读。
+    """线索时刻前后临近时段内的门禁记录、可查看的抓拍图片单独列出，供运维进站核验优先阅读。
 
     窗口取线索前后各 NEAR_MINUTES（6 小时）：触发后才到场的运维（如接报警后进站处置）
     同样要列出。每条注明相对线索的时刻，与入口页「在场与工单对齐」同一口径。
+    安防抓拍只列已缓存图片的记录（模型读图片路径就能看画面）；没有图片的抓拍时间已在
+    上方的时间串里，不再逐行重复一遍。
     """
     if name not in ("door", "video"):
         return
@@ -715,6 +877,8 @@ def _near_clue_lines(name, source, package):
     for row in rows:
         if not isinstance(row, dict):
             continue
+        if name == "video" and not str(row.get("image_path") or "").strip():
+            continue
         at = presence.parse_time(row.get(time_key))
         if at is None or at not in near_times:
             continue
@@ -722,28 +886,150 @@ def _near_clue_lines(name, source, package):
     if not hits:
         return
     hits.sort(key=lambda item: item[0])
-    yield (f"## 线索时刻（{alignment.end:%Y-%m-%d %H:%M:%S}）前后{presence.window_text()}内的记录"
-           "（运维进站优先核验：门禁看人员姓名，安防告警看抓拍图片）")
+    moment = f"线索时刻（{alignment.end:%Y-%m-%d %H:%M:%S}）前后{presence.window_text()}内"
+    if name == "video":
+        yield (f"## {moment}已缓存的抓拍图片，共 {len(hits)} 条"
+               "（运维进站优先核验：用 read_file 读取图片路径查看画面）")
+    else:
+        yield f"## {moment}的门禁记录（运维进站优先核验：看人员姓名）"
     yield from _records([row for _at, row in hits], (("相对线索", "相对线索"),) + _COLUMNS.get(name, ()))
 
 
-def _grouped_alarm_lines(rows, *, source_hint):
-    """长告警列表按内容分组汇总（保留时间跨度/状态/ID 范围），避免重复重试行撑爆 read_file 单次预览。"""
-    groups = {}
-    order = []
+# 抓拍列表只有这三列逐行不同时才压成时间串；带画面描述、处理结果等信息的行仍逐行成表。
+_VIDEO_COMPACT = {"ID", "时间", "抓拍图片 image_path"}
+
+
+def _video_lines(rows, alignment):
+    """同质的抓拍列表压成时间串；不适合压缩时返回 None，调用方照常逐行成表。
+
+    一天几十上百条人脸抓拍逐行成表要好几页，研判要的只是「哪些时段有人在、离线索多近、
+    哪几张图能看」。按间隔 30 分钟分段，每段写明首末时刻与相对线索的位置，段内只列 ID 与时间。
+    """
+    if not isinstance(rows, list) or len(rows) < 2 or not all(isinstance(row, dict) for row in rows):
+        return None
+    selected = [(key, label) for key, label in _COLUMNS["video"] if any(key in row for row in rows)]
+    if not selected or not all(any(key in row for key, _ in selected) for row in rows):
+        return None
+    headers, _folded, notes = _fold_columns([label for _, label in selected],
+                                            [[row.get(key) for key, _ in selected] for row in rows])
+    if not set(headers) <= _VIDEO_COMPACT:
+        return None
+    moments = [(presence.parse_time(row.get("captured_at")), row) for row in rows]
+    if any(at is None for at, _ in moments):
+        return None
+    moments.sort(key=lambda item: item[0])
+    lines = list(notes)
+    relation = ""
+    if alignment:
+        relation = f"；已注明相对线索的时刻，线索前后{presence.window_text()}内的抓拍优先核验"
+    lines.append(f"安防告警 {len(rows)} 条，间隔超过 30 分钟另起一段，每段只列 ID 与时间{relation}；有图片的见下方")
+    runs = []
+    for at, row in moments:
+        if runs and (at - runs[-1][-1][0]).total_seconds() <= 1800:
+            runs[-1].append((at, row))
+        else:
+            runs.append([(at, row)])
+
+    def mark(at):
+        return f"（{alignment.relation(at)}）" if alignment else ""
+
+    for run in runs:
+        first, last = run[0][0], run[-1][0]
+        if len(run) == 1:
+            lines.append(f"{_moment_text(first)}{mark(first)}，ID {_cell(run[0][1].get('id', run[0][1].get('alarm_id')))}")
+            continue
+        items = "、".join(f"{_cell(row.get('id', row.get('alarm_id')))} {_moment_text(at, first)}"
+                         for at, row in run)
+        lines.append(f"{_moment_text(first)}{mark(first)}—{_moment_text(last, first)}{mark(last)}，"
+                     f"共 {len(run)} 条：{items}")
+    return lines
+
+
+def _feed_lines(name, source, alarm_pages):
+    """告警类来源自己的摘要页：只留非告警内容，并指明告警明细并到了哪一页；没有可写内容时不出页。
+
+    数采、站房两个来源只有告警明细，全部进汇总页，连状态行也在汇总页开头写一遍，这里不出页；
+    仪器状态与动环还有各自的序列/异常行，出一页并指向汇总页。
+    """
+    data = source.get("data")
+    rows = _alarm_rows(name, source)
+    if name in ("instrument_status", "environment"):
+        if not _present(data):
+            # 只有闸门告警、没有数据：告警已在汇总页，这里没有别的可写。
+            return
+    elif rows is None:
+        # 数采/站房不是告警列表结构（旧包、失败返回）：按原样输出，不猜。
+        if not _present(data):
+            return
+        yield _fields(source, ("status", "record_count", "summary"))
+        yield _count_note(source.get("record_count"), data)
+        yield from _records(data, _COLUMNS.get(name, ()))
+        return
+    else:
+        return
+    yield _fields(source, ("status", "record_count", "summary"))
+    metadata = _without_provenance(source.get("metadata"))
+    if _present(metadata):
+        yield "metadata=" + _cell(metadata)
+    if name == "instrument_status" and isinstance(data, dict):
+        yield from _instrument(data)
+        yield from _gate_rest_lines(source, alarm_pages)
+    elif name == "environment" and isinstance(_dict(data).get("tableData"), list):
+        yield from _gate_rest_lines(source, alarm_pages)
+        table = data["tableData"]
+        marked = [row for row in table if isinstance(row, dict)
+                  and str(row.get("mark", row.get("Mark", "")) or "").strip().upper() not in {"", "N"}]
+        summary = {key: data.get(key) for key in ("normal_record_count", "abnormal_mark_available") if key in data}
+        yield f"动环查询摘要：返回 {len(table)} 条，带非 N 标记异常 {len(marked)} 条；metadata={_cell(summary)}"
+        if marked:
+            yield "动环异常记录（仅异常项）："
+            yield from _records(marked, (_TIME, ("timepoint", "时间"), ("stationName", "站名"),
+                                         ("pollutantCode", "指标码"), ("itemCode", "指标码"), ("itemName", "指标"),
+                                         ("monValue", "值"), ("value", "值"), ("unit", "单位"), ("mark", "标记")))
+        else:
+            yield "没有需要展开的动环异常行；不将未采集数据或缺少 mark 的行解释为正常。"
+    else:
+        yield from _gate_rest_lines(source, alarm_pages)
+        yield _count_note(source.get("record_count"), data)
+        yield from _records(data)
+
+
+def _span(start, end):
+    if start == end:
+        return f"{start:%m-%d %H:%M}"
+    if start.date() == end.date():
+        return f"{start:%m-%d %H:%M}—{end:%H:%M}"
+    return f"{start:%m-%d %H:%M}—{end:%m-%d %H:%M}"
+
+
+def _flagged(key, value):
+    """污染物数据标记非空且不是 N（正常）才算带标识。"""
+    return str(key).lower().endswith("_mark") and _present(value) and str(value).strip().upper() != "N"
+
+
+def _flag_ranges(rows):
+    """五分钟标识按连续时段合并：相邻两点标识相同就写成一段，校准/跨度检查的起止一目了然。"""
+    spans = []
+    loose = []
     for row in rows:
         if not isinstance(row, dict):
+            loose.append(_cell(row))
             continue
-        key = _alarm_group_key(row)
-        if key not in groups:
-            groups[key] = []
-            order.append(key)
-        groups[key].append(row)
-    yield f"共 {len(rows)} 条，按告警内容分组汇总（逐条明细见 {source_hint}）"
-    for key in order:
-        description, level, source_name, catalog, status, warning_status, recovery_state = key
-        yield _alarm_group_line(
-            description, (level, source_name, catalog, status, warning_status, recovery_state), groups[key])
+        flags = sorted({f"{str(key)[:-5].lower()}={value}" for key, value in row.items()
+                        if _flagged(key, value)})
+        if not flags:
+            continue
+        when = row.get("timePoint") or row.get("TimePoint") or row.get("time")
+        at = presence.parse_time(when)
+        if at is None:
+            loose.append(f"{when} " + "；".join(flags))
+        elif spans and spans[-1][2] == flags and timedelta(0) < at - spans[-1][1] <= timedelta(minutes=5):
+            spans[-1][1] = at
+        else:
+            spans.append([at, at, flags])
+    for start, end, flags in spans:
+        yield f"{_span(start, end)} " + "；".join(flags)
+    yield from loose
 
 
 def _source_lines(name, source, package):
@@ -752,15 +1038,15 @@ def _source_lines(name, source, package):
     metadata = _without_provenance(source.get("metadata"))
     if _present(metadata):
         yield "metadata=" + _cell(metadata)
-    if name != "instrument_status" or not isinstance(data, dict):
-        yield from _gate_lines(source)
     if name == "comparison":
         target = source.get("target_station_code") or _dict(package.get("event_context")).get("site_id")
         yield _fields(source, ("target_station_code", "selection_note", "nearest_station_code"))
         yield from _records(source.get("comparison_stations"), (("station_code", "站码"), ("station_name", "站名"),
                             ("distance_km", "距离km"), ("is_nearest", "最近邻站")))
         if _present(source.get("regional_deltas")):
-            yield from _regional(source["regional_deltas"])
+            monitoring = _dict(_dict(package.get("sources")).get("monitoring"))
+            yield from _regional(source["regional_deltas"],
+                                 _monitoring_index(_monitoring_rows(monitoring.get("data")), target))
         else:
             yield "未提供 regional_deltas。"
         if _present(data):
@@ -778,57 +1064,20 @@ def _source_lines(name, source, package):
         if inner:
             yield _fields(data, sorted(set(data) - {"station_hour", "station_5minute"}))
         five = _dict(_dict(data).get("station_5minute"))
+        flagged = [row for row in _list(five.get("data")) if isinstance(row, dict)
+                   and any(_flagged(key, value) for key, value in row.items())]
         if five:
-            yield "五分钟标识：" + str(five.get("status") or "未知")
-            for row in _list(five.get("data")):
-                flags = [f"{k[:-5]}={v}" for k, v in row.items()
-                         if k.lower().endswith("_mark") and _present(v)]
-                if flags:
-                    when = row.get("timePoint") or row.get("TimePoint") or row.get("time")
-                    yield f"{when} " + "；".join(flags)
-    elif name == "instrument_status" and isinstance(data, dict):
-        yield from _instrument(data)
-        yield from _gate_lines(source)
-    elif name == "environment" and isinstance(_dict(data).get("tableData"), list):
-        rows = data["tableData"]
-        marked = [row for row in rows if isinstance(row, dict)
-                  and str(row.get("mark", row.get("Mark", "")) or "").strip().upper() not in {"", "N"}]
-        summary = {key: data.get(key) for key in ("normal_record_count", "abnormal_mark_available") if key in data}
-        yield f"动环查询摘要：返回 {len(rows)} 条，带非 N 标记异常 {len(marked)} 条；metadata={_cell(summary)}"
-        if marked:
-            yield "动环异常记录（仅异常项）："
-            yield from _records(marked, (_TIME, ("timepoint", "时间"), ("stationName", "站名"),
-                                         ("pollutantCode", "指标码"), ("itemCode", "指标码"), ("itemName", "指标"),
-                                         ("monValue", "值"), ("value", "值"), ("unit", "单位"), ("mark", "标记")))
-        else:
-            yield "没有需要展开的动环异常行；不将未采集数据或缺少 mark 的行解释为正常。"
-    elif name == "station_alarm" and isinstance(data, list):
-        for index, item in enumerate(data):
-            result = _dict(_dict(item).get("result"))
-            if not result:
-                yield _cell(item)
-                continue
-            yield _fields(item, ("station", "error"))
-            yield _fields(result, sorted(set(result) - {"alarmLogs"}))
-            rows = [row for row in _list(result.get("alarmLogs")) if isinstance(row, dict)]
-            if len(rows) > 12:
-                yield from _grouped_alarm_lines(
-                    rows, source_hint=f"sources/station_alarm.json → data[{index}].result.alarmLogs")
-            else:
-                yield from _records(rows, _COLUMNS.get(name, ()))
-    elif name == "acquisition_alarm" and isinstance(data, list):
-        yield _count_note(source.get("record_count"), data)
-        if len(data) > 12:
-            yield from _grouped_alarm_lines(data, source_hint="sources/acquisition_alarm.json → data")
-        else:
-            yield from _records(data, _COLUMNS.get(name, ()))
+            yield ("五分钟标识：" + str(five.get("status") or "未知")
+                   + (f"（{len(flagged)} 个五分钟点带标识，按连续时段合并）" if flagged else ""))
+            yield from _flag_ranges(flagged)
     else:
         if isinstance(data, dict) and isinstance(data.get("list"), list):
             yield _fields(data, sorted(set(data) - {"list"}))
             yield _count_note(data.get("total"), data["list"])
             data = data["list"]
         yield _count_note(source.get("record_count"), data)
-        yield from _records(data, _COLUMNS.get(name, ()))
+        compact = _video_lines(data, presence.align(_dict(package.get("sources")), package)) if name == "video" else None
+        yield from compact if compact is not None else _records(data, _COLUMNS.get(name, ()))
     yield from _near_clue_lines(name, source, package)
 
 
@@ -988,6 +1237,46 @@ def _panorama(sources, package):
         yield "未展开：" + "、".join(omitted)
 
 
+def _key_readings(sources, package):
+    """线索所在整点及其前一个整点的本站读数（原始值，带数据标记）与邻站同期均值。
+
+    研判最常回查的就是这几个数字（报警值是不是标记值、邻站同不同步），原先散在监测页和
+    对比页里，对比页还把带标记的值留成「—」；放回导读首页，模型不必为它们翻页。
+    """
+    alignment = presence.align(sources, package)
+    if alignment is None:
+        return
+    site = _dict(package.get("event_context")).get("site_id")
+    monitor = _monitoring_index(_monitoring_rows(_dict(sources.get("monitoring")).get("data")), site)
+    if not monitor:
+        return
+    nearby = {}
+    for row in _list(_dict(_dict(sources.get("comparison")).get("regional_deltas")).get("event_hourly_alignment")):
+        at = presence.parse_time(_dict(row).get("time"))
+        if at is not None:
+            nearby[at] = _dict(_dict(row).get("nearby"))
+    hour = alignment.start.replace(minute=0, second=0, microsecond=0)
+    hours = sorted({hour - timedelta(hours=1), hour,
+                    alignment.end.replace(minute=0, second=0, microsecond=0)})
+    lines = []
+    for at in hours:
+        row = monitor.get(at)
+        if row is None:
+            continue
+        mine = [f"{label} {_cell(row.get(key))}" for key, label in _POLLUTANTS
+                if _present(row.get(key)) and _cell(row.get(key)) != "—"]
+        text = f"{at:%m-%d %H:%M} 本站 " + ("、".join(mine) if mine else "无常规污染物读数")
+        peers = [f"{label} {_cell(nearby[at].get(label))}" for _key, label in _POLLUTANTS
+                 if _present(nearby.get(at, {}).get(label))]
+        if peers:
+            text += "；邻站 " + "、".join(peers)
+        lines.append(text)
+    if lines:
+        # 线索所在小时没有监测行时不留空标题。
+        yield "## 线索时刻读数（本站原始值，括号内是数据标记；邻站为同期均值）"
+        yield from lines
+
+
 def _index_lines(package, names, pages):
     sources = _dict(package.get("sources"))
     statuses = _dict(package.get("source_status"))
@@ -995,9 +1284,16 @@ def _index_lines(package, names, pages):
     context = _dict(package.get("event_context"))
     yield _fields(context, ("site_id", "site_name", "primary_clue_tag"))
     yield _windows(package.get("time_windows"))
-    yield "来源状态/条数：" + "；".join(
-        f"{name}:{_dict(sources.get(name)).get('status') or statuses.get(name) or '未知'}/"
-        f"{_dict(sources.get(name)).get('record_count', '—')}" for name in names)
+    yield from _key_readings(sources, package)
+    # 各来源的状态、条数在下方来源表里逐行都有；首页只点出没成功的，给线索时刻读数让位。
+    troubled = []
+    for name in names:
+        source = _dict(sources.get(name))
+        state = source.get("status") or statuses.get(name) or "未知"
+        if state not in ("success", "empty"):
+            troubled.append(f"{name}:{state}/{source.get('record_count', '—')}")
+    if troubled:
+        yield "未成功来源：" + "；".join(troubled)
     legend = _dict(_dict(sources.get("monitoring")).get("mark_definitions"))
     if legend:
         yield "本站监测标识：" + "；".join(f"{code}={meaning}" for code, meaning in legend.items())
@@ -1005,8 +1301,10 @@ def _index_lines(package, names, pages):
     yield from presence.alignment_lines(presence.align(sources, package))
     comparison = _dict(package.get("alarm_comparison"))
     if comparison:
+        merged = any("alarm_digest" in file for files in pages.values() for file in files)
         yield (f"站房/数采诊断明细 {comparison['station_record_count']}/{comparison['acquisition_record_count']} 条；"
-               f"时段重叠 {comparison['event_overlap_count']} 条（未跨源去重）。")
+               f"时段重叠 {comparison['event_overlap_count']} 条（按取证小时计，未跨源去重）"
+               + ("；摘要已把各来源告警按内容与时间去重合并" if merged else "") + "。")
     # 来源与摘要文件合成一张表：导读每轮必读，两处各列一遍来源名只会把它推过 2000 字符
     # （read_file 从 2000 字符起会附带“仅展示前 N 行”的续读提示）。
     yield "## 来源与摘要文件"
@@ -1020,10 +1318,11 @@ def _index_lines(package, names, pages):
         if files and source_file_name(name) != f"{name}.json":
             files.append(f"原文 sources/{source_file_name(name)} → data")
         title = SOURCE_TITLES.get(name)
-        # 成功且已有摘要页的来源不再在首页重复 summary（每个摘要页首行都会再写一遍）：
+        # 成功且已有摘要页（或明细并入了汇总页）的来源不再在首页重复 summary（摘要页首行都会再写一遍）：
         # 首页要留给「在场与工单对齐」，整页保持在 read_file 的 2000 字符预览以内。
         # 为空、失败、未采集与部分成功的来源没有可读正文，仍在这里写明原因。
-        paged = source.get("status") == "success" and any(item.startswith("digest-") for item in files)
+        paged = source.get("status") == "success" and (
+            any(item.startswith("digest-") for item in files) or ALARM_POINTER in files)
         if source:
             summary = (_fields(source, ("message", "error", "reason")) if paged
                        else _fields(source, ("summary", "message", "error", "reason")))
@@ -1031,6 +1330,12 @@ def _index_lines(package, names, pages):
             summary = sources.get(name)
         rows.append([f"{name}（{title}）" if title else name, "、".join(files) or "—",
                      source.get("status") or statuses.get(name), source.get("record_count"), summary])
+    if pages.get(ALARM_DIGEST_NAME):
+        # 汇总页单列一行，排在它覆盖的第一个来源之前；各来源行不重复罗列它的文件名。
+        feeds = [name for name in ALARM_FEEDS if name in pages.get(ALARM_FEEDS_KEY, ())]
+        position = names.index(feeds[0]) if feeds else len(rows)
+        rows.insert(position, [f"诊断告警汇总（{'、'.join(feeds) or '告警类来源'} 去重合并）",
+                               "、".join(pages[ALARM_DIGEST_NAME]), "—", "—", "—"])
     if "collection_notes" in pages:
         rows.append(["采集口径说明（collection_notes）", "、".join(pages["collection_notes"]), "—", "—", "—"])
     yield from _table(headers, rows)
@@ -1049,8 +1354,17 @@ def _skipped_gates(package, names):
     for name in names:
         source = _dict(sources.get(name))
         if not _present(source.get("data")) and source.get("gate"):
-            gates.append(f"sources.{name}.gate={_cell(source['gate'])}")
+            # 闸门里的告警明细在诊断告警汇总页，这里只写判定条件。
+            gate = {key: item for key, item in _dict(source["gate"]).items() if key != "alarms"}
+            gates.append(f"sources.{name}.gate={_cell(gate)}")
     return gates
+
+
+def _has_records(data):
+    """data 里是否有任何记录行；空列表或只装着空列表的 dict（如门禁的空分页）都不算。"""
+    if isinstance(data, dict):
+        return any(_has_records(value) for value in data.values())
+    return isinstance(data, list) and bool(data)
 
 
 def build_evidence_digest(package: dict) -> list[dict]:
@@ -1062,10 +1376,38 @@ def build_evidence_digest(package: dict) -> list[dict]:
     sections = []
     pages = {}
     section_number = 0
+    merged = _merge_alarms(sources, [name for name in ALARM_FEEDS if name in names])
+    alarm_pages: list[str] = []
+    merged_emitted = False
     for name in names:
         source = _dict(sources[name])
-        if not _present(source.get("data")) and not (name == "comparison" and _present(source.get("regional_deltas"))):
+        if name in ALARM_FEEDS and not merged_emitted:
+            # 去重汇总页排在第一个告警类来源之前，来源页里才能直接写出它的文件名。
+            merged_emitted = True
+            if merged["counts"]:
+                section_number += 1
+                built = list(_section(
+                    f"digest-{section_number:02d}-{ALARM_DIGEST_NAME}", ALARM_DIGEST_TITLE,
+                    "index.json → sources.<来源名>.gate.alarms，sources/station_alarm.json、sources/acquisition_alarm.json → data",
+                    _alarm_digest_lines(merged, sources, package)))
+                alarm_pages = [item["name"] + PAGE_SUFFIX for item in built]
+                pages[ALARM_DIGEST_NAME] = list(alarm_pages)
+                pages[ALARM_FEEDS_KEY] = list(merged["counts"])
+                sections.extend(built)
+        if name in ALARM_FEEDS:
+            lines = list(_feed_lines(name, source, alarm_pages))
+            if not any(line[1] if isinstance(line, tuple) else line for line in lines):
+                # 明细全在汇总页的来源不出空页，来源表里指向汇总页那一行。
+                if name in merged["counts"]:
+                    pages[name] = [ALARM_POINTER]
+                continue
+        elif not _present(source.get("data")) and not (name == "comparison" and _present(source.get("regional_deltas"))):
             continue
+        elif source.get("status") == "empty" and not source.get("record_count") and not _has_records(source.get("data")):
+            # 查询成功但没有记录（门禁常如此）：来源表里那一行已写明，不再出一页只有状态行的摘要。
+            continue
+        else:
+            lines = _source_lines(name, source, package)
         section_number += 1
         filename = source_file_name(name)
         ref = f"index.json → sources.{name}"
@@ -1074,7 +1416,7 @@ def build_evidence_digest(package: dict) -> list[dict]:
         if name == "comparison":
             ref += "，index.sources.comparison.regional_deltas"
         base = f"digest-{section_number:02d}-{filename[:-5]}"
-        built = list(_section(base, SOURCE_TITLES.get(name, "其他来源"), ref, _source_lines(name, source, package)))
+        built = list(_section(base, SOURCE_TITLES.get(name, "其他来源"), ref, lines))
         pages[name] = [item["name"] + PAGE_SUFFIX for item in built]
         sections.extend(built)
     # 采集口径（各来源为何抓取/跳过的通用说明，加上本次未采集来源的判定条件）不进每轮必读的导读：
@@ -1156,7 +1498,8 @@ def ensure_evidence_digest(dir_path: Path, package: dict) -> list[dict] | None:
     """对重组后的完整包补齐派生文件，入口最后发布，旧 index 和原始来源不变。
 
     摘要页跟着当前代码的渲染结果走：缺的补上，内容过期的重新发布（2026-12-19 实测近 6 天
-    71 个事件的最新证据包导读都停在旧格式，只重启不换页，研判读到的仍是旧视图）。
+    71 个事件的最新证据包导读都停在旧格式，只重启不换页，研判读到的仍是旧视图）；
+    新渲染不再产出的旧页一并删掉，否则模型按旧文件名还能读到被瘦身掉的明细。
     """
     entries = build_evidence_digest(package)
     if not entries:
@@ -1168,4 +1511,12 @@ def ensure_evidence_digest(dir_path: Path, package: dict) -> list[dict] | None:
         # 字符数按落盘的正文算；旧页被读者占着没能替换时，就是旧页的长度。
         manifest.append({"name": entry["name"], "path": format_agent_path(path),
                          "title": entry["title"], "chars": _publish(path, entry["text"])})
+    current = {f"{entry['name']}{PAGE_SUFFIX}" for entry in entries}
+    for path in dir_path.glob(f"digest-*{PAGE_SUFFIX}"):
+        if path.name in current:
+            continue
+        try:
+            path.unlink(missing_ok=True)
+        except OSError as exc:
+            logger.warning("smart_event_digest_stale_page_kept", path=str(path), error=str(exc))
     return manifest[::-1]

@@ -127,6 +127,23 @@ def running(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_overlong_work_order_content_gets_actionable_receipt(running):
+    """超限不自动截断（保持 120 字上限）：回执写明字段、当前字数与上限，模型照着删；没有记录落库。"""
+    context, *_ = running
+    result = await tool.SubmitSmartEventJudgmentTool().execute(
+        context=context, **judgment(work_order_content="字" * 139))
+    assert result["success"] is False and result["status"] == "failed"
+    assert result["summary"] == ("工单内容 work_order_content：当前 139 字，超过上限 120 字，"
+                                 "请删减到 120 字以内后重新提交（只改这一项，其余字段原样保留）")
+    assert task_review.list_reviews(pending_only=False) == []
+    # 非 Pydantic 校验错误原样返回；列表超限按“项”计
+    assert tool._error_text(ValueError("本轮已提交")) == "本轮已提交"
+    with pytest.raises(ValidationError) as caught:
+        tool.SmartEventJudgment.model_validate(judgment(actions=["建议"] * 6))
+    assert tool._error_text(caught.value) == "actions：当前 6 项，超过上限 5 项，请删减到 5 项以内后重新提交（只改这一项，其余字段原样保留）"
+
+
+@pytest.mark.asyncio
 async def test_actual_submission_is_derived_and_idempotent(running):
     context, *_ = running
     submit = tool.SubmitSmartEventJudgmentTool()
