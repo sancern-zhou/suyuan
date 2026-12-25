@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -27,24 +29,24 @@ class AccessPolicyTests(unittest.TestCase):
         cls.policy = load_access_policy()
         cls.tables = cls.policy["tables"]
 
-    def test_complete_272_object_universe(self):
-        # 249 runtime SQL Server entries + 1 door API ODS input + 22 local dbt
-        # datasets = 272.  No runtime/local name overlap is allowed.
+    def test_complete_273_object_universe(self):
+        # 250 runtime SQL Server entries + 1 door API ODS input + 22 local dbt
+        # datasets = 273.  No runtime/local name overlap is allowed.
         runtime_count = self.policy["runtime_evidence"]["logical_table_count"]
         local = set(self.policy["local_datasets"])
-        self.assertEqual(runtime_count, 249)
+        self.assertEqual(runtime_count, 250)
         self.assertEqual(len(local), 22)
         self.assertIn("acs_door_records", self.tables)
         self.assertFalse(local & {name for name, e in self.tables.items() if e["origin"] == "sql_server"})
         self.assertEqual(len(self.tables), runtime_count + 1 + len(local))
-        self.assertEqual(len(self.tables), 272)
+        self.assertEqual(len(self.tables), 273)
 
     def test_counts_and_explicit_source_only_set(self):
         self.assertEqual(self.policy["counts"], {
             "source_only": 7,
             "hybrid": 25,
             "local_derived": 18,
-            "local_dimension": 20,
+            "local_dimension": 21,
             "observation_history": 202,
         })
         self.assertEqual(set(self.policy["source_only"]), {
@@ -92,7 +94,7 @@ class AccessPolicyTests(unittest.TestCase):
 
     def test_every_retained_sync_has_batch_and_dbt_source(self):
         kept = set(self.policy["kept_sync"])
-        self.assertEqual(len(kept), 243)  # 250 ODS inputs minus 7 source_only
+        self.assertEqual(len(kept), 244)  # 251 ODS inputs minus 7 source_only
         for name in kept:
             self.assertTrue(self.tables[name]["sync_batches"], name)
         for batch, members in self.policy["sync_batch_now"].items():
@@ -102,7 +104,7 @@ class AccessPolicyTests(unittest.TestCase):
 
     def test_fallback_and_grant_manifest_are_consistent(self):
         plan = gen_ods_fallback_contract.build_plan()
-        self.assertEqual(len(plan["fallback"]), 10)
+        self.assertEqual(len(plan["fallback"]), 11)
         self.assertEqual(len(plan["source_direct"]), 32)
         self.assertEqual(plan["local_gap"], [])
         self.assertEqual(plan["source_direct_gap"], [])
@@ -113,6 +115,22 @@ class AccessPolicyTests(unittest.TestCase):
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         self.assertEqual(manifest["tables"], plan["fallback"])
         self.assertEqual(manifest["policy_revision"], self.policy["policy_revision"])
+
+    def test_alarm_rule_zone_dimension_stays_a_local_fallback_table(self):
+        # alm_rule.stationid holds applied zone codes; the zone→station map must
+        # stay a synced local dimension so rule coverage can be joined locally.
+        name = "bsd_regiondistrict_station"
+        entry = self.tables[name]
+        self.assertEqual(entry["policy"], "local_dimension")
+        self.assertEqual(entry["source_db"], "air_province_bsd")
+        self.assertEqual(entry["access_routes"], ["local_ods_fallback"])
+        self.assertEqual(
+            entry["sync_batches"], ["sync_daily_check", "sync_daily_full"]
+        )
+        self.assertIn(name, self.policy["kept_sync"])
+        self.assertIn(name, self.policy["kept_snapshots"])
+        self.assertIn(name, gen_ods_fallback_contract.build_plan()["fallback"])
+        self.assertIn("alm_rule", gen_ods_fallback_contract.build_plan()["fallback"])
 
     def test_source_reader_grant_is_minimal_and_dry_run(self):
         _policy, groups = gen_source_readonly_grant.selected_objects()
@@ -126,6 +144,46 @@ class AccessPolicyTests(unittest.TestCase):
         executable = [line for line in content.splitlines() if not line.lstrip().startswith("--")]
         self.assertFalse(any("db_datareader" in line for line in executable))
         self.assertFalse(any("alarmlog_" in line or "integrated_h_" in line for line in executable))
+
+    def test_runtime_layout_check_works_without_backend_tree(self):
+        # Deployed runtime copy (E:\Tools\suyuan-jiangsu\sync) has no backend
+        # tree and is shallower than the repo; --check/--grant must still work
+        # because sync-daily.cmd and dq_check.py invoke it from there.
+        tmp = Path(tempfile.mkdtemp(prefix="odsrt_"))
+        try:
+            rt_sync = tmp / "rt" / "sync"
+            (rt_sync / "generated").mkdir(parents=True)
+            shutil.copy2(SYNC_DIR / "gen_ods_fallback_contract.py", rt_sync)
+            shutil.copy2(SYNC_DIR / "access_policy_loader.py", rt_sync)
+            for name in (
+                "access_policy.json", "ods_fallback_contract.txt", "ods_fallback_grants.json"
+            ):
+                shutil.copy2(SYNC_DIR / "generated" / name, rt_sync / "generated" / name)
+            shutil.copytree(
+                SYNC_DIR / "datasets", rt_sync / "datasets",
+                ignore=shutil.ignore_patterns("__pycache__"),
+            )
+            shutil.copytree(
+                SYNC_DIR.parent / "dbt" / "models", tmp / "rt" / "dbt" / "models",
+                ignore=shutil.ignore_patterns("__pycache__"),
+            )
+            script = str(rt_sync / "gen_ods_fallback_contract.py")
+            proc = subprocess.run(
+                [sys.executable, script, "--check"], cwd=str(rt_sync),
+                capture_output=True, timeout=60,
+            )
+            output = (proc.stdout + proc.stderr).decode("utf-8", errors="replace")
+            self.assertEqual(proc.returncode, 0, output)
+            self.assertIn("ODS fallback OK", output)
+            refuse = subprocess.run(
+                [sys.executable, script], cwd=str(rt_sync),
+                capture_output=True, timeout=60,
+            )
+            self.assertEqual(refuse.returncode, 2)
+            self.assertIn("requires the repository sync directory",
+                          refuse.stderr.decode("utf-8", errors="replace"))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
 
     def test_sync_gate_fails_closed(self):
         with patch.object(access_policy_loader, "POLICY_PATH", SYNC_DIR / "generated" / "does_not_exist.json"):

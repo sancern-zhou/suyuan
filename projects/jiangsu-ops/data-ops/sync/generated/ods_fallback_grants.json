@@ -1,12 +1,13 @@
 {
   "schema_version": 1,
-  "policy_revision": "f7ec271dd29f62578d51155c45cc6c887e1249dbd0185d58997062ee5f3bcdc5",
+  "policy_revision": "177981fe1cd4ae6d46fd073ca32b30618d0957f8870e4fce9096e23a5759790f",
   "schema": "jiangsu_ods",
   "role": "agent_reader",
   "tables": [
     "alm_rule",
     "bsd_maintenanceunit",
     "bsd_region",
+    "bsd_regiondistrict_station",
     "bsd_usergroup",
     "bsd_usergroup_station",
     "bsd_usergroup_station_devicetype",

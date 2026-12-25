@@ -2,7 +2,7 @@
   "schema_version": 1,
   "project": "jiangsu-ops",
   "source_of_truth": "sync/datasets/_source_table_registry.yaml",
-  "policy_revision": "f7ec271dd29f62578d51155c45cc6c887e1249dbd0185d58997062ee5f3bcdc5",
+  "policy_revision": "177981fe1cd4ae6d46fd073ca32b30618d0957f8870e4fce9096e23a5759790f",
   "source_query_default_database": "opa_product_data",
   "source_query_allowed_databases": [
     "opa_product_data",
@@ -11,14 +11,14 @@
   ],
   "runtime_evidence": {
     "kind": "read-only sync_config.json; credentials and SQL predicates excluded",
-    "logical_table_count": 249,
+    "logical_table_count": 250,
     "full_load_since": "2026-06-01T00:00:00"
   },
   "counts": {
     "source_only": 7,
     "hybrid": 25,
     "local_derived": 18,
-    "local_dimension": 20,
+    "local_dimension": 21,
     "observation_history": 202
   },
   "tables": {
@@ -4847,6 +4847,44 @@
       "referenced_by_models": [],
       "referenced_by_snapshots": [
         "bsd_region"
+      ],
+      "referenced_by_cube": [],
+      "access_routes": [
+        "local_ods_fallback"
+      ]
+    },
+    "bsd_regiondistrict_station": {
+      "policy": "local_dimension",
+      "category": "shared_dimension_or_scd2",
+      "note": "分区（片区）站点配置字典，一行一个片区；areacode 为片区编码、calstation 为片内站点逗号串、 calarea 为周边城市站点、citycode 为所属城市。实时报警规则 alm_rule 中 ddruletype=RealTimeAlarm 的行把应用片区编码写在 stationid，须按 areacode 关联本表才能得到规则覆盖的站点。 平台「分区管理配置」页维护；无更新时间列，靠整行哈希快照留痕。",
+      "declared_in": "datasets/_source_table_registry.yaml",
+      "origin": "sql_server",
+      "source_db": "air_province_bsd",
+      "source_table": "dbo.bsd_regiondistrict_station",
+      "source_endpoint": null,
+      "business_keys": [
+        "id"
+      ],
+      "time_fields": [],
+      "sync_mode": "daily_full",
+      "incremental_column": null,
+      "incremental_type": null,
+      "apply_window": false,
+      "full_window_days": null,
+      "sync_driver": "sync_table.py",
+      "relation": "jiangsu_ods.bsd_regiondistrict_station",
+      "is_shard": false,
+      "local_dataset": false,
+      "local_consumers": [],
+      "sync_required": true,
+      "sync_batches": [
+        "sync_daily_check",
+        "sync_daily_full"
+      ],
+      "in_sync_batch": true,
+      "referenced_by_models": [],
+      "referenced_by_snapshots": [
+        "bsd_regiondistrict_station"
       ],
       "referenced_by_cube": [],
       "access_routes": [
@@ -12128,6 +12166,7 @@
     "bsd_maintenanceunit",
     "bsd_moniter_parameter",
     "bsd_region",
+    "bsd_regiondistrict_station",
     "bsd_station",
     "bsd_usergroup",
     "bsd_usergroup_station",
@@ -12361,6 +12400,7 @@
     "bsd_maintenanceunit",
     "bsd_moniter_parameter",
     "bsd_region",
+    "bsd_regiondistrict_station",
     "bsd_station",
     "bsd_usergroup",
     "bsd_usergroup_station",
@@ -12504,6 +12544,7 @@
       "bsd_maintenanceunit",
       "bsd_moniter_parameter",
       "bsd_region",
+      "bsd_regiondistrict_station",
       "bsd_usergroup",
       "bsd_usergroup_station",
       "bsd_usergroup_station_devicetype",
@@ -12537,6 +12578,7 @@
       "bsd_maintenanceunit",
       "bsd_moniter_parameter",
       "bsd_region",
+      "bsd_regiondistrict_station",
       "bsd_station",
       "bsd_usergroup",
       "bsd_usergroup_station",

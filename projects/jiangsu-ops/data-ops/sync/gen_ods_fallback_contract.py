@@ -46,9 +46,23 @@ SYNC_DIR = Path(__file__).resolve().parent
 DATASETS_DIR = SYNC_DIR / "datasets"
 DBT_MODELS_DIR = SYNC_DIR.parent / "dbt" / "models"
 GENERATED_DIR = SYNC_DIR / "generated"
-REPO_ROOT = Path(__file__).resolve().parents[4]
+# Repository layout only (…/backend + projects/jiangsu-ops/data-ops).  The
+# deployed runtime copy (E:\Tools\suyuan-jiangsu\sync) has no backend tree, so
+# TARGET_PATH is absent there; --check/--grant/--print must still work from the
+# runtime directory (sync-daily.cmd and dq_check.py).
+REPO_ROOT = next(
+    (
+        parent
+        for parent in Path(__file__).resolve().parents
+        if (parent / "backend/app/tools/query/jiangsu_ops_sql_query").is_dir()
+        and (parent / "projects/jiangsu-ops/data-ops").is_dir()
+    ),
+    None,
+)
 TARGET_PATH = (
     REPO_ROOT / "backend/app/tools/query/jiangsu_ops_sql_query/ods_contract.txt"
+    if REPO_ROOT is not None
+    else None
 )
 REVIEW_PATH = GENERATED_DIR / "ods_fallback_contract.txt"
 GRANT_PATH = GENERATED_DIR / "ods_fallback_grants.json"
@@ -70,6 +84,11 @@ ODS_TABLE_NOTES = {
     "alm_rule": "告警规则配置；SCD2保留历史，当前规则值用于本地口径解释",
     "bsd_maintenanceunit": "运维单位字典（code 对应工单 operationunitid）",
     "bsd_region": "行政区划字典（areacode/level/经纬度）",
+    "bsd_regiondistrict_station": (
+        "分区（片区）站点配置字典（areacode 片区编码、calstation 片内站点逗号串、"
+        "citycode 所属城市）；alm_rule 里 ddruletype=RealTimeAlarm 的 stationid 存的是片区编码，"
+        "按 areacode 关联本表才能得到规则覆盖的站点"
+    ),
     "bsd_usergroup": "班组字典（groupcode/groupname/归属单位）",
     "bsd_usergroup_user": "班组到人员映射（groupcode + userid，关联 dim_person）",
     "bsd_usergroup_station": "班组到责任站点映射（usergroup_guid 实为班组编码 groupcode）",
@@ -322,9 +341,9 @@ def main() -> int:
         return asyncio.run(grant_select(plan["fallback"]))
     if args.check:
         drift = []
-        for path, expected in (
-            (TARGET_PATH, contract), (REVIEW_PATH, contract), (GRANT_PATH, grants)
-        ):
+        targets = [(TARGET_PATH, contract)] if TARGET_PATH is not None else []
+        targets += [(REVIEW_PATH, contract), (GRANT_PATH, grants)]
+        for path, expected in targets:
             try:
                 actual = io.open(path, encoding="utf-8").read()
             except OSError:
@@ -341,6 +360,13 @@ def main() -> int:
             )
         )
         return 0
+    if TARGET_PATH is None:
+        print(
+            "ERROR: writing artifacts requires the repository sync directory; "
+            "the runtime copy only supports --check/--grant/--print",
+            file=sys.stderr,
+        )
+        return 2
     GENERATED_DIR.mkdir(exist_ok=True)
     for path in (TARGET_PATH, REVIEW_PATH):
         io.open(path, "w", encoding="utf-8", newline="\n").write(contract)

@@ -757,6 +757,13 @@ tables:
     policy: local_dimension
     category: shared_dimension_or_scd2
     note: 统一维度、字典或SCD2/自动审核依赖输入；保留同步。
+  bsd_regiondistrict_station:
+    policy: local_dimension
+    category: shared_dimension_or_scd2
+    note: 分区（片区）站点配置字典，一行一个片区；areacode 为片区编码、calstation 为片内站点逗号串、
+      calarea 为周边城市站点、citycode 为所属城市。实时报警规则 alm_rule 中 ddruletype=RealTimeAlarm
+      的行把应用片区编码写在 stationid，须按 areacode 关联本表才能得到规则覆盖的站点。
+      平台「分区管理配置」页维护；无更新时间列，靠整行哈希快照留痕。
   bsd_station:
     policy: local_dimension
     category: shared_dimension_or_scd2

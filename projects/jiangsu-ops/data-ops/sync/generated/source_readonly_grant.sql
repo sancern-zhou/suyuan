@@ -3,7 +3,7 @@
 :setvar AgentLogin "jiangsu_ops_agent_ro"
 
 -- Jiangsu execute_ops_sql_query least-privilege source-reader template.
--- Policy revision: f7ec271dd29f62578d51155c45cc6c887e1249dbd0185d58997062ee5f3bcdc5; objects: 32; no shards and no door API data.
+-- Policy revision: 177981fe1cd4ae6d46fd073ca32b30618d0957f8870e4fce9096e23a5759790f; objects: 32; no shards and no door API data.
 -- Default is DRY-RUN. This file is never executed by the generator or CI.
 -- A security officer provisions the dedicated login separately over a secure channel;
 -- do not reuse the historical sync account and do not save its password here.
@@ -11,7 +11,7 @@
 --   login: jiangsu_ops_agent_ro
 --   password: <PROVISION_OUTSIDE_SOURCE_CONTROL>
 -- To apply in an approved window, invoke SQLCMD with DryRun=false and
--- ApplyConfirmation=APPLY_JS_SOURCE_RO_f7ec271dd29f62578d51155c45cc6c887e1249dbd0185d58997062ee5f3bcdc5.
+-- ApplyConfirmation=APPLY_JS_SOURCE_RO_177981fe1cd4ae6d46fd073ca32b30618d0957f8870e4fce9096e23a5759790f.
 -- Do not print SQLCMD variables or persist a real password in this file/logs.
 
 IF N'$(DryRun)' <> N'false'
@@ -20,7 +20,7 @@ BEGIN
     RETURN;
 END;
 
-IF N'$(ApplyConfirmation)' <> N'APPLY_JS_SOURCE_RO_f7ec271dd29f62578d51155c45cc6c887e1249dbd0185d58997062ee5f3bcdc5'
+IF N'$(ApplyConfirmation)' <> N'APPLY_JS_SOURCE_RO_177981fe1cd4ae6d46fd073ca32b30618d0957f8870e4fce9096e23a5759790f'
     THROW 51001, 'ApplyConfirmation does not match the reviewed access policy', 1;
 IF N'$(AgentLogin)' NOT LIKE N'jiangsu_ops_agent_ro%'
     THROW 51002, 'Use a dedicated Agent reader, not the historical sync login', 1;

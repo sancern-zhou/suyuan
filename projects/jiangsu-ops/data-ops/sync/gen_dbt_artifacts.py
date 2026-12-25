@@ -171,6 +171,7 @@ SOURCE_NOTES = {
     "bsd_moniter_parameter": "设备型号健康参数阈值字典(每日全量, 上下限/预警限; 供 dim_device_parameter; 开SCD2快照)",
     "dev_scrap": "设备报废审批(每日全量, 行数极少; 设备生命周期终点, 配合 log_device)",
     "bsd_devicetype": "设备类型字典(Code→Name, 27行; dim_device.device_type_name 的来源)",
+    "bsd_regiondistrict_station": "分区(片区)站点配置字典(每日全量, 无更新时间列 → 见 snapshots/bsd_regiondistrict_station.sql)",
 }
 
 # 非 sync_config.json 通道的 ODS 表(API 拉取等), 手工登记进 sources.yml:
@@ -183,7 +184,7 @@ EXTRA_SOURCE_TABLES = {
 # 它们的变更历史本来就在业务主键上, 快照留给"上游会悄悄改配置"的场景。
 SNAPSHOT_TABLES = [
     "alm_rule", "bsd_city", "bsd_device", "bsd_devicetype", "bsd_maintenanceunit", "bsd_moniter_parameter", "bsd_region",
-    "bsd_station", "bsd_usergroup", "bsd_usergroup_station",
+    "bsd_regiondistrict_station", "bsd_station", "bsd_usergroup", "bsd_usergroup_station",
     "bsd_usergroup_station_devicetype", "bsd_usergroup_user",
     "mtc_faultcontent", "mtc_faultcontentitem", "opa_user_info", "pw_task",
     "qc_task", "qa_standardmaterialstorage", "rf_ruleitem",
