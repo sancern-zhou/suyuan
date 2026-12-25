@@ -94,7 +94,7 @@ def test_rules_that_compare_no_form_value_have_no_focus():
     assert _focus(task, "ATTACHMENT_O3_TRANSFER_SIX_POINT_REVIEW") == []
     # 多点校准、两周清洗等任务不按列比对：没有要比对的列。
     task = {"task_type": "multipoint_curve_visual", "forms": [("RF_Q_GASEOUSMULTIPOINT_CO", {"PPM": "2010"})], "item": {}}
-    assert _focus(task, visual.MULTIPOINT_GRADIENT_RULE) == []
+    assert _focus(task, visual.MULTIPOINT_WATERMARK_RULE) == []
 
 
 def test_form_values_put_focus_first_and_never_drop_it():

@@ -22,7 +22,7 @@ PROMPT_KEYS = (
     "two_week_cleaning_photo_time",
     "halfyear_station_photo_date",
     "o3_transfer_six_point_review",
-    "multipoint_curve_gradient_review",
+    "multipoint_curve_photo_date",
     "sup_watermark",
 )
 
@@ -36,7 +36,7 @@ ALLOWED_PLACEHOLDERS = {
     "two_week_cleaning_photo_time": set(),
     "halfyear_station_photo_date": set(),
     "o3_transfer_six_point_review": {"filename"},
-    "multipoint_curve_gradient_review": {"concentrations", "filename", "pollutant", "station_name", "unit"},
+    "multipoint_curve_photo_date": set(),
     "sup_watermark": set(),
 }
 
@@ -166,19 +166,13 @@ def test_missing_filename_renders_as_empty_like_the_previous_inline_prompt(filen
     assert visual_prompt("pm_membrane_value", filename=filename).startswith("附件文件名：。")
 
 
-def test_multipoint_prompt_fills_every_field_and_empty_station_name():
-    text = visual_prompt(
-        "multipoint_curve_gradient_review",
-        pollutant="O3",
-        filename=None,
-        concentrations="10、20、40",
-        unit="ppb",
-        station_name="",
-    )
+def test_multipoint_date_prompt_reads_watermark_only():
+    """会议口径：多点曲线不做多模态识别，只读水印日期；提示词不含占位符。"""
 
-    assert "你正在审核O3多点校准曲线，附件文件名为。" in text
-    assert "依次为：10、20、40 ppb" in text
-    assert "工单期望站点名称为：。" in text
+    text = visual_prompt("multipoint_curve_photo_date")
+
+    assert "水印" in text and "日期" in text
+    assert "曲线是否" not in text
     assert "{{" not in text
 
 

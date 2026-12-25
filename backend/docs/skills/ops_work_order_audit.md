@@ -32,6 +32,7 @@ description: 审核运维工单并生成可追溯的最终问题清单或正式�
 将上一步的 `data.dataset_path` 原值传给 `ops_audit_run_rules`。
 
 - **视觉识别默认不执行**：`enable_visual` 默认 false，定时审核与常规审核只跑表单、数值、附件等非视觉规则；仅当用户明确要求图片视觉审核/照片水印核验时传 `enable_visual=true`（可配合 `visual_rule_id` 单独触发某个视觉规则，如 `SUP_ATTACHMENT_WATERMARK_STATION`）。
+- 多点校准曲线不做图片识别：即使 `enable_visual=true` 也不会对曲线做多模态判断，只把曲线原图归档进报告供人工确认；配置了在线 OCR 时额外核验曲线照片水印日期。不要在报告或回答里给出曲线梯度结论。
 - 用户明确要求仅做视觉审核时传 `enable_visual=true, enable_non_visual=false`。
 - 工具会执行确定性规则、适用的视觉比对和语义复核，并直接生成 `final_issue_list_path`、`report_input_path` 和 `report_ready`。
 - `semantic_candidates` 是候选，`semantic_review_tasks` 是任务记录，`semantic_review_results` 是语义复核证据；正式报告问题只使用本轮 `report_input.items`。
@@ -65,7 +66,8 @@ description: 审核运维工单并生成可追溯的最终问题清单或正式�
    - 为什么：`dataset_path`、`audit_result_path`、`semantic_*_path`、`final_issue_list_path` 都是工具内部流转的中间产物，体量可达数万行（数据集动辄 10MB / 20 万行以上），且未做报告口径筛选。`read_file` 只能分页读取，逐页翻这类文件会耗尽迭代预算却永远读不完，直接导致任务无法形成终态；即便读全了，原始明细也不是报告该用的口径。
    - 怎么做：`ops_audit_run_rules` 返回的 `artifact_readability` 逐个说明了这些路径的用途，只有 `report_input_path` 可直接读取消费。需要核查某条问题为什么命中、某单表单原始值，用 `ops_audit_inspect`（按 mode/工单号/规则 ID 定向取样），而不是读原文件。
 5. 完整读取 [审核报告输出规范](backend/docs/skills/ops_work_order_audit/references/report-format.md)，严格按其中结构和字段约束组织报告。
-6. 只调用一次 `create_report_package` 生成报告包、渲染 HTML/Word 并完成验收；有渲染或资源错误时修复后重新调用。
+6. `report_input.curve_attachments` 是本轮多点校准曲线原图清单；有内容时按规范追加“多点校准曲线原图（供人工确认）”章节，把这些图片的本地路径作为 `assets` 传给 `create_report_package`，正文用 `assets/charts/` 相对路径引用，不写任何曲线梯度结论。
+7. 只调用一次 `create_report_package` 生成报告包、渲染 HTML/Word 并完成验收；有渲染或资源错误时修复后重新调用。
 
 报告阶段不得重新发现问题。除结果文件缺失或用户明确要求补查外，不再调用审核分析工具或 SQL。
 

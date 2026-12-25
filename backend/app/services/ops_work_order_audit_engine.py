@@ -1383,30 +1383,30 @@ def _run_flow_visual_tasks(
     with vision_run_scope() as stats:
         preflight = preflight_vision_target()
         stats.preflight = preflight
-        if preflight.get("status") == "failed":
+        skipped_by_preflight = preflight.get("status") == "failed"
+        runnable = tasks
+        skipped_orders: set[str] = set()
+        if skipped_by_preflight:
+            # 曲线归档只是取图落盘，不读图：视觉链路不可用时仍要把原图放进报告。
+            runnable = [task for task in tasks if task.get("task_type") == "multipoint_curve_visual"]
+            runnable_ids = {id(task) for task in runnable}
+            reason = str(preflight.get("failure_type") or "preflight_failed")
             for task in tasks:
-                task["visual_skipped_reason"] = str(preflight.get("failure_type") or "preflight_failed")
-            skipped_orders = {
-                str(task.get("working_order_code") or "") for task in tasks
-            } - {""}
+                if id(task) not in runnable_ids:
+                    task["visual_skipped_reason"] = reason
+                    code = str(task.get("working_order_code") or "")
+                    if code:
+                        skipped_orders.add(code)
             logger.warning(
-                "ops_audit_flow_visual_skipped task_count=%s order_count=%s failure_type=%s error=%s",
+                "ops_audit_flow_visual_skipped task_count=%s executed_task_count=%s order_count=%s failure_type=%s error=%s",
                 total,
+                len(runnable),
                 len(skipped_orders),
                 preflight.get("failure_type"),
                 preflight.get("error"),
             )
-            return {
-                **stats.snapshot(),
-                "status": "skipped",
-                "skip_reason": str(preflight.get("failure_type") or "preflight_failed"),
-                "skip_error": str(preflight.get("error") or ""),
-                "task_count": total,
-                "skipped_order_count": len(skipped_orders),
-                "skipped_order_codes": sorted(skipped_orders)[:20],
-            }
 
-        for task in tasks:
+        for task in runnable:
             # 评测回放会给任务自带一份统计或封存映射，这里只补当前线程里还没带的设置。
             captured = _capture_vision_context()
             for key, value in captured.items():
@@ -1416,51 +1416,65 @@ def _run_flow_visual_tasks(
         completed = 0
         issue_count = 0
         progress_every = max(1, int(os.getenv("OPS_AUDIT_FLOW_VISUAL_PROGRESS_EVERY", "10") or "10"))
-        with ThreadPoolExecutor(max_workers=concurrency) as executor:
-            future_to_task = {executor.submit(_run_one_flow_visual_task, task): task for task in tasks}
-            for future in as_completed(future_to_task):
-                task = future_to_task[future]
-                code = str(task.get("working_order_code") or "")
-                completed += 1
-                try:
-                    issues = future.result()
-                except Exception as exc:
-                    logger.exception(
-                        "ops_audit_flow_visual_task_failed working_order_code=%s filename=%s",
-                        code,
-                        (task.get("item") or {}).get("filename"),
-                    )
-                    issues = [
-                        Issue(
-                            "ATTACHMENT_FLOW_VISUAL_ERROR",
-                            "附件读数一致性",
-                            "低",
-                            "attachment.vision.error",
-                            f"流量照片视觉识别失败：{exc}",
-                            json.dumps(
-                                {
-                                    "working_order_code": code,
-                                    "filename": (task.get("item") or {}).get("filename"),
-                                    "source": (task.get("item") or {}).get("source_path"),
-                                    "error": str(exc),
-                                },
-                                ensure_ascii=False,
-                                default=str,
-                            ),
-                            "稍后重试视觉识别，或人工核对该附件。",
+        if runnable:
+            with ThreadPoolExecutor(max_workers=min(concurrency, len(runnable))) as executor:
+                future_to_task = {executor.submit(_run_one_flow_visual_task, task): task for task in runnable}
+                for future in as_completed(future_to_task):
+                    task = future_to_task[future]
+                    code = str(task.get("working_order_code") or "")
+                    completed += 1
+                    try:
+                        issues = future.result()
+                    except Exception as exc:
+                        logger.exception(
+                            "ops_audit_flow_visual_task_failed working_order_code=%s filename=%s",
+                            code,
+                            (task.get("item") or {}).get("filename"),
                         )
-                    ]
-                if issues:
-                    record_issues_by_code.setdefault(code, []).extend(issues)
-                    issue_count += len(issues)
-                if completed == total or completed % progress_every == 0:
-                    logger.info(
-                        "ops_audit_flow_visual_progress completed=%s total=%s issue_count=%s elapsed_seconds=%s",
-                        completed,
-                        total,
-                        issue_count,
-                        round(time.monotonic() - started_at, 2),
-                    )
+                        issues = [
+                            Issue(
+                                "ATTACHMENT_FLOW_VISUAL_ERROR",
+                                "附件读数一致性",
+                                "低",
+                                "attachment.vision.error",
+                                f"流量照片视觉识别失败：{exc}",
+                                json.dumps(
+                                    {
+                                        "working_order_code": code,
+                                        "filename": (task.get("item") or {}).get("filename"),
+                                        "source": (task.get("item") or {}).get("source_path"),
+                                        "error": str(exc),
+                                    },
+                                    ensure_ascii=False,
+                                    default=str,
+                                ),
+                                "稍后重试视觉识别，或人工核对该附件。",
+                            )
+                        ]
+                    if issues:
+                        record_issues_by_code.setdefault(code, []).extend(issues)
+                        issue_count += len(issues)
+                    if completed == len(runnable) or completed % progress_every == 0:
+                        logger.info(
+                            "ops_audit_flow_visual_progress completed=%s total=%s issue_count=%s elapsed_seconds=%s",
+                            completed,
+                            len(runnable),
+                            issue_count,
+                            round(time.monotonic() - started_at, 2),
+                        )
+    if skipped_by_preflight:
+        return {
+            **stats.snapshot(),
+            "status": "skipped",
+            "skip_reason": str(preflight.get("failure_type") or "preflight_failed"),
+            "skip_error": str(preflight.get("error") or ""),
+            "task_count": total,
+            # 预检失败时仍执行的任务（当前只有曲线归档），用于区分"未审核"与"未归档"。
+            "executed_task_count": len(runnable),
+            "issue_count": issue_count,
+            "skipped_order_count": len(skipped_orders),
+            "skipped_order_codes": sorted(skipped_orders)[:20],
+        }
     return {**stats.snapshot(), "status": "completed", "task_count": total, "issue_count": issue_count}
 
 
@@ -1538,7 +1552,8 @@ def _visual_rule_ids_for_task(task: dict[str, Any]) -> set[str]:
     if task_type == "halfyear_station_photo_date":
         return {"ATTACHMENT_HY_STATION_PHOTO_DATE_OUTSIDE_MAINTENANCE"}
     if task_type == "multipoint_curve_visual":
-        return {"ATTACHMENT_MULTIPOINT_GRADIENT_REVIEW", "ATTACHMENT_MULTIPOINT_WATERMARK_REVIEW"}
+        # 会议口径：曲线不做多模态识别，只按 OCR 水印日期核验。
+        return {"ATTACHMENT_MULTIPOINT_WATERMARK_REVIEW"}
     tables = {str(table) for table, _ in task.get("forms", [])}
     if "RF_TW_PmFlowCalibrate" in tables:
         return {"ATTACHMENT_PM_FLOW_CALIBRATION_VALUE_MISMATCH"}
@@ -1555,6 +1570,53 @@ def _visual_rule_ids_for_task(task: dict[str, Any]) -> set[str]:
     if tables & PM_TEMP_PRESSURE_VISUAL_RULE_TABLES:
         return {"ATTACHMENT_PM_TEMP_PRESSURE_VALUE_MISMATCH"}
     return set()
+
+
+def _collect_curve_attachments(
+    tasks: list[dict[str, Any]],
+    records: list[dict[str, Any]],
+    station_meta_by_id: dict[str, dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """汇总多点曲线原图：不依赖识别命中，报告章节按工单/污染物展示。
+
+    图片由任务归档到 registry 视觉证据目录（report_package 的资产白名单内），
+    这里只补充工单、站点与表单口径，供 report_input 直接消费。
+    """
+
+    from app.services.ops_audit.rf_form_names import rf_form_display_name
+
+    by_code = {str(record.get("working_order_code") or ""): record for record in records}
+    attachments: list[dict[str, Any]] = []
+    for task in tasks:
+        if task.get("task_type") != "multipoint_curve_visual":
+            continue
+        code = str(task.get("working_order_code") or "")
+        record = by_code.get(code) or {}
+        order = task.get("order") if isinstance(task.get("order"), dict) else {}
+        meta = station_meta_by_id.get(str(order.get("STATIONID") or ""), {})
+        table = str(task.get("table") or "")
+        for item in task.get("curve_evidence") or []:
+            attachments.append(
+                {
+                    "working_order_code": code,
+                    "station_id": order.get("STATIONID"),
+                    "station_name": record.get("station_name") or meta.get("station_name"),
+                    "operation_unit": record.get("operation_unit") or meta.get("operation_unit"),
+                    "order_type": record.get("order_type"),
+                    "maintenance_type": record.get("maintenance_type"),
+                    "rf_table": table,
+                    "rf_form_name": rf_form_display_name(table),
+                    "pollutant_type": task.get("pollutant"),
+                    "concentration_unit": task.get("unit"),
+                    "form_concentrations": task.get("form_concentrations") or [],
+                    "filename": item.get("filename"),
+                    "source": item.get("source"),
+                    "status": item.get("status"),
+                    "local_path": item.get("local_path"),
+                    "error": item.get("error"),
+                }
+            )
+    return attachments
 
 
 def _sup_watermark_run_cap() -> int | None:
@@ -1800,10 +1862,10 @@ def audit_dataset(
             for task in order_flow_tasks:
                 task["working_order_code"] = code
             flow_visual_tasks.extend(_select_visual_tasks(order_flow_tasks, visual_rule_id))
+            # 两周清洗照片的参照是表单检查日期，不再取流程时段。
             cleaning_photo_tasks = build_two_week_cleaning_photo_tasks(
                 order,
                 forms,
-                details,
                 attachments_by_code.get(str(code), []),
                 wo_commonfile_by_code.get(str(code), []),
             )
@@ -1877,6 +1939,7 @@ def audit_dataset(
         )
 
     visual_stats: dict[str, Any] = {}
+    curve_attachments: list[dict[str, Any]] = []
     if enable_visual:
         sup_watermark_cap = _sup_watermark_run_cap()
         if sup_watermark_cap is not None:
@@ -1910,6 +1973,23 @@ def audit_dataset(
                 if code in visual_skipped_codes
                 else ("executed" if code in visual_task_codes else "no_tasks")
             )
+        # 多点曲线原图不依赖识别命中：任务归档的图片直接进报告供人工确认。
+        curve_attachments = _collect_curve_attachments(
+            flow_visual_tasks, records, station_meta_by_id
+        )
+        visual_stats["curve_attachment_count"] = sum(
+            1 for item in curve_attachments if item.get("status") == "success"
+        )
+        visual_stats["curve_attachment_failed_count"] = sum(
+            1 for item in curve_attachments if item.get("status") != "success"
+        )
+        visual_stats["multipoint_watermark_status"] = dict(
+            Counter(
+                str(task.get("watermark_status") or "")
+                for task in flow_visual_tasks
+                if task.get("task_type") == "multipoint_curve_visual"
+            )
+        )
     for record in records:
         code = str(record.get("working_order_code") or "")
         issues = [issue for issue in dedupe_issues(record_issues_by_code.get(code, [])) if not is_excluded_rule(issue.rule_id)]
@@ -2006,6 +2086,8 @@ def audit_dataset(
         },
         "rule_patterns": rule_patterns,
         "records": records,
+        # 多点校准曲线原图（无识别结论）：报告的“供人工确认”章节直接消费。
+        "curve_attachments": curve_attachments,
         # 仅 visual_plan_only：枚举出的视觉任务本身（评测据此生成案例）。
         **({"visual_tasks": flow_visual_tasks} if visual_plan_only and enable_visual else {}),
     }

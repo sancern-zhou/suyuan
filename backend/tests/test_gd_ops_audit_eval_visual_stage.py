@@ -60,7 +60,8 @@ def _dataset(tmp_path: Path) -> dict:
         "wo_commonfile": [], "stations": [], "devices": [], "device_history": {},
         "rf_forms": {
             "RF_TW_CleanCuttingHead": [
-                {"WORKINGORDERCODE": f"W{index}", "RFTWCLEANCUTTINGHEADID": str(index)} for index in range(1, 7)],
+                {"WORKINGORDERCODE": f"W{index}", "RFTWCLEANCUTTINGHEADID": str(index),
+                 "PollutantType": "PM10", "CHECKDATE": "2026-12-01 10:00:00"} for index in range(1, 7)],
             "RF_HY_STATIONDEVICEMAINTAIN": [{"WORKINGORDERCODE": "W7", "RFHYSTATIONDEVICEMAINTAINID": "7"}],
         },
     }
@@ -237,12 +238,12 @@ async def test_visual_stage_closed_loop_with_injected_client(visual_audit):
     assert set(evidence) == {"case", "order", "rule_question", "form_values", "form_focus", "attachment", "images",
                              "image_missing_count", "label", "visual_run_id", "table_labels", "field_labels"}
     # 显示名只是表单与字段的中文名（标注页给用户看），不含任何识别、命中或预标结论。
-    assert evidence["field_labels"] == {"maintenance_windows": "维护时段", "check_step": "检查步骤"}
-    # 两周清洗按维护时段判断，不按列比对：没有要比对的列。
+    assert evidence["field_labels"] == {"check_dates": "表单检查日期"}
+    # 两周清洗按表单检查日期判断，不按列比对：没有要比对的列。
     assert evidence["form_focus"] == []
     assert evidence["table_labels"] == {"RF_TW_CleanCuttingHead": "颗粒物切割头清洗记录表（两周）"}
-    assert evidence["rule_question"].startswith("两周清洗维护照片的水印打卡日期")
-    assert evidence["form_values"]["maintenance_windows"] == ["2026-12-01 09:00:00 ~ 2026-12-01 12:00:00"]
+    assert evidence["rule_question"].startswith("两周清洗照片的水印打卡日期")
+    assert evidence["form_values"]["check_dates"] == ["2026-12-01"]
     assert len(evidence["images"]) == 1
     assert evidence["images"][0]["sha256"] == rows["W2"]["detail"]["attachment"]["image_sha256"][0]
     assert evidence["label"]["label"] == "unknown" and evidence["visual_run_id"] == baseline
@@ -282,9 +283,9 @@ async def test_visual_stage_closed_loop_with_injected_client(visual_audit):
     assert (prelabel.result["case_count"], prelabel.result["usage"]["calls"]) == (6, 5)
     prompts = [call["prompt"] for call in env.calls[calls_before:]]
     assert len(prompts) == 5 and all("不要参考、也不要猜测任何自动审核结论" in p for p in prompts)
-    assert any("两周清洗维护照片的水印打卡日期" in prompt and "2026-12-01 09:00:00" in prompt for prompt in prompts)
+    assert any("两周清洗照片的水印打卡日期" in prompt and "2026-12-01" in prompt for prompt in prompts)
     for prompt in prompts:
-        assert "不在维护时段内" not in prompt and "语义复核" not in prompt and "watermark_confidence" not in prompt
+        assert "不在同一天" not in prompt and "语义复核" not in prompt and "watermark_confidence" not in prompt
 
     # 人工抽检：先判定、后揭晓。
     cases = (await _call(context, "cases", dataset_id=dataset_id, stage="attachment_visual", limit=50))["items"]
@@ -379,9 +380,7 @@ async def test_multipoint_without_curve_image_shows_uploaded_photos_on_the_label
     已有记录里缺的这些照片，它们也不进盲评预标。"""
     from app.services.ops_audit import config as config_module
     from app.services.ops_audit.evaluation_replay import freeze_original_audit
-    from app.tools.guangdong.ops_audit_eval_visual import (
-        MULTIPOINT_GRADIENT_RULE as GRADIENT, MULTIPOINT_WATERMARK_RULE as WATERMARK,
-    )
+    from app.tools.guangdong.ops_audit_eval_visual import MULTIPOINT_WATERMARK_RULE as WATERMARK
 
     env = visual_audit
     module, queue, context, visual, store = env.module, env.queue, env.context, env.visual, env.store
@@ -391,14 +390,13 @@ async def test_multipoint_without_curve_image_shows_uploaded_photos_on_the_label
         source_execution={"session_id": "s-1", "run_id": "audit-run"})
     frozen = await _call(context, "freeze", audit_path=str(path), name="多点校准无曲线截图")
     dataset_id = frozen["dataset_id"]
-    assert frozen["visual_case_count"] == 2
+    assert frozen["visual_case_count"] == 1
     cases = (await _call(context, "cases", dataset_id=dataset_id, stage="attachment_visual", limit=10))["items"]
-    gradient = next(case for case in cases if case["rule_id"] == GRADIENT)
     watermark = next(case for case in cases if case["rule_id"] == WATERMARK)
-    assert gradient["attachment"] == watermark["attachment"] == "RF_Q_GASEOUSMULTIPOINT_CO:(无曲线图片)"
+    assert watermark["attachment"] == "RF_Q_GASEOUSMULTIPOINT_CO:(无曲线图片)"
 
     # 封存前：规则没有读任何图，页面给的是这张表单下实际上传的三张图片（非图片附件、别的表单的照片不算）。
-    evidence = await _call(context, "case_evidence", dataset_id=dataset_id, case_id=gradient["id"])
+    evidence = await _call(context, "case_evidence", dataset_id=dataset_id, case_id=watermark["id"])
     assert evidence["image_missing_count"] == 3 and evidence["images"] == []
     assert evidence["attachment"]["label"] == "未上传曲线截图"
     assert "实际上传的照片" in evidence["attachment"]["notice"]
@@ -411,7 +409,7 @@ async def test_multipoint_without_curve_image_shows_uploaded_photos_on_the_label
     assert (sealed.result["image_count"], sealed.result["failed_count"]) == (3, 0)
     # 这些照片不是规则的识别输入：调用量上界不受影响。
     assert sealed.result["estimated_calls"]["unique_requests"] == 0
-    evidence = await _call(context, "case_evidence", dataset_id=dataset_id, case_id=gradient["id"])
+    evidence = await _call(context, "case_evidence", dataset_id=dataset_id, case_id=watermark["id"])
     assert [image["filename"] for image in evidence["images"]] == [
         "CO-40%分析仪测值.jpg", "CO-40%校准仪读数.jpg", "CO标气.jpg"]
     assert evidence["image_missing_count"] == 0
@@ -434,32 +432,29 @@ async def test_multipoint_without_curve_image_shows_uploaded_photos_on_the_label
         "CO-40%分析仪测值.jpg", "CO-40%校准仪读数.jpg", "CO标气.jpg"]
 
     # 补充照片不进盲评预标：规则没有读图，预标也不对着读数照片问"曲线是否一致"（客户端可用，但一次都没被调用）；
-    # 两条多点案例各记一条待定，原因写明是没有曲线截图，而不是"照片未封存"。
+    # 该案例记一条待定，原因写明是没有曲线截图，而不是"照片未封存"。
     with env.ocr.use_vision_client(env.client):
         prelabel = await _finish(module, queue, await _call(context, "prelabel", dataset_id=dataset_id))
     assert prelabel.status == "completed", prelabel
     assert env.calls == []
     revealed = await _call(context, "reveal", dataset_id=(await _call(
-        context, "label", dataset_id=dataset_id, case_id=gradient["id"], label="no_issue",
+        context, "label", dataset_id=dataset_id, case_id=watermark["id"], label="no_issue",
         evidence=["M1"], note="各浓度点读数齐全", standard_ref="夹具规范", cause="none"))["dataset_id"],
-        case_id=gradient["id"])
+        case_id=watermark["id"])
     assert revealed["prelabel"] == {"label": "uncertain", "confidence": None, "reason": "没有曲线截图，规则未读图，未预标"}
     assert revealed["agree"] is None
 
-    # 启用多点曲线规则后回放：没有曲线截图的案例以"转人工"进入图片转人工清单，仍然不调模型。
+    # 回放：未配置 OCR 时多点水印核验未执行，不调任何模型；案例仍以"不可判定"入账，不当作通过。
     deployment = config_module.load_semantic_review_profiles
     monkeypatch.setattr(config_module, "load_semantic_review_profiles",
-                        lambda: {**deployment(), "flow_visual_enabled_rule_ids": [GRADIENT]})
+                        lambda: {**deployment(), "flow_visual_enabled_rule_ids": [WATERMARK]})
     with env.ocr.use_vision_client(env.client):
         baseline = await _run(module, queue, context, dataset_id, "baseline")
     assert env.calls == []
     report = await _call(context, "result", run_id=baseline, field="visual_details")
     rows = {row["case_id"]: row for row in report["items"]}
-    assert (rows[gradient["id"]]["prediction"], rows[gradient["id"]]["reason"]) == ("unsupported", "manual_review")
-    worklist = await _call(context, "worklist", dataset_id=dataset_id, limit=50)
-    manual = next(item for item in worklist["items"] if item["kind"] == "visual_manual_review")
-    assert manual["case_ids"] == [gradient["id"]]
-    evidence = await _call(context, "case_evidence", dataset_id=dataset_id, case_id=gradient["id"])
+    assert rows[watermark["id"]]["prediction"] == "unsupported"
+    evidence = await _call(context, "case_evidence", dataset_id=dataset_id, case_id=watermark["id"])
     assert len(evidence["images"]) == 3 and evidence["image_missing_count"] == 0
 
 
@@ -483,10 +478,10 @@ def test_stratified_sample_is_reproducible_and_gives_rare_strata_a_floor():
 def test_prelabel_prompt_is_blind_to_rule_outputs():
     from app.tools.guangdong.ops_audit_eval_visual import RULE_QUESTIONS, prelabel_prompt
 
-    prompt = prelabel_prompt("清洗照片.jpg", RULE_QUESTIONS[CLEANING], {"maintenance_windows": ["2026-12-01 09:00 ~ 12:00"]})
-    assert "清洗照片.jpg" in prompt and RULE_QUESTIONS[CLEANING] in prompt and "2026-12-01 09:00 ~ 12:00" in prompt
+    prompt = prelabel_prompt("清洗照片.jpg", RULE_QUESTIONS[CLEANING], {"check_dates": ["2026-12-01"]})
+    assert "清洗照片.jpg" in prompt and RULE_QUESTIONS[CLEANING] in prompt and "2026-12-01" in prompt
     assert "issue|no_issue|uncertain" in prompt
-    for leaked in ("不在维护时段内", "语义复核", "confirmed", "watermark_confidence", "视觉识别"):
+    for leaked in ("不在同一天", "语义复核", "confirmed", "watermark_confidence", "视觉识别"):
         assert leaked not in prompt
 
 
@@ -512,7 +507,7 @@ def test_prelabel_cases_concurrent_matches_sequential(tmp_path, monkeypatch):
 
     tasks = [{"task_type": "two_week_cleaning_photo_time", "working_order_code": code,
               "item": {"filename": f"{code}.jpg", "source_path": f"M:/photos/{code}.jpg"},
-              "windows": [(datetime(2026, 12, 1, 9, 0), datetime(2026, 12, 1, 12, 0))]}
+              "check_dates": ["2026-12-01"], "form_check_datetimes": ["2026-12-01 10:00:00"]}
              for code in responses]
     cases = visual.build_visual_cases(tasks)
     assert len(cases) == 3

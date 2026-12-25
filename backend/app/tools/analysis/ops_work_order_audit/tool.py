@@ -41,6 +41,8 @@ _OUTPUT_PATH_FIELDS = (
 
 # 报告上下文里图片待核验项的字段与条数上限。
 _VISUAL_PENDING_CONTEXT_LIMIT = 50
+# 多点曲线原图在报告上下文里的条数上限（图片本身不进上下文，只给路径）。
+_CURVE_ATTACHMENT_CONTEXT_LIMIT = 60
 _VISUAL_PENDING_ITEM_FIELDS = (
     "rule_id",
     "working_order_code",
@@ -479,6 +481,24 @@ def _report_context_payload(result: Dict[str, Any]) -> Dict[str, Any] | None:
                         if row.get(key) not in (None, "", [], {})
                     }
                 )
+    # 多点校准曲线原图：报告“供人工确认”章节直接引用，路径交给 create_report_package 作 assets。
+    curve_attachments = [
+        {
+            key: row.get(key)
+            for key in (
+                "working_order_code",
+                "station_name",
+                "operation_unit",
+                "rf_form_name",
+                "pollutant_type",
+                "filename",
+                "local_path",
+            )
+            if row.get(key) not in (None, "", [], {})
+        }
+        for row in (report.get("curve_attachments") or [])[:_CURVE_ATTACHMENT_CONTEXT_LIMIT]
+        if isinstance(row, dict) and row.get("status") == "success"
+    ]
     return {
         "schema_version": "ops_audit_report_context.v1",
         "source_report_input_path": str(Path(str(report_path)).resolve()),
@@ -486,6 +506,11 @@ def _report_context_payload(result: Dict[str, Any]) -> Dict[str, Any] | None:
         "report_ready": report.get("report_ready"),
         "items": items,
         "visual_pending": visual_pending,
+        # 条数上限防止上下文膨胀；总数见 summary.curve_attachment_count。
+        "curve_attachments": curve_attachments,
+        "curve_attachment_total": int(
+            (report.get("summary") or {}).get("curve_attachment_count") or 0
+        ),
     }
 
 
@@ -583,13 +608,12 @@ class OpsAuditRunRulesTool(LLMTool):
                         },
                         "visual_rule_id": {
                             "type": "string",
-                            "description": "可选。单独触发一个视觉识别规则；传入后本次只构建和输出该规则的多模态审核任务（需同时 enable_visual=true）。",
+                            "description": "可选。单独触发一个视觉识别规则；传入后本次只构建和输出该规则的多模态审核任务（需同时 enable_visual=true）。多点校准曲线不做多模态识别，只在配置了在线OCR时核验照片水印日期；曲线原图始终附入报告供人工确认。",
                             "enum": [
                                 "ATTACHMENT_PM_FLOW_CALIBRATION_VALUE_MISMATCH",
                                 "ATTACHMENT_GAS_FLOW_DISPLAY_VALUE_MISMATCH",
                                 "ATTACHMENT_GAS_FLOW_MEASURED_VALUE_MISMATCH",
                                 "ATTACHMENT_FLOW_PHOTO_WATERMARK_TIME_MISMATCH",
-                                "ATTACHMENT_MULTIPOINT_GRADIENT_REVIEW",
                                 "ATTACHMENT_MULTIPOINT_WATERMARK_REVIEW",
                                 "ATTACHMENT_O3_TRANSFER_SIX_POINT_REVIEW",
                                 "ATTACHMENT_TW_CLEANING_PHOTO_TIME_OUTSIDE_MAINTENANCE",
@@ -712,6 +736,11 @@ class OpsAuditRunRulesTool(LLMTool):
                     f"{visual_stats.get('skip_error')}），涉及 {visual_stats.get('skipped_order_count')} 单，"
                     "这些工单的图片问题不在本次结论内。"
                 )
+                if visual_stats.get("executed_task_count"):
+                    visual_note += (
+                        f"其中 {visual_stats.get('executed_task_count')} 个多点曲线归档任务仍已执行，"
+                        "曲线原图照常附入报告。"
+                    )
                 envelope["summary"] = summary_text + "；" + visual_note
                 envelope["metadata"]["visual_review_status"] = "skipped"
             if dataset_substitution:
@@ -760,6 +789,12 @@ class OpsAuditRunRulesTool(LLMTool):
             if result.get("visual_pending_policy") == "separate"
             else ""
         )
+        curve_count = int(
+            ((result.get("audit_info") or {}).get("visual_stats") or {}).get("curve_attachment_count") or 0
+        )
+        curve_text = (
+            f"多点校准曲线原图 {curve_count} 张（只附原图，不做曲线识别）。" if curve_count else ""
+        )
         non_visual_text = (
             "非视觉规则已执行"
             if result.get("enable_non_visual", True)
@@ -775,7 +810,7 @@ class OpsAuditRunRulesTool(LLMTool):
             f"最终问题清单 {result.get('final_issue_count', 0)} 条，"
             f"涉及工单 {result.get('final_affected_order_count', 0)} 条。"
             f"报告问题 {result.get('report_issue_count', 0)} 条，"
-            f"待人工核验 {result.get('pending_review_count', 0)} 条。{visual_pending_text}"
+            f"待人工核验 {result.get('pending_review_count', 0)} 条。{visual_pending_text}{curve_text}"
             f"确定问题 {len(business.get('confirmed_issues', []))} 类，"
             f"待确认问题 {len(business.get('candidate_issues', []))} 类。"
             f"附件清单问题 {result.get('attachment_issue_count', 0)} 条，"

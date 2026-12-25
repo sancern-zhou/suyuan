@@ -476,12 +476,12 @@ DEFAULT_RULE_CATALOG = [
         "rationale": "带逗号的检查值按首段数字读越界、按小数逗号或千分位读法在范围内时无法判定，仅作技术诊断，不计入工单问题。",
     },
     {
-        "rule_id": "ATTACHMENT_MULTIPOINT_GRADIENT_REVIEW",
-        "name": "多点校准曲线梯度与表单浓度待复核",
-        "category": "附件内容质量",
+        "rule_id": "ATTACHMENT_MULTIPOINT_WATERMARK_REVIEW",
+        "name": "多点校准曲线照片水印日期与检查日期不一致",
+        "category": "附件时间一致性",
         "default_severity": "中",
-        "scope": "RF_Q_GASEOUSMULTIPOINT_*/多点曲线图片",
-        "rationale": "多点曲线应呈现与RF表单校准浓度点一致的明显梯度；疑似不一致和资料不足均需附图人工确认。",
+        "scope": "RF_Q_GASEOUSMULTIPOINT_*",
+        "rationale": "会议口径不做曲线多模态识别；已配置在线OCR时只读照片水印日期，与表单检查日期或运维时段覆盖的日期比对，不一致时转人工核验。",
     },
     {
         "rule_id": "SUP_FORMULA_RECALC",
@@ -600,7 +600,6 @@ DEFAULT_SEMANTIC_REVIEW_PROFILES = {
     "flow_visual_enabled_rule_ids": [
         "ATTACHMENT_GAS_FLOW_MEASURED_VALUE_MISMATCH",
         "ATTACHMENT_PM_FLOW_CALIBRATION_VALUE_MISMATCH",
-        "ATTACHMENT_MULTIPOINT_GRADIENT_REVIEW",
         "ATTACHMENT_MULTIPOINT_WATERMARK_REVIEW",
         "ATTACHMENT_O3_TRANSFER_SIX_POINT_REVIEW",
     ],
@@ -639,7 +638,6 @@ DEFAULT_RULE_REVIEW_STAGES = {
             "ATTACHMENT_HY_STATION_PHOTO_DATE_OUTSIDE_MAINTENANCE",
         ],
         "manual_visual_review": [
-            "ATTACHMENT_MULTIPOINT_GRADIENT_REVIEW",
             "ATTACHMENT_MULTIPOINT_WATERMARK_REVIEW",
             "ATTACHMENT_O3_TRANSFER_SIX_POINT_REVIEW",
             "SUP_ATTACHMENT_WATERMARK_STATION",

@@ -149,6 +149,7 @@ def write_report(
     if final_issue_list is not None:
         lines.extend(_format_final_issue_list_by_operation_unit(final_issue_list, path))
         lines.extend(_format_pending_visual_reviews(audit, final_issue_list, path))
+        lines.extend(_format_curve_attachments(final_issue_list, path))
     else:
         lines.extend(["", "## 问题工单明细", ""])
         lines.append(f"- 问题工单数：{len(visible_records)} 条")
@@ -741,6 +742,52 @@ def _unique_lines(lines: list[str]) -> list[str]:
 def _single_line_text(value: Any) -> str:
     text = "" if value is None else str(value)
     return " / ".join(part.strip() for part in text.splitlines() if part.strip()) or "未填写"
+
+
+def _format_curve_attachments(
+    final_issue_list: dict[str, Any],
+    report_path: Path,
+) -> list[str]:
+    """多点校准曲线原图：只附原图供人工确认，不给任何自动识别结论。"""
+
+    items = [
+        item
+        for item in final_issue_list.get("curve_attachments") or []
+        if isinstance(item, dict) and item.get("status") == "success"
+    ]
+    if not items:
+        return []
+    lines = ["", "## 多点校准曲线原图（供人工确认）", ""]
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for item in items:
+        operation_unit = _display_value(item.get("operation_unit"), "未关联运维单位")
+        grouped.setdefault(operation_unit, []).append(item)
+    report_root = report_path.parent.resolve()
+    for operation_unit in sorted(grouped):
+        lines.extend([f"### {operation_unit}", ""])
+        for index, item in enumerate(grouped[operation_unit], start=1):
+            lines.append(
+                f"{index}. {_issue_station_label(item)}、"
+                f"{_display_value(item.get('working_order_code'), '未关联工单号')}、"
+                f"{_display_value(item.get('rf_form_name'), '多点校准记录')}、"
+                f"{_display_value(item.get('pollutant_type'), '未标注污染物')}曲线"
+            )
+            # 图片在 registry 证据目录、不在报告目录内时，正式报告包由 create_report_package
+            # 复制资产后引用；这里不报"证据不在报告目录"这类误导性失败。
+            try:
+                Path(str(item.get("local_path") or "")).resolve().relative_to(report_root)
+            except (OSError, ValueError):
+                continue
+            image = {
+                "source": item.get("source"),
+                "filename": item.get("filename"),
+                "status": "success",
+                "local_path": item.get("local_path"),
+            }
+            lines.extend(_format_evidence_images({"evidence_images": [image]}, report_path))
+        lines.append("")
+    lines.append("> 本节仅附原图，未做曲线梯度识别，请人工确认曲线梯度与表单浓度点是否一致。")
+    return lines
 
 
 def _format_pending_visual_reviews(

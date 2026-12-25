@@ -136,6 +136,8 @@ def build_final_issue_list(
         "semantic_excluded_items": semantic_excluded_items,
         "visual_gated_count": len(gated),
         "visual_gated_items": gated,
+        # 多点校准曲线原图（会议口径不做识别）：报告“供人工确认”章节直接消费。
+        "curve_attachments": audit.get("curve_attachments") or [],
         "pending_semantic_reviews": [
             {
                 key: result.get(key)

@@ -63,7 +63,10 @@ def page(tmp_path, monkeypatch):
                          "file_url": _photo(folder, f"{code}.jpg", (index * 60, 0, 0))}
                         for index, code in enumerate(("W1", "W2"), start=1)],
         "wo_commonfile": [], "stations": [], "devices": [], "device_history": {},
-        "rf_forms": {"RF_TW_CleanCuttingHead": [{"WORKINGORDERCODE": code} for code in ("W1", "W2")]},
+        "rf_forms": {"RF_TW_CleanCuttingHead": [
+            {"WORKINGORDERCODE": code, "PollutantType": "PM10", "CHECKDATE": "2026-12-01 10:00:00"}
+            for code in ("W1", "W2")
+        ]},
     }
     snapshot = {
         "original_audit": {"records": [{"working_order_code": code} for code in ("W1", "W2")]},
@@ -168,8 +171,8 @@ def test_worklist_and_evidence_show_the_photo_without_any_conclusion(page):
     evidence = client.get(f"{BASE}/datasets/{page.dataset_id}/visual-cases/{member['case_id']}")
     assert evidence.status_code == 200, evidence.text
     body = evidence.json()
-    assert body["rule_question"].startswith("两周清洗维护照片的水印打卡日期")
-    assert body["form_values"]["maintenance_windows"] == ["2026-12-01 09:00:00 ~ 2026-12-01 12:00:00"]
+    assert body["rule_question"].startswith("两周清洗照片的水印打卡日期")
+    assert body["form_values"]["check_dates"] == ["2026-12-01"]
     assert body["images"] and body["images"][0]["sha256"] and body["label"]["label"] == "unknown"
     for leaked in ("prediction", "recognition", "hit", "review", "prelabel", "reason_code"):
         assert leaked not in body

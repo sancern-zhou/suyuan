@@ -85,10 +85,8 @@ def _parse_evidence(value: Any) -> dict[str, Any]:
 
 def _is_visual_finding(issue: dict[str, Any], evidence: dict[str, Any]) -> bool:
     field = str(issue.get("field") or "")
-    rule_id = str(issue.get("rule_id") or "")
     return bool(
         field.startswith("attachment.vision")
-        or rule_id == "ATTACHMENT_MULTIPOINT_GRADIENT_REVIEW"
         or evidence.get("needs_visual_review") is True
         or evidence.get("needs_manual_review") is True
     )

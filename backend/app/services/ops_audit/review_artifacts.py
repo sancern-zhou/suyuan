@@ -121,6 +121,8 @@ def build_report_input(
         "visual_pending_items": [_review_item(item) for item in visual_pending_items] if separate_visual else [],
         "visual_pending_reviews": visual_pending_reviews if separate_visual else [],
         "semantic_excluded_items": semantic_excluded,
+        # 多点校准曲线原图：只附原图供人工确认，不带任何自动识别结论。
+        "curve_attachments": final_issue_list.get("curve_attachments") or [],
         "report_contract": {
             "one_item_per_report_row": True,
             "components_are_evidence_not_additional_rows": True,
@@ -135,6 +137,11 @@ def build_report_input(
             "pending_semantic_review_count": len(pending_semantic_reviews),
             "visual_pending_count": visual_pending_count,
             "visual_pending_separated": separate_visual,
+            "curve_attachment_count": sum(
+                1
+                for item in (final_issue_list.get("curve_attachments") or [])
+                if item.get("status") == "success"
+            ),
             "semantic_excluded_count": len(semantic_excluded),
             "affected_order_count": len(affected_orders),
             "report_issue_count": len(report_items),

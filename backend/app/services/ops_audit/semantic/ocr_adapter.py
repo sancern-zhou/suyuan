@@ -652,7 +652,13 @@ def _invoke_target(
 # （只是日期写法有无补零、秒位有无的区别，规则解析两种都认），输出 token 从 1812~2541 降到 57、
 # 507~889 降到 43。读数类提示词关闭思考会认不出校准照片（30 张里 7 张），不在此列。
 # GLM-5.3-Flash 在 scnet 网关上关不掉思考（Anthropic / OpenAI 两种协议的开关参数都实测无效）。
-WATERMARK_ONLY_TASKS = frozenset({"two_week_cleaning_photo_time", "halfyear_station_photo_date", "sup_watermark"})
+WATERMARK_ONLY_TASKS = frozenset({
+    "two_week_cleaning_photo_time",
+    "halfyear_station_photo_date",
+    "sup_watermark",
+    # 多点校准曲线不做模态识别：只读水印日期，没有 OCR 就不调用任何模型。
+    "multipoint_curve_photo_date",
+})
 # 配置了 OPS_AUDIT_OCR_API_KEY 时，这些只读日期/时刻的任务改用在线 OCR；组分站水印还要
 # 地点和经纬度，继续用多模态模型。OCR 失败按识别失败留痕，不回退到多模态模型。
 OCR_WATERMARK_TASKS = WATERMARK_ONLY_TASKS - {"sup_watermark"}

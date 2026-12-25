@@ -3,28 +3,27 @@ import json
 from app.services.ops_audit.final_issue_list import build_final_issue_list
 
 
-def test_final_issue_list_exposes_multipoint_image_evidence_fields():
+def test_final_issue_list_exposes_multipoint_watermark_evidence_fields():
     evidence = {
         "rf_table": "RF_Q_GASEOUSMULTIPOINT_O3",
         "pollutant_type": "O3",
-        "report_classification": "疑似问题待人工复核",
+        "report_classification": "视觉证据待人工复核",
         "needs_manual_review": True,
         "attachment_filename": "O3多点曲线.jpg",
         "attachment_local_path": "/abs/evidence/CH1/O3/O3多点曲线.jpg",
         "attachment_original_path": "/WebFiles/NewFiles/2026/5/14/curve.jpg",
         "attachment_url": "http://example.test/curve.jpg",
-        "reason_code": "GRADIENT_MISMATCH",
-        "reason": "曲线梯度与表单浓度不一致。",
-        "observed_summary": "仅有3个平台。",
+        "watermark_date": "2026-12-08",
+        "reference_dates": ["2026-12-10"],
         "form_concentrations": [90, 160, 240, 320, 410],
         "concentration_unit": "ppb",
     }
     issue = {
-        "rule_id": "ATTACHMENT_MULTIPOINT_GRADIENT_REVIEW",
-        "category": "附件质量问题",
+        "rule_id": "ATTACHMENT_MULTIPOINT_WATERMARK_REVIEW",
+        "category": "附件时间一致性",
         "severity": "中",
-        "field": "attachment.multipoint_curve.o3",
-        "message": "疑似问题待人工复核：曲线梯度与表单浓度不一致。",
+        "field": "attachment.multipoint.o3.watermark_date",
+        "message": "多点校准曲线照片水印日期2026-12-08与RF表单检查日期2026-12-10不一致，需人工核验",
         "evidence": json.dumps(evidence, ensure_ascii=False),
     }
     audit = {
@@ -44,38 +43,32 @@ def test_final_issue_list_exposes_multipoint_image_evidence_fields():
     result = build_final_issue_list(audit, {})
 
     item = result["items"][0]
-    assert item["report_classification"] == "疑似问题待人工复核"
     assert item["needs_manual_review"] is True
     assert item["attachment_filename"] == "O3多点曲线.jpg"
     assert item["attachment_local_path"] == "/abs/evidence/CH1/O3/O3多点曲线.jpg"
     assert item["attachment_original_path"] == "/WebFiles/NewFiles/2026/5/14/curve.jpg"
     assert item["attachment_url"] == "http://example.test/curve.jpg"
-    assert item["reason_code"] == "GRADIENT_MISMATCH"
     assert item["form_concentrations"] == [90, 160, 240, 320, 410]
 
 
-def test_final_issue_list_keeps_insufficient_evidence_classification():
-    evidence = {
-        "rf_table": "RF_Q_GASEOUSMULTIPOINT_SO2",
-        "pollutant_type": "SO2",
-        "report_classification": "资料不足待人工复核",
-        "needs_manual_review": True,
-        "reason_code": "NOT_MULTIPOINT_CURVE",
-        "reason": "未找到可用于审核的多点曲线图片。",
-        "form_concentrations": [50, 100, 200, 300, 400],
-        "concentration_unit": "ppb",
-    }
-    issue = {
-        "rule_id": "ATTACHMENT_MULTIPOINT_GRADIENT_REVIEW",
-        "category": "附件质量问题",
-        "severity": "中",
-        "field": "attachment.multipoint_curve.so2",
-        "message": "资料不足待人工复核：未找到曲线。",
-        "evidence": json.dumps(evidence, ensure_ascii=False),
-    }
-    audit = {"records": [{"working_order_code": "CH2", "scoring_issues": [issue]}]}
+def test_final_issue_list_passes_multipoint_curve_attachments_through():
+    """曲线原图不依赖识别命中：清单原样透传审计层归档的图片，供报告章节消费。"""
 
-    item = build_final_issue_list(audit, {})["items"][0]
+    curve_attachments = [
+        {
+            "working_order_code": "CH1",
+            "station_name": "测试站",
+            "operation_unit": "测试单位",
+            "rf_form_name": "多点校准记录（O3）",
+            "pollutant_type": "O3",
+            "filename": "O3多点曲线.jpg",
+            "status": "success",
+            "local_path": "/abs/evidence/CH1/O3/O3多点曲线.jpg",
+        }
+    ]
+    audit = {"records": [], "curve_attachments": curve_attachments}
 
-    assert item["report_classification"] == "资料不足待人工复核"
-    assert item["needs_manual_review"] is True
+    result = build_final_issue_list(audit, {})
+
+    assert result["issue_count"] == 0
+    assert result["curve_attachments"] == curve_attachments

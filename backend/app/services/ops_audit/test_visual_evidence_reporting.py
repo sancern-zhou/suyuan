@@ -40,7 +40,7 @@ def test_archive_visual_evidence_keeps_all_images_and_reuses_duplicate_source(tm
                         {"source": str(photos[0]), "needs_visual_review": True},
                     ),
                     _visual_issue(
-                        "ATTACHMENT_MULTIPOINT_GRADIENT_REVIEW",
+                        "ATTACHMENT_MULTIPOINT_WATERMARK_REVIEW",
                         {
                             "needs_manual_review": True,
                             "reviewed_images": [
@@ -160,7 +160,7 @@ def test_archive_visual_evidence_deduplicates_same_source_within_one_issue(
     photo = tmp_path / "curve.jpg"
     photo.write_bytes(b"curve")
     issue = _visual_issue(
-        "ATTACHMENT_MULTIPOINT_GRADIENT_REVIEW",
+        "ATTACHMENT_MULTIPOINT_WATERMARK_REVIEW",
         {
             "attachment_local_path": str(photo),
             "needs_manual_review": True,
@@ -392,7 +392,7 @@ def test_report_separates_pending_visual_reviews_and_reports_image_failure(
     image.parent.mkdir(parents=True)
     image.write_bytes(b"curve")
     pending_issue = _visual_issue(
-        "ATTACHMENT_MULTIPOINT_GRADIENT_REVIEW",
+        "ATTACHMENT_MULTIPOINT_WATERMARK_REVIEW",
         {
             "report_classification": "疑似问题待人工复核",
             "needs_manual_review": True,
@@ -446,7 +446,7 @@ def test_visual_evidence_pipeline_archives_all_and_reports_all(
         source.write_bytes(f"curve-{index}".encode())
         sources.append(source)
     issue = _visual_issue(
-        "ATTACHMENT_MULTIPOINT_GRADIENT_REVIEW",
+        "ATTACHMENT_MULTIPOINT_WATERMARK_REVIEW",
         {
             "report_classification": "疑似问题待人工复核",
             "needs_manual_review": True,
@@ -505,3 +505,58 @@ def test_visual_evidence_pipeline_archives_all_and_reports_all(
     assert all(Path(item["local_path"]).is_file() for item in manifest["items"])
     assert len(final_issue_list["items"][0]["evidence_images"]) == 4
     assert text.count("![视觉证据：") == 4
+
+
+def test_report_renders_multipoint_curve_images_for_manual_review(tmp_path: Path) -> None:
+    """会议口径：曲线不做识别，原图直接进报告供人工确认，且不给任何自动结论。"""
+
+    image = tmp_path / "visual_evidence" / "CH1" / "O3" / "O3多点曲线.jpg"
+    image.parent.mkdir(parents=True)
+    image.write_bytes(b"curve")
+    final = {
+        "items": [],
+        "curve_attachments": [
+            {
+                "working_order_code": "CH1",
+                "station_name": "英德城南",
+                "operation_unit": "测试运维单位",
+                "rf_form_name": "多点校准记录（O3）",
+                "pollutant_type": "O3",
+                "filename": "O3多点曲线.jpg",
+                "status": "success",
+                "local_path": str(image),
+            }
+        ],
+    }
+    report_path = tmp_path / "report.md"
+
+    write_report(_report_audit([]), report_path, final_issue_list=final)
+
+    text = report_path.read_text(encoding="utf-8")
+    assert "## 多点校准曲线原图（供人工确认）" in text
+    assert "### 测试运维单位" in text
+    assert "英德城南、CH1、多点校准记录（O3）、O3曲线" in text
+    assert "![视觉证据：O3多点曲线.jpg](visual_evidence/CH1/O3/O3多点曲线.jpg)" in text
+    assert "未做曲线梯度识别" in text
+    assert "疑似" not in text
+
+
+def test_report_skips_curve_section_without_curve_images(tmp_path: Path) -> None:
+    report_path = tmp_path / "report.md"
+
+    write_report(_report_audit([]), report_path, final_issue_list={"items": [], "curve_attachments": []})
+
+    assert "多点校准曲线原图" not in report_path.read_text(encoding="utf-8")
+
+
+def test_report_input_passes_curve_attachments_with_count() -> None:
+    from app.services.ops_audit.review_artifacts import build_report_input
+
+    curve_attachments = [
+        {"working_order_code": "CH1", "filename": "O3多点曲线.jpg", "status": "success", "local_path": "/abs/a.jpg"},
+        {"working_order_code": "CH2", "filename": "CO多点曲线.jpg", "status": "failed", "error": "附件服务不可用"},
+    ]
+    report = build_report_input({"items": [], "curve_attachments": curve_attachments})
+
+    assert report["curve_attachments"] == curve_attachments
+    assert report["summary"]["curve_attachment_count"] == 1

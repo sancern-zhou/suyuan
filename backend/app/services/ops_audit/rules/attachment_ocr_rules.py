@@ -226,10 +226,17 @@ def run_flow_visual_task(task: dict[str, Any], issues: list[Issue]) -> None:
 def build_two_week_cleaning_photo_tasks(
     order: dict[str, Any],
     forms: list[tuple[str, dict[str, Any]]],
-    details: list[dict[str, Any]],
     attachments: list[dict[str, Any]],
     wo_commonfiles: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
+    """构建两周清洗照片的打卡日期核验任务，参照取清洗表单填写的检查日期。
+
+    不用流程时段：2026-12-25 核对历史 146 单，"检查"步骤的起点全部等于建单时间，约六成
+    表单的检查时间早于它（现场先清洗拍照、回办公室建单是常态）。拿流程时段比会把正常作业
+    判成打卡越界。表单 ``CHECKDATE`` 带时刻、PM10 与 PM2.5 各一行，382 张已识别照片与
+    同污染物检查时刻的中位差为 0 分钟。
+    """
+
     if (
         order.get("DDWORKINGORDERTYPE") != "Check"
         or order.get("MAINTENANCETYPE") != "TwoWeek"
@@ -237,15 +244,8 @@ def build_two_week_cleaning_photo_tasks(
     ):
         return []
 
-    windows = []
-    for detail in details:
-        if detail.get("PROCESSSTEP") != "CheckOrder":
-            continue
-        start = _parse_datetime_value(detail.get("PROCESSSTARTDATETIME"))
-        end = _parse_datetime_value(detail.get("PROCESSENDDATETIME"))
-        if start and end and start <= end:
-            windows.append((start, end))
-    if not windows:
+    check_datetimes = _cleaning_check_datetimes(forms)
+    if not check_datetimes:
         return []
 
     items = _attachment_items(attachments, wo_commonfiles)
@@ -256,10 +256,42 @@ def build_two_week_cleaning_photo_tasks(
         and item.get("source_path")
     ]
     max_items = max(1, int(visual_profile()["max_attachments_per_order"]))
-    return [
-        {"task_type": "two_week_cleaning_photo_time", "order": order, "item": item, "windows": windows}
-        for item in photos[:max_items]
-    ]
+    every_check = sorted({value for values in check_datetimes.values() for value in values})
+    tasks = []
+    for item in photos[:max_items]:
+        pollutant = _normalize_pm_pollutant(item.get("typecode"))
+        # 照片按污染物对应表单行；辨不出污染物、或该污染物没有表单行时，退回该工单全部检查日期。
+        reference = check_datetimes.get(pollutant) if pollutant else None
+        if not reference:
+            pollutant = None
+            reference = every_check
+        tasks.append(
+            {
+                "task_type": "two_week_cleaning_photo_time",
+                "order": order,
+                "item": item,
+                "pollutant": pollutant,
+                "form_check_datetimes": reference,
+                "check_dates": sorted({value[:10] for value in reference}),
+            }
+        )
+    return tasks
+
+
+def _cleaning_check_datetimes(forms: list[tuple[str, dict[str, Any]]]) -> dict[str, list[str]]:
+    """清洗表单的检查时刻，按污染物归组：``{"PM10": ["2026-12-15 10:52:00"], ...}``。"""
+
+    by_pollutant: dict[str, set[str]] = {}
+    for table, form in forms:
+        if table != "RF_TW_CleanCuttingHead" or form.get("_query_error"):
+            continue
+        # 保留检查时刻：证据里要让人看到表单填的具体时间，不能只剩日期。
+        check_dt = _parse_datetime_value(form.get("CHECKDATE"))
+        if check_dt is None:
+            continue
+        pollutant = _normalize_pm_pollutant(form.get("PollutantType") or form.get("PM_DeviceType")) or ""
+        by_pollutant.setdefault(pollutant, set()).add(check_dt.isoformat(sep=" "))
+    return {pollutant: sorted(values) for pollutant, values in by_pollutant.items()}
 
 
 def _check_two_week_cleaning_photo_time(task: dict[str, Any], issues: list[Issue]) -> None:
@@ -279,40 +311,35 @@ def _check_two_week_cleaning_photo_time(task: dict[str, Any], issues: list[Issue
     captured_at = _parse_watermark_datetime(data)
     if confidence is None or confidence < _watermark_confidence_min() or captured_at is None:
         return
-    has_time = _watermark_has_time(data)
-    # 仅有日期时无法判断日内越界，不能把缺失的时刻作为零点。
-    if any(
-        (start <= captured_at <= end) if has_time
-        else (start.date() <= captured_at.date() <= end.date())
-        for start, end in task["windows"]
-    ):
+    # 只比日期、不设时刻容差（2026-12-25 确认）：同一天即视为当天现场拍摄。
+    captured_date = captured_at.date().isoformat()
+    check_dates = [str(value) for value in task.get("check_dates") or []]
+    if not check_dates or captured_date in check_dates:
         return
 
     evidence = {
         "working_order_code": task["order"].get("WORKINGORDERCODE"),
         "rf_table": "RF_TW_CleanCuttingHead",
+        "pollutant": task.get("pollutant"),
         "filename": item.get("filename"),
         "source": item.get("source_path"),
         "watermark_text": data.get("watermark_text"),
         "captured_at": captured_at.isoformat(sep=" "),
-        "date_only_watermark": not has_time,
+        "captured_date": captured_date,
+        "date_only_watermark": not _watermark_has_time(data),
         "watermark_confidence": confidence,
         "vision_image_sha256": result.get("image_sha256"),
-        "maintenance_windows": [
-            {"start": start.isoformat(sep=" "), "end": end.isoformat(sep=" ")}
-            for start, end in task["windows"]
-        ],
+        "check_dates": check_dates,
+        "form_check_datetimes": [str(value) for value in task.get("form_check_datetimes") or []],
     }
-    message = f"两周清洗照片打卡时间{captured_at.strftime('%Y-%m-%d %H:%M:%S')}不在任一维护时段内"
-    if not has_time:
-        message = f"两周清洗照片打卡日期{captured_at.date().isoformat()}不在维护日期范围内"
+    shown = "、".join(check_dates)
     add_issue(
         issues,
         CLEANING_PHOTO_TIME_RULE_ID,
         "附件时间一致性",
         "中",
         "attachment.RF_TW_CleanCuttingHead.watermark_datetime",
-        message,
+        f"两周清洗照片打卡日期 {captured_date} 与表单填写的检查日期 {shown} 不在同一天",
         json.dumps(evidence, ensure_ascii=False, default=str),
     )
 
@@ -822,8 +849,8 @@ def _check_pm_flow_calibration_visual(
 
     comparisons = []
     calibration_fields = _pm_flow_calibration_comparison_fields(item)
-    comparisons.extend(_compare_visual_value("before_flow", data.get("before_flow"), form, calibration_fields))
-    comparisons.extend(_compare_visual_value("after_flow", data.get("after_flow"), form, calibration_fields))
+    for label, reading in (("before_flow", data.get("before_flow")), ("after_flow", data.get("after_flow"))):
+        comparisons.extend(_compare_pm_flow_reading(label, reading, data.get("unit"), form, calibration_fields))
     if not comparisons:
         # 照片没有校准前/后标识时，模型把读数只放进 visible_flow_values、前后字段留空
         # （M3 首批 13 张里 9 张），此前这些照片一次比对都不发生。可见读数对同一组校准字段
@@ -831,7 +858,10 @@ def _check_pm_flow_calibration_visual(
         for entry in data.get("visible_flow_values") or []:
             if isinstance(entry, dict):
                 comparisons.extend(
-                    _compare_visual_value("visible_flow", entry.get("value"), form, calibration_fields)
+                    _compare_pm_flow_reading(
+                        "visible_flow", entry.get("value"), entry.get("unit") or data.get("unit"),
+                        form, calibration_fields,
+                    )
                 )
     comparisons = _prefer_matched_comparisons(comparisons)
     violations = [item for item in comparisons if item.get("status") == "mismatch"]
@@ -939,13 +969,16 @@ def _check_gas_flow_display_visual(
             prefix = "DF" if role == "display" else "RF"
             fields = [f"{prefix}_Valuve_{name}" for name in points]
             for reading, unit in _quarterly_flow_reading_candidates(data, point, role):
-                for row in _compare_visual_value(
-                    f"{role}_{point or 'any'}", reading, form, fields,
-                    relative_tolerance=relative_tolerance,
-                ):
-                    if unit:
-                        row = {**row, "visual_unit": unit}
-                    rows.append(row)
+                rows.extend(
+                    _compare_visual_value(
+                        f"{role}_{point or 'any'}",
+                        reading,
+                        form,
+                        fields,
+                        relative_tolerance=relative_tolerance,
+                        unit=unit,
+                    )
+                )
         rows = _prefer_matched_comparisons(rows)
         display_comparisons = rows if photo_role == "display" else []
         measured_comparisons = rows if photo_role in ("measured", None) else []
@@ -1297,6 +1330,35 @@ def _minutes_between(left: datetime, right: datetime) -> int:
     return int(round(abs((left - right).total_seconds()) / 60))
 
 
+# 校准表 Prev/Next 流量的填写单位；表单没有独立的单位列，读数比对一直按这个单位进行。
+_PM_FLOW_FORM_UNIT = "l/min"
+
+
+def _compare_pm_flow_reading(
+    label: str,
+    reading: Any,
+    unit: Any,
+    form: dict[str, Any],
+    candidate_fields: list[str],
+) -> list[dict[str, Any]]:
+    """校准流量读数先换算到表单单位再比对，明细保留照片上的原值与原单位。
+
+    照片上的流量单位随仪器而异：1006 l/h 就是 16.77 L/min，直接比数值会把单位写法不同
+    判成记录不一致（2026-12-25 历史回放 …7301001）。换算不了的单位（空、识别错）按原值比。
+    """
+
+    number = _parse_number(reading)
+    converted = _convert_unit(number, unit, _PM_FLOW_FORM_UNIT) if number is not None and unit else None
+    if converted is None or converted == number:
+        return _compare_visual_value(label, reading, form, candidate_fields, unit=unit)
+    rows = _compare_visual_value(label, round(converted, 6), form, candidate_fields, unit=unit)
+    # 与月度气表同一口径：visual_value 是照片原读数，换算后的值单列。
+    return [
+        {**row, "visual_value": number, "raw_visual_value": number, "converted_visual_value": row["visual_value"]}
+        for row in rows
+    ]
+
+
 def _compare_visual_value(
     label: str,
     visual_value: Any,
@@ -1304,7 +1366,11 @@ def _compare_visual_value(
     candidate_fields: list[str],
     *,
     relative_tolerance: float | None = None,
+    unit: Any = None,
 ) -> list[dict[str, Any]]:
+    # ``visual_unit`` 是照片上读到的单位。最终清单的证据门槛要求不一致明细带明确单位
+    # （final_issue_list._flow_visual_mismatch_has_strong_evidence）；此前这里写死空串，
+    # 读数规则的命中过不了门槛。模型没给出单位时保持为空，由门槛照常拦截。
     visual_number = _parse_number(visual_value)
     if visual_number is None:
         return []
@@ -1328,7 +1394,7 @@ def _compare_visual_value(
                 "field": field,
                 "visual_value": visual_number,
                 "raw_visual_value": visual_number,
-                "visual_unit": "",
+                "visual_unit": str(unit or "").strip(),
                 "form_value": form_number,
                 "difference": round(abs(visual_number - form_number), 6),
                 "status": "matched" if matched else "mismatch",
@@ -1431,7 +1497,8 @@ def _compare_monthly_flow_reading(
     写法不同，不是记录不一致（12-16 预跑 …174962 靠语义复核撤销）。量程没声明单位就不换算。
     """
 
-    comparisons = _compare_visual_value(label, value, form, fields)
+    # 单位随明细一起落盘：换算后仍不一致的读数，要带着面板上读到的单位去过证据门槛。
+    comparisons = _compare_visual_value(label, value, form, fields, unit=unit)
     if any(row["status"] == "matched" for row in comparisons):
         return comparisons
     number = _parse_number(value)
@@ -1912,9 +1979,14 @@ def _quarterly_flow_reading_candidates(data: dict[str, Any], point: str | None, 
         number = _parse_number(slots.get(key))
         if number is None:
             continue
-        if str(units.get(key) or "").strip().upper() in {"LPM", "SLPM", "L/MIN", "LMIN"}:
+        slot_unit = str(units.get(key) or "").strip().upper()
+        if slot_unit in {"LPM", "SLPM", "L/MIN", "LMIN"}:
             number *= 1000.0
-        candidates.append((number, ""))
+            slot_unit = "SCCM"
+        elif slot_unit in {"CCM", "ML/MIN"}:
+            slot_unit = "SCCM"
+        # 槽位读数同样带上照片上的单位；模型没给单位时为空，由证据门槛照常拦截。
+        candidates.append((number, slot_unit))
     for entry in data.get("visible_flow_values") or []:
         if not isinstance(entry, dict):
             continue
@@ -2042,13 +2114,20 @@ def _add_visual_value_issue(
         "promotion_policy": "视觉识别结果需满足高置信度、明确字段、明确单位后才进入最终问题清单；否则仅作为视觉复核候选。",
     }
     first = next((item for item in comparisons if item.get("status") == "mismatch"), comparisons[0])
+    reading = str(first.get("visual_value"))
+    if first.get("converted_visual_value") is not None:
+        # 换算过的读数要带上原单位与折合值，否则"图片值 1006 / 表单 16.748"会被当成严重不符。
+        reading = (
+            f"{first.get('visual_value')} {first.get('visual_unit') or ''}".strip()
+            + f"（折合 {first.get('converted_visual_value')} L/min）"
+        )
     add_issue(
         issues,
         rule_id,
         "附件读数一致性",
         "高",
         f"attachment.vision.{rule_id}.{rf_table}",
-        f"{message}: {first.get('label')} 图片值 {first.get('visual_value')} / 表单 {first.get('field')}={first.get('form_value')}",
+        f"{message}: {first.get('label')} 图片值 {reading} / 表单 {first.get('field')}={first.get('form_value')}",
         json.dumps(evidence, ensure_ascii=False, default=str),
     )
 

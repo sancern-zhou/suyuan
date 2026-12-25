@@ -32,7 +32,7 @@ from app.agent.evaluation.jobs import EvaluationRequestError
 from app.services.ops_audit import vision_store
 from app.services.ops_audit.rules import attachment_ocr_rules
 from app.services.ops_audit.rules.multipoint_curve_visual_rules import (
-    RULE_ID as MULTIPOINT_GRADIENT_RULE,
+    DATE_TASK as MULTIPOINT_DATE_TASK,
     WATERMARK_RULE_ID as MULTIPOINT_WATERMARK_RULE,
 )
 from app.services.ops_audit.rules.sup_watermark_rules import WATERMARK_RULE_ID as SUP_WATERMARK_RULE
@@ -49,7 +49,6 @@ ALL_VISUAL_RULE_IDS = (
     *FLOW_RULE_IDS,
     CLEANING_RULE,
     HALFYEAR_RULE,
-    MULTIPOINT_GRADIENT_RULE,
     MULTIPOINT_WATERMARK_RULE,
     SUP_WATERMARK_RULE,
 )
@@ -62,11 +61,10 @@ RULE_QUESTIONS = {
     "ATTACHMENT_GAS_FLOW_DISPLAY_VALUE_MISMATCH": "气体流量检查照片上仪器面板显示的流量值，与RF表单填写的示值流量是否一致？",
     "ATTACHMENT_GAS_FLOW_MEASURED_VALUE_MISMATCH": "气体流量检查照片上外接流量计的测量值，与RF表单填写的实测流量是否一致？",
     attachment_ocr_rules.FLOW_PHOTO_WATERMARK_TIME_RULE_ID: "流量/校准照片的水印日期与时间，是否与RF表单的检查日期及运维时分窗口一致？",
-    CLEANING_RULE: "两周清洗维护照片的水印打卡日期，是否与流程记录的维护时段在同一天？",
+    CLEANING_RULE: "两周清洗照片的水印打卡日期，是否与清洗表单填写的检查日期在同一天？",
     HALFYEAR_RULE: "站点设备半年维护照片的水印日期，是否落在流程记录的维护日期范围内？",
     attachment_ocr_rules.O3_TRANSFER_SIX_POINT_RULE_ID: "臭氧量值传递记录中，初始浓度更新后，六次传递结果是否仍有旧日期或旧批次未重填？",
-    MULTIPOINT_GRADIENT_RULE: "多点校准曲线的浓度平台数量与梯度，是否与RF表单填写的多点校准浓度点一致？",
-    MULTIPOINT_WATERMARK_RULE: "多点校准曲线照片是否带有清晰的现场水印日期，并能看到与工单一致的站点名称？",
+    MULTIPOINT_WATERMARK_RULE: "多点校准曲线照片的水印拍摄日期，是否与RF表单检查日期一致？",
     "ATTACHMENT_PM_MEMBRANE_VALUE_MISMATCH": "颗粒物校准膜检查照片上的MASS系数/校准膜读数，与RF表单填写的检查值是否一致？",
     "ATTACHMENT_PM_TEMP_PRESSURE_VALUE_MISMATCH": "颗粒物温度压力检查照片上的温度、气压读数，与RF表单填写值是否一致？",
     SUP_WATERMARK_RULE: "组分站现场照片水印的站点、坐标或时间，是否与工单站点和检查日期一致？",
@@ -171,10 +169,8 @@ def task_targets(task: dict) -> list[Target]:
         sources = tuple(sorted(_item_source(candidate) for candidate in task.get("candidate_items") or []))
         # 一个任务的多张曲线图是一组证据：案例身份取整组，不拆到单张图。
         attachment = f"{table}:{'|'.join(sources)}" if sources else f"{table}:(无曲线图片)"
-        return [
-            Target(MULTIPOINT_GRADIENT_RULE, table, attachment, None, "multipoint_curve_gradient_review", sources),
-            Target(MULTIPOINT_WATERMARK_RULE, table, attachment, None, "multipoint_curve_gradient_review", sources),
-        ]
+        # 会议口径不做曲线梯度识别：只剩水印日期一项，读日期走在线 OCR。
+        return [Target(MULTIPOINT_WATERMARK_RULE, table, attachment, None, MULTIPOINT_DATE_TASK, sources)]
     if task_type == "sup_watermark":
         return [Target(SUP_WATERMARK_RULE, None, source, filename, "sup_watermark", (source,))]
     return []
@@ -884,7 +880,12 @@ def target_form_values(task: dict, target: Target) -> dict:
                 # 要比对的列即使没填也列出来：比对列空着本身就是判断依据。
                 values.update({f"{prefix}{name}": _form_value(form.get(name)) for name, _ in focus})
                 values.update(_scalar_fields(form, prefix=prefix))
-    elif task_type in {"two_week_cleaning_photo_time", "halfyear_station_photo_date"}:
+    elif task_type == "two_week_cleaning_photo_time":
+        # 参照是清洗表单填写的检查日期（按污染物对应），不是流程时段。
+        values["check_dates"] = list(task.get("check_dates") or [])
+        if task.get("pollutant"):
+            values["pollutant"] = task.get("pollutant")
+    elif task_type == "halfyear_station_photo_date":
         values["maintenance_windows"] = [f"{start} ~ {end}" for start, end in (task.get("windows") or [])][:6]
         values["check_step"] = "CheckOrder"
     elif task_type == "multipoint_curve_visual":

@@ -366,7 +366,7 @@ def _final_list_with_visual_and_regular_pending():
 
     def _build(with_regular_pending):
         items = [
-            _item("ATTACHMENT_MULTIPOINT_GRADIENT_REVIEW", "manual_visual_review", needs_manual_review=True, code="WO-V"),
+            _item("ATTACHMENT_MULTIPOINT_WATERMARK_REVIEW", "manual_visual_review", needs_manual_review=True, code="WO-V"),
             _item("RF_RANGE_OUT_OF_SPEC", "deterministic", needs_manual_review=False, code="WO-R"),
         ]
         pending_semantic = [
@@ -391,7 +391,7 @@ def test_block_policy_keeps_visual_pending_in_the_regular_pending_sets():
 
     assert report["visual_pending_policy"] == "block"
     assert report["report_ready"] is False
-    assert [item["rule_id"] for item in report["pending_review_items"]] == ["ATTACHMENT_MULTIPOINT_GRADIENT_REVIEW"]
+    assert [item["rule_id"] for item in report["pending_review_items"]] == ["ATTACHMENT_MULTIPOINT_WATERMARK_REVIEW"]
     assert [item["review_item_id"] for item in report["pending_semantic_reviews"]] == ["WO-V::flow"]
     assert report["visual_pending_items"] == []
     assert report["visual_pending_reviews"] == []
@@ -409,7 +409,7 @@ def test_separate_policy_lists_visual_pending_apart_without_blocking_the_report(
     assert only_visual["report_ready"] is True
     assert only_visual["pending_review_items"] == []
     assert only_visual["pending_semantic_reviews"] == []
-    assert [item["rule_id"] for item in only_visual["visual_pending_items"]] == ["ATTACHMENT_MULTIPOINT_GRADIENT_REVIEW"]
+    assert [item["rule_id"] for item in only_visual["visual_pending_items"]] == ["ATTACHMENT_MULTIPOINT_WATERMARK_REVIEW"]
     assert [item["review_item_id"] for item in only_visual["visual_pending_reviews"]] == ["WO-V::flow"]
     assert only_visual["summary"]["pending_review_count"] == 0
     assert only_visual["summary"]["visual_pending_count"] == 2
@@ -443,6 +443,10 @@ def _curve_dataset():
     form = {
         "WORKINGORDERCODE": "CH1",
         "POLLUTANTTYPE": "O3",
+        # 历史多点表单没有 CHECKDATE，校准日期与点位作业时段记在这些列上。
+        "CALIBRATIONDATE": "2026-12-10 00:00:00",
+        "MCLSDTDATE10": "2026-12-10 14:51:00",
+        "MCLEDTDATE10": "2026-12-10 15:01:00",
         "MCLBZ10": "90",
         "MCLBZ20": "160",
         "MCLBZ40": "240",
@@ -507,7 +511,7 @@ def _fake_extract(source, *, prompt, task, provider=None):
     }
 
 
-_MULTIPPOINT_RULES = ["ATTACHMENT_MULTIPOINT_GRADIENT_REVIEW", "ATTACHMENT_MULTIPOINT_WATERMARK_REVIEW"]
+_MULTIPPOINT_RULES = ["ATTACHMENT_MULTIPOINT_WATERMARK_REVIEW"]
 
 
 def _enable_engine_visual_rules(monkeypatch):
@@ -519,7 +523,9 @@ def _enable_engine_visual_rules(monkeypatch):
         )
 
 
-def test_engine_skips_all_visual_tasks_when_preflight_fails(monkeypatch, tmp_path):
+def test_engine_skips_recognition_but_still_archives_curves_when_preflight_fails(monkeypatch, tmp_path):
+    """预检失败只停识别：曲线归档是取图落盘，不读图，原图仍要进报告。"""
+
     dataset = _curve_dataset()
     ran = []
     monkeypatch.setattr(
@@ -531,16 +537,18 @@ def test_engine_skips_all_visual_tasks_when_preflight_fails(monkeypatch, tmp_pat
 
     audit = audit_engine.audit_dataset(dataset, enable_visual=True, visual_evidence_dir=tmp_path)
 
-    assert ran == []
+    # 本数据集只有多点曲线任务：它仍执行（归档），没有识别调用。
+    assert [task.get("task_type") for task in ran] == ["multipoint_curve_visual"]
     stats = audit["audit_info"]["visual_stats"]
     assert stats["status"] == "skipped"
     assert stats["skip_reason"] == "image_not_read"
     assert "模型未读出预检图中的数字" in stats["skip_error"]
     assert stats["task_count"] == 1
-    assert stats["skipped_order_count"] == 1
-    assert stats["skipped_order_codes"] == ["CH1"]
+    assert stats["executed_task_count"] == 1
+    assert stats["skipped_order_count"] == 0
+    assert stats["skipped_order_codes"] == []
     assert stats["calls"] == 0
-    assert audit["records"][0]["visual_review_status"] == "skipped"
+    assert audit["records"][0]["visual_review_status"] == "executed"
     assert audit["records"][0]["visual_task_count"] == 1
     assert set(audit["audit_info"]["vision_target"]) == {"provider", "model", "api_mode"}
 
@@ -551,6 +559,8 @@ def test_engine_collects_call_stats_from_worker_threads(monkeypatch, tmp_path):
     dataset = _curve_dataset()
     _enable_engine_visual_rules(monkeypatch)
     monkeypatch.setattr(rules, "guarded_get", lambda *args, **kwargs: _Response(_png_bytes()))
+    # 多点曲线不做多模态识别：这里显式打开 OCR 通道，验证统计仍来自工作线程。
+    monkeypatch.setattr(rules, "ocr_enabled_for", lambda task: True)
     prompts = []
 
     def client(source, *, prompt, task, mode):
@@ -567,24 +577,19 @@ def test_engine_collects_call_stats_from_worker_threads(monkeypatch, tmp_path):
     with ocr_adapter.use_vision_client(client):
         audit = audit_engine.audit_dataset(dataset, enable_visual=True, visual_evidence_dir=tmp_path)
 
-    assert [task for task, _ in prompts] == ["multipoint_curve_gradient_review"]
-    assert "期望站点名称为：英德城南" in prompts[0][1]
+    assert [task for task, _ in prompts] == ["multipoint_curve_photo_date"]
     stats = audit["audit_info"]["visual_stats"]
     assert stats["status"] == "completed"
     assert stats["task_count"] == 1
     assert stats["calls"] == 1
     assert stats["success"] == 1
-    assert stats["by_task"] == {"multipoint_curve_gradient_review": 1}
+    assert stats["by_task"] == {"multipoint_curve_photo_date": 1}
     assert stats["preflight"] == {"status": "skipped", "reason": "injected_client"}
     assert audit["records"][0]["visual_review_status"] == "executed"
-    # 规则层只桩了取图，识别走生产路径：注入客户端返回空对象，属于协议外结果，
-    # 曲线规则按既定口径转人工"资料不足"，而不是判为通过。
-    review_issues = [
-        issue for issue in audit["records"][0]["issues"] if issue["rule_id"] == "ATTACHMENT_MULTIPOINT_GRADIENT_REVIEW"
-    ]
-    assert len(review_issues) == 1
-    assert review_issues[0]["message"] == "资料不足待人工复核：多模态模型返回了协议外的审核结果。"
-    assert json.loads(review_issues[0]["evidence"])["needs_manual_review"] is True
+    # 读不出日期就不下结论：既不算问题，也不当作通过。
+    assert audit["records"][0]["issues"] == []
+    assert len(audit["curve_attachments"]) == 1
+    assert audit["curve_attachments"][0]["status"] == "success"
 
 
 def test_engine_without_visual_tasks_reports_no_tasks(monkeypatch, tmp_path):
@@ -595,7 +600,13 @@ def test_engine_without_visual_tasks_reports_no_tasks(monkeypatch, tmp_path):
 
     audit = audit_engine.audit_dataset(dataset, enable_visual=True, visual_evidence_dir=tmp_path)
 
-    assert audit["audit_info"]["visual_stats"] == {"status": "no_tasks", "task_count": 0}
+    assert audit["audit_info"]["visual_stats"] == {
+        "status": "no_tasks",
+        "task_count": 0,
+        "curve_attachment_count": 0,
+        "curve_attachment_failed_count": 0,
+        "multipoint_watermark_status": {},
+    }
     assert audit["records"][0]["visual_review_status"] == "no_tasks"
     assert audit["records"][0]["visual_task_count"] == 0
 
@@ -606,20 +617,21 @@ def test_candidate_profile_and_prompts_reach_worker_threads(monkeypatch, tmp_pat
     dataset = _curve_dataset()
     _enable_engine_visual_rules(monkeypatch)
     monkeypatch.setattr(rules, "guarded_get", lambda *args, **kwargs: _Response(_png_bytes()))
+    monkeypatch.setattr(rules, "ocr_enabled_for", lambda task: True)
     prompts = []
 
     def client(source, *, prompt, task, mode):
         prompts.append(prompt)
         return {"status": "success", "text": "{}"}
 
-    candidate_prompts = {**visual_config.load_visual_prompts(), "multipoint_curve_gradient_review": "候选提示词：{{pollutant}} {{filename}}"}
+    candidate_prompts = {**visual_config.load_visual_prompts(), "multipoint_curve_photo_date": "候选提示词"}
     with ocr_adapter.use_vision_client(client), use_visual_overrides(
         profile={**visual_config.DEFAULT_VISUAL_PROFILE, "timeout_seconds": 7}, prompts=candidate_prompts
     ):
         audit_engine.audit_dataset(dataset, enable_visual=True, visual_evidence_dir=tmp_path)
 
     # 规则跑在线程池的工作线程里：候选提示词必须原样到达模型调用。
-    assert prompts == ["候选提示词：O3 O3多点曲线.jpg"]
+    assert prompts == ["候选提示词"]
     assert ocr_adapter.current_vision_client() is None
     assert visual_config.current_visual_overrides() is None
 
@@ -839,3 +851,36 @@ def test_multipoint_curve_evidence_dir_stays_on_the_short_engine_root(monkeypatc
     expected = (OUTPUT_DIR / "visual_evidence" / "multipoint_curves").resolve()
     assert Path(captured["visual_evidence_dir"]).resolve() == expected
     assert expected != deep_output_dir.resolve()
+
+
+def test_report_context_exposes_curve_attachment_paths(tmp_path):
+    """精简报告上下文必须带曲线原图路径，否则 Agent 写不出“供人工确认”章节。"""
+
+    from app.tools.analysis.ops_work_order_audit.tool import _report_context_payload
+
+    report = {
+        "summary": {"curve_attachment_count": 2},
+        "report_ready": True,
+        "items": [],
+        "curve_attachments": [
+            {
+                "working_order_code": "CH1",
+                "station_name": "英德城南",
+                "operation_unit": "测试运维单位",
+                "rf_form_name": "多点校准记录（O3）",
+                "pollutant_type": "O3",
+                "filename": "O3多点曲线.jpg",
+                "local_path": "/abs/curves/O3多点曲线.jpg",
+                "status": "success",
+            },
+            {"working_order_code": "CH2", "filename": "CO多点曲线.jpg", "local_path": "/abs/b.jpg", "status": "failed"},
+        ],
+    }
+    path = tmp_path / "report_input.json"
+    path.write_text(json.dumps(report, ensure_ascii=False), encoding="utf-8")
+
+    context = _report_context_payload({"report_input_path": str(path)})
+
+    assert context["curve_attachment_total"] == 2
+    assert [item["filename"] for item in context["curve_attachments"]] == ["O3多点曲线.jpg"]
+    assert context["curve_attachments"][0]["local_path"] == "/abs/curves/O3多点曲线.jpg"

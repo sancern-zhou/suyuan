@@ -37,6 +37,7 @@ _RANGE_PROFILES = Path(__file__).with_name("configs") / "rf_range_profiles.yaml"
 # 图片识别证据里由评测自己构造的键（不对应任何表单列）。
 VISUAL_FIELD_LABELS = {
     "maintenance_windows": "维护时段", "check_step": "检查步骤", "pollutant": "污染物",
+    "check_dates": "表单检查日期",
     "unit": "单位", "form_concentrations": "表单浓度点",
 }
 # 公共列名：至少这么多张表的实体注释一致，且占该列全部注释的这个比例以上。

@@ -84,11 +84,11 @@ rules:
     scope: RF_Q_GASEOUSMULTIPOINT_*
     rationale: 多点校准零点及各浓度档位的开始到结束间隔至少7分钟；仅核对成对填写且可解析的起止时间。
   - rule_id: ATTACHMENT_TW_CLEANING_PHOTO_TIME_OUTSIDE_MAINTENANCE
-    name: 两周清洗维护照片打卡时间不在维护时段内
+    name: 两周清洗照片打卡日期与表单检查日期不一致
     category: 附件时间一致性
     default_severity: 中
     scope: Check/TwoWeek/RF_TW_CleanCuttingHead/清洗照片
-    rationale: 清洗照片中可高置信识别的打卡水印时间应在工单检查处理步骤的开始与结束时间内。
+    rationale: 清洗照片中可高置信识别的打卡日期，应与同污染物清洗表单填写的检查日期在同一天；只比日期，不设时刻容差。不以流程时段为参照：检查步骤起点等于建单时间，现场先清洗拍照、后建单是常态。
   - rule_id: ATTACHMENT_HY_STATION_PHOTO_DATE_OUTSIDE_MAINTENANCE
     name: 站点设备半年维护照片日期不在维护日期范围内
     category: 附件时间一致性
@@ -312,11 +312,11 @@ rules:
     scope: RF_HY_O3VALUEPASS/WO_COMMONFILE
     rationale: XLS附件因运行环境缺少解析依赖（如 xlrd）无法读取时，属于环境问题而非工单填报问题，仅记入技术诊断，不进入业务问题清单。
   - rule_id: ATTACHMENT_MULTIPOINT_WATERMARK_REVIEW
-    name: 多点校准附件水印和站点名称待复核
-    category: 附件质量问题
+    name: 多点校准曲线照片水印日期与检查日期不一致
+    category: 附件时间一致性
     default_severity: 中
     scope: RF_Q_GASEOUSMULTIPOINT_*
-    rationale: 多点校准附件应能通过现场水印日期和站点名称建立作业现场与工单的关联；模型高置信度识别缺失时转人工复核。
+    rationale: 会议口径不做曲线多模态识别；已配置在线OCR时只读照片水印日期，与表单检查日期或运维时段覆盖的日期比对，不一致时转人工核验。曲线原图直接附入报告供人工确认梯度。
   - rule_id: ATTACHMENT_O3_TRANSFER_SIX_POINT_REVIEW
     name: O3初始浓度更新后六点结果复核
     category: 附件质量问题
@@ -485,9 +485,3 @@ rules:
     default_severity: 中
     scope: working_orders/RF_*/wo_commonfile_links/WO_COMMONFILE
     rationale: 现场照片不能替代正式报告或记录表时，应作为附件内容复核候选。
-  - rule_id: ATTACHMENT_MULTIPOINT_GRADIENT_REVIEW
-    name: 多点校准曲线梯度与表单浓度待复核
-    category: 附件内容质量
-    default_severity: 中
-    scope: RF_Q_GASEOUSMULTIPOINT_*/多点曲线图片
-    rationale: 多点曲线应呈现与RF表单校准浓度点一致的明显梯度；疑似不一致和资料不足均需附图人工确认。
