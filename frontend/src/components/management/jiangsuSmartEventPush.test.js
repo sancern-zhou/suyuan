@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  alarmReading, bundleRows, clueSignature, impactTone, levelTone, pushRows, pushView, sanitizeText, selectEntries, stamp,
+  alarmReading, bundleRows, clueSignature, impactTone, levelTone, niceTicks, pushRows, pushView, sanitizeText, selectEntries, stamp,
 } from './jiangsuSmartEventPush.js'
 
 const time = '2026-12-04T09:00:00'
@@ -73,15 +73,15 @@ test('门禁与安防只保留时间和类型统计，连续多条合并计数',
   assert.doesNotMatch(JSON.stringify(result), /测试人员|测试摄像头|测试门|secret|抓拍/)
 })
 
-test('多轮研判去重：合并连续相同结论，保留首次、变化与最新', () => {
+test('多轮研判去重：合并连续相同结论；最新一轮结论头部已完整展示，时间线只留标记，结论变化的更早轮次保留一句话', () => {
   const event = {
     site_name: '示例站', event_start_time: '2026-12-04T09:00:00', event_end_time: '2026-12-04T12:00:00',
     ai_event_type: '疑似仪器故障', ai_data_impact: '无数据影响', ai_suggested_level: 'P2',
     judgment_history: [
       { round: 1, completed_at: '2026-12-04T09:30:00', event_type: '数据异常待研判', data_impact: '待确认',
-        final_response: '09时起 PM2.5 持续偏低，原因待查。' },
+        final_response: '示例站09时起 PM2.5 持续偏低，原因待查。' },
       { round: 2, completed_at: '2026-12-04T10:00:00', event_type: '数据异常待研判', data_impact: '待确认',
-        final_response: '09时起 PM2.5 持续偏低，原因待查。' },
+        final_response: '示例站09时起 PM2.5 仍偏低，原因待查。' },
       { round: 3, completed_at: '2026-12-04T10:30:00', event_type: '疑似仪器故障', data_impact: '无数据影响',
         final_response: '采样流量同步偏低，研判为疑似仪器故障。' },
       { round: 4, completed_at: '2026-12-04T11:00:00', event_type: '疑似仪器故障', data_impact: '无数据影响',
@@ -92,12 +92,15 @@ test('多轮研判去重：合并连续相同结论，保留首次、变化与�
   const view = pushView({ event })
   const judgments = view.rows.filter(row => row.kind === 'judgment')
   assert.equal(judgments.length, 2)
-  assert.deepEqual([judgments[0].label, judgments[0].count, judgments[0].end], ['AI 研判 · 数据异常待研判', 2, Date.parse('2026-12-04T10:00:00')])
-  assert.deepEqual([judgments[1].label, judgments[1].count, judgments[1].end, judgments[1].detail], [
-    'AI 研判 · 疑似仪器故障', 3, Date.parse('2026-12-04T11:30:00'), '多轮核查后维持疑似仪器故障，无数据影响。',
-  ])
+  assert.deepEqual([judgments[0].label, judgments[0].count, judgments[0].end, judgments[0].detail],
+    // 更早的不同结论保留一句话（取该组最新一轮的文字），开头的站名去掉
+    ['AI 研判 · 数据异常待研判', 2, Date.parse('2026-12-04T10:00:00'), '09时起 PM2.5 仍偏低，原因待查。'])
+  assert.deepEqual([judgments[1].label, judgments[1].count, judgments[1].end, judgments[1].detail],
+    ['AI 研判 · 疑似仪器故障', 3, Date.parse('2026-12-04T11:30:00'), ''])
   assert.equal(view.meta.type, '疑似仪器故障')
   assert.equal(view.meta.period, '12/04 09:00 – 12/04 12:00')
+  // 图上最新一条事实是最后一轮研判；轮次 = 历史轮 + 当前轮
+  assert.deepEqual(view.asOf, { time: '12/04 11:30', rounds: 5 })
 })
 
 test('研判摘要与线索文字脱敏：保留安全片段，剔除姓名/联系方式/门禁照片', () => {
@@ -123,11 +126,20 @@ test('研判摘要与线索文字脱敏：保留安全片段，剔除姓名/联�
   assert.deepEqual(view.conclusion, [
     { label: '异常情况', text: 'PM2.5 小时值持续偏低。' },
     { label: '可能原因', text: '采样泵压力不足，导致采样流量下降。' },
-    { label: '处置建议', text: '现场检查采样泵；复测采样流量' },
+    // 多条处置建议带着逐条内容（分条列出用），text 仍是连成一段的全文
+    { label: '处置建议', text: '现场检查采样泵；复测采样流量', lines: ['现场检查采样泵', '复测采样流量'] },
   ])
   assert.doesNotMatch(JSON.stringify(view), /测试人员|13800138000|https|照片|站房/)
   assert.equal(sanitizeText('正常结论。13800138000', new Set()), '正常结论。')
   assert.equal(sanitizeText('测试人员甲已到场', new Set(['测试人员甲'])), '')
+})
+
+test('处置建议只有一条或来自整段复核意见时不分条', () => {
+  const event = { site_name: '示例站', event_start_time: time, ai_event_type: '疑似仪器故障', ai_data_impact: '无数据影响' }
+  const one = pushView({ event, review: { actions: ['现场检查采样泵'], comment: '建议复核。' } }).conclusion
+  assert.deepEqual(one, [{ label: '处置建议', text: '现场检查采样泵' }])
+  const comment = pushView({ event, review: { comment: '建议现场检查采样泵并复测流量，确认是否与质控异常同源。' } }).conclusion
+  assert.deepEqual(comment, [{ label: '处置建议', text: '建议现场检查采样泵并复测流量，确认是否与质控异常同源。' }])
 })
 
 test('正文不按字数截断：长文完整保留', () => {
@@ -143,32 +155,107 @@ test('正文不按字数截断：长文完整保留', () => {
   assert.equal(view.rows[0].detail, `PM2.5小时值偏低。${long}`)
 })
 
-test('时刻组不超过上限时全部展示；同一时刻的条目先合并、不占名额', () => {
+test('时刻组不超过上限（16 组）时全部展示；同一时刻的条目先合并、不占名额', () => {
   const hour = 60 * minute
-  const spaced = bundleRows(Array.from({ length: 14 }, (_, i) =>
-    flowRow(i * hour, { kind: 'clue', iconKind: 'clue', icon: 'alert', label: `线索${i}`, detail: `事件${i}` })))
-  assert.deepEqual([selectEntries(spaced).omitted, selectEntries(spaced).entries.length], [2, 12])
-  const sameMoment = bundleRows(Array.from({ length: 14 }, (_, i) =>
-    flowRow(0, { kind: 'clue', iconKind: 'clue', icon: 'alert', label: `线索${i}`, detail: `事件${i}` })))
-  assert.deepEqual([selectEntries(sameMoment).omitted, sameMoment.length], [0, 14])
+  const clueRow = (offset, i) => flowRow(offset, { kind: 'clue', iconKind: 'clue', icon: 'alert', label: `线索${i}`, detail: `事件${i}` })
+  const within = bundleRows(Array.from({ length: 16 }, (_, i) => clueRow(i * hour, i)))
+  assert.deepEqual([selectEntries(within).omitted, selectEntries(within).entries.length], [0, 16])
+  const spaced = bundleRows(Array.from({ length: 18 }, (_, i) => clueRow(i * hour, i)))
+  const selected = selectEntries(spaced)
+  // 没有主线节点时等距抽取：首尾都留，中间均匀省
+  assert.deepEqual([selected.omitted, selected.entries.length], [2, 16])
+  assert.deepEqual(selected.omittedBy, [{ label: '线索4', count: 1 }, { label: '线索13', count: 1 }])
+  const sameMoment = bundleRows(Array.from({ length: 18 }, (_, i) => clueRow(0, i)))
+  assert.deepEqual([selectEntries(sameMoment).omitted, sameMoment.length], [0, 18])
 })
 
-test('超过上限时按整组取舍：保留首尾、触发、各轮研判与最新一条，省略的组数明示且间隔重算', () => {
-  const step = 10 * minute
+test('超过上限时按整组取舍：必保触发与各轮研判，主线等距补齐，省略的组数与构成明示且间隔重算', () => {
+  const step = 20 * minute
   const nodes = Array.from({ length: 20 }, (_, i) => ({ ...clue, title: `事件${i} ${i}时`, at: at + i * step, trigger: i === 2 }))
   nodes[5].kind = 'judgment'
   nodes[15].kind = 'judgment'
   const rows = pushRows(nodes)
   assert.equal(rows.length, 20)
-  const { entries, omitted } = selectEntries(bundleRows(rows))
-  assert.equal(omitted, 8)
-  assert.deepEqual(entries.map(entry => (entry.at - at) / step), [0, 2, 5, 11, 12, 13, 14, 15, 16, 17, 18, 19])
-  assert.deepEqual(entries.filter(entry => entry.kind === 'judgment').length, 2)
+  const { entries, omitted, omittedBy } = selectEntries(bundleRows(rows))
+  // 触发之前的前两组是先行线索，让给触发之后的主线；主线 15 组放不下 13 个名额，等距省掉中间两组
+  assert.equal(omitted, 4)
+  assert.deepEqual(entries.map(entry => (entry.at - at) / step), [2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 15, 16, 17, 18, 19])
+  assert.deepEqual(omittedBy, [{ label: '低值', count: 4 }])
+  assert.equal(entries.filter(entry => entry.kind === 'judgment').length, 2)
   assert.ok(entries.some(entry => entry.trigger))
-  assert.equal(entries[0].detail, '事件0 0时')
+  assert.equal(entries[0].detail, '事件2 2时')
   assert.equal(entries.at(-1).detail, '事件19 19时')
-  // 完整列表里相邻两组都只隔 10 分钟、不留白；省略中间组后 20→50、50→110 分钟这两处要按重算后的间隔留白
-  assert.deepEqual(entries.map(entry => entry.gap), [false, false, true, true, false, false, false, false, false, false, false, false])
+  // 完整列表里相邻两组都只隔 20 分钟、不留白；省略中间组后 120→160、260→300 分钟这两处要按重算后的间隔留白
+  assert.deepEqual(entries.map(entry => entry.gap), [false, false, false, false, false, true, false, false, false, false, false, true, false, false, false, false])
+})
+
+test('记录行同义合并：同名同义的数采、仪器行不限时间间隔合成一条，首个时刻入轴、「至」标到末次', () => {
+  const instrument = (offset, title) => ({ kind: 'instrument', core: true, at: at + offset * minute, title })
+  const rows = pushRows([
+    instrument(0, 'PM10 · 采样流量'), instrument(5, 'PM2.5 · 采样流量'), instrument(10, 'PM10 · 采样流量'),
+    instrument(35, 'PM10 · 采样流量'), instrument(180, 'PM10 · 采样流量'), instrument(181, 'PM10 · 采样流量'),
+  ])
+  assert.equal(rows.length, 2)
+  const pm10 = rows.find(row => row.detail.startsWith('PM10'))
+  assert.deepEqual([pm10.count, pm10.at - at, pm10.end - at], [5, 0, 181 * minute])
+  assert.deepEqual([rows.find(row => row.detail.startsWith('PM2.5')).count, rows.find(row => row.detail.startsWith('PM2.5')).end],
+    [1, null])
+  // 数采正文末尾的记录时刻去掉（左列已有时间）；读数范围不同不算同一条
+  const flow = pushRows([
+    { kind: 'acquisition', core: true, at: at, title: '采样流量异常：当前值0.0000 L/min，超出范围[15.8~17.5] L/min（16:10）' },
+    { kind: 'acquisition', core: true, at: at + 60 * minute, title: '采样流量异常：当前值0.0000 L/min，超出范围[15.8~17.5] L/min（17:15）' },
+    { kind: 'acquisition', core: true, at: at + 2 * 60 * minute, title: '采样流量异常：当前值0.0000 L/min，超出范围[10~12] L/min（18:30）' },
+  ])
+  assert.equal(flow.length, 2)
+  // sanitizeText 会在数字与单位之间插 NBSP 防拆行，断言前归一
+  assert.deepEqual([flow[0].count, flow[0].detail.replace(/\u00a0/g, ' '), flow[0].end - at],
+    [2, '采样流量异常：当前值0.0000 L/min，超出范围[15.8~17.5] L/min', 60 * minute])
+  // 人的处置与工单类不合并
+  const orders = pushRows([
+    { kind: 'operation', core: true, at: at, action: 'archive_event', summary: '归档' },
+    { kind: 'operation', core: true, at: at + 60 * minute, action: 'archive_event', summary: '归档' },
+  ])
+  assert.equal(orders.length, 2)
+})
+
+test('超预算时全天背景告警与恢复之后的行先让位：主线保住，省略提示给出构成', () => {
+  const minuteOf = offset => at + offset * minute
+  const nodes = [
+    ...[8, 101, 242, 300, 380].map(offset => ({ kind: 'acquisition', core: true, at: minuteOf(offset), title: '【空调控制】等监测设备离线' })),
+    { ...clue, type: '偏差报警', title: '07时偏差', at: minuteOf(420) },
+    { ...clue, type: '偏差报警', title: '08时偏差', at: minuteOf(480) },
+    { id: `chain:onset:${minuteOf(540)}`, kind: 'chain', stage: 'onset', core: true, at: minuteOf(540), note: '09时起六项小时数据缺失。' },
+    ...Array.from({ length: 11 }, (_, i) => ({ kind: 'acquisition', core: true, at: minuteOf(550 + i * 10), title: `主线告警${i}` })),
+    { id: `chain:recovered:${minuteOf(690)}`, kind: 'chain', stage: 'recovered', core: true, at: minuteOf(690), note: '11时30分数据恢复。' },
+    ...['PM10 · 采样流量', 'PM2.5 · 采样流量', 'NO2 · 臭氧流量'].map((title, i) => ({ kind: 'instrument', core: true, at: minuteOf(720 + i * 60), title })),
+  ]
+  const rows = pushRows(nodes)
+  const background = rows.find(row => row.detail.startsWith('【空调控制】'))
+  assert.deepEqual([background.count, background.at - at, background.end - at], [5, 8 * minute, 380 * minute])
+  // 两条偏差报警在 1 小时窗口内先合并成一行
+  assert.equal(rows.filter(row => row.label === '偏差报警').length, 1)
+  const { entries, omitted, omittedBy } = selectEntries(bundleRows(rows))
+  // 18 组放不下：背景告警（档位最低）与恢复后中间一组让位；先行线索与主线全保
+  assert.equal(omitted, 2)
+  assert.deepEqual(omittedBy.map(item => item.label).sort(), ['仪器异常', '数采告警'])
+  assert.deepEqual(entries.map(entry => entry.label),
+    ['偏差报警', '异常开始', ...Array(11).fill('数采告警'), '数据恢复', '仪器异常', '仪器异常'])
+  assert.ok(!entries.some(entry => entry.detail.startsWith('【空调控制】')))
+})
+
+test('结束时刻与开始同一分钟时不标「至」', () => {
+  const [line, titleOnly, later] = bundleRows([
+    flowRow(0, { detail: '甲', end: at + 20 * 1000 }),
+    flowRow(0, { kind: 'door', iconKind: 'door', icon: 'door', label: '门禁记录', end: at + 40 * 1000 }),
+    flowRow(0, { kind: 'door', iconKind: 'door', icon: 'door', label: '安防告警', end: at + 90 * 1000 }),
+  ])
+  assert.deepEqual([line.lines[0].until, titleOnly.until, later.until], ['', '', '至 09:01'])
+})
+
+test('小时趋势的纵轴刻度取整：顶刻度不低于峰值，步长取 1/2/2.5/5×10ⁿ', () => {
+  assert.deepEqual([69, 95, 34, 1.23, 183, 11].map(niceTicks), [
+    [75, 50, 25, 0], [100, 50, 0], [40, 20, 0], [1.5, 1, 0.5, 0], [200, 100, 0], [15, 10, 5, 0],
+  ])
 })
 
 test('没有证据的空事件不编造曲线或节点', () => {

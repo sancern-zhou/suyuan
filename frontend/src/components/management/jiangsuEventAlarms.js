@@ -1,8 +1,13 @@
 // Use original alarm records so merged contents are never truncated to chip labels.
+import { toTime } from './jiangsuWorkOrderTimeline.js'
+
 export function eventAlarmRows(event) {
   if (!event) return []
   const first = (record, keys) => keys.map(key => record[key]).find(value => value != null && String(value).trim() !== '')
   const rows = new Map()
+  // 平台原始记录的 alarmtime 常是美式格式（「12/26/2026 1:00:00 AM」，前端解析不了），
+  // 而线索标签的 tag_start_time 是后端归一过的本地时间：解析不了时用同 key 标签的时间回退。
+  const tagTime = new Map()
   const records = [...(Array.isArray(event.evidence?.alarms) ? event.evidence.alarms : []), event.evidence?.alarm]
   for (const record of records) {
     if (!record || typeof record !== 'object') continue
@@ -16,6 +21,7 @@ export function eventAlarmRows(event) {
   for (const tag of event.clue_tags || []) {
     if (!tag) continue
     const key = String(tag.clue_id || tag.tag_id || tag.tag_name)
+    if (!tagTime.has(key)) tagTime.set(key, tag.tag_start_time || '')
     if (!rows.has(key)) rows.set(key, {
       key, time: tag.tag_start_time || '', type: tag.tag_name || '线索',
       content: tag.alarm_content || tag.tag_display_text || tag.tag_object || '暂无具体告警内容',
@@ -25,8 +31,16 @@ export function eventAlarmRows(event) {
     key: 'legacy', time: event.event_start_time || '',
     type: event.source_alarm_rule_type || '平台告警', content: event.alarm_content,
   })
+  const output = []
+  for (const row of rows.values()) {
+    if (toTime(row.time) === null) {
+      const fallback = tagTime.get(row.key)
+      if (fallback && toTime(fallback) !== null) { output.push({ ...row, time: fallback }); continue }
+    }
+    output.push(row)
+  }
   const timestamp = value => Date.parse(value) || 0
-  return [...rows.values()].sort((a, b) => timestamp(b.time) - timestamp(a.time))
+  return output.sort((a, b) => timestamp(b.time) - timestamp(a.time))
 }
 
 // 仪器参数告警：解析「XX的值为30.375In-Hg-A，超过限定值【30.000】」

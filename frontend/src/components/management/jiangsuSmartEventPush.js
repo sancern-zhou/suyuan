@@ -5,10 +5,17 @@ import {
 
 // 微信截图专用投影：只输出静态、可公开的事件摘要，不携带附件、媒体或身份信息。
 const EMPTY_SET = new Set()
-const MAX_GROUPS = 12
+const MAX_GROUPS = 16
 const HOUR = 3600000
 const CLUE_MERGE_WINDOW = HOUR
 const SECURITY_MERGE_WINDOW = HOUR
+// 全天反复出现的背景告警（次数多、跨越大半天）：超预算时最先让位
+const BACKGROUND_COUNT = 4
+const BACKGROUND_SPAN = 6 * HOUR
+// 同名同义的记录行（数采、仪器、动环、质控、处置）不限时间间隔合成一条；人的处置与工单类各有含义，不合并
+const MERGEABLE_KINDS = new Set(['acquisition', 'instrument', 'environment', 'qc', 'disposition'])
+// 数采正文末尾带着记录自己的时刻（「…L/min（16:10）」）
+const TAIL_CLOCK = /\s*[（(]\d{1,2}:\d{2}(?::\d{2})?[）)]\s*$/
 
 const BUNDLE_WINDOW = 2 * 60 * 1000
 const GAP_SPAN = 30 * 60 * 1000
@@ -175,9 +182,16 @@ function clueRow(node, icon, identities) {
   }
 }
 
-function judgmentRow(node, icon, identities) {
+// 研判正文常以站名开头（「宝应环保局PM10采样流量…」），站名已在标题里
+const stripSite = (text, siteName) => {
+  const name = compact(siteName)
+  if (!name || !text.startsWith(name)) return text
+  return text.slice(name.length).replace(/^[，,、：:\s]+/, '') || text
+}
+
+function judgmentRow(node, icon, identities, siteName) {
   const result = compact(node.result)
-  const response = sanitizeText(node.response, identities) || sanitizeText(node.title, identities)
+  const response = stripSite(sanitizeText(node.response, identities) || sanitizeText(node.title, identities), siteName)
   const label = result ? `AI 研判 · ${result}` : 'AI 研判'
   return {
     kind: node.kind, iconKind: icon.kind, icon: icon.icon,
@@ -215,14 +229,17 @@ function generalRow(node, icon, identities) {
   }
   if (detail === label) detail = ''
   if (['acquisition', 'instrument', 'environment'].includes(kind)) detail = dropOrphanBracket(detail)
+  if (kind === 'acquisition') detail = detail.replace(TAIL_CLOCK, '')
   return {
     kind, iconKind: icon.kind, icon: icon.icon,
     at: node.at, end: node.end && node.end > node.at ? node.end : null,
-    label, detail, count: 1, trigger: Boolean(node.trigger), lastAt: node.at, key: '',
+    label, detail, count: 1, trigger: Boolean(node.trigger), lastAt: node.at,
+    key: detail && MERGEABLE_KINDS.has(kind) ? JSON.stringify(['record', kind, label, clueSignature(detail)]) : '',
   }
 }
 
-export function pushRows(nodes, { identities = EMPTY_SET } = {}) {
+// latestJudgment：最新一轮结论的分组键；siteName：研判正文开头重复的站名。
+export function pushRows(nodes, { identities = EMPTY_SET, siteName = '', latestJudgment = '' } = {}) {
   const ordered = (Array.isArray(nodes) ? nodes : [])
     .filter(node => node && node.core && Number.isFinite(node.at))
     .slice()
@@ -237,7 +254,7 @@ export function pushRows(nodes, { identities = EMPTY_SET } = {}) {
   for (const node of ordered) {
     if (node.kind === 'judgment') {
       const icon = smartEventNodeIcon(node)
-      const row = judgmentRow(node, icon, identities)
+      const row = judgmentRow(node, icon, identities, siteName)
       const previous = judgmentGroups.at(-1)
       if (previous && previous.key === row.key) {
         previous.count += 1
@@ -288,27 +305,30 @@ export function pushRows(nodes, { identities = EMPTY_SET } = {}) {
   }
   const emitted = new Set()
   const groupedKinds = new Set(['judgment', 'door', 'video', 'clue'])
+  const recordGroups = new Map()
   for (const node of ordered) {
     if (groupedKinds.has(node.kind)) {
       const group = node.kind === 'judgment' ? judgmentGroupOf.get(node)
         : node.kind === 'clue' ? clueGroupOf.get(node) : securityGroupOf.get(node)
       if (!emitted.has(group)) {
         emitted.add(group)
-        rows.push(group)
+        // 最新一轮的结论已在头部「AI 研判」完整展示：时间线上只留标记；结论不同的更早轮次保留一句话
+        rows.push(node.kind === 'judgment' && group.key === latestJudgment ? { ...group, detail: '' } : group)
       }
       continue
     }
     const icon = smartEventNodeIcon(node)
     const row = generalRow(node, icon, identities)
-    const last = rows.at(-1)
-    if (row.key && last?.key === row.key && row.at - last.lastAt <= (row.mergeWindow ?? CLUE_MERGE_WINDOW)) {
-      last.count += 1
-      last.end = Math.max(last.end ?? last.at, row.end ?? row.at)
-      last.lastAt = row.at
-      last.trigger = last.trigger || row.trigger
-      if (row.detail) last.detail = row.detail
+    // 同名同义的记录行不限时间间隔合成一条：首个时刻入轴，「至」标到末次，次数累加
+    const previous = row.key ? recordGroups.get(row.key) : null
+    if (previous) {
+      previous.count += 1
+      const lastEnd = Math.max(previous.end ?? previous.at, row.end ?? row.at)
+      previous.end = lastEnd > previous.at ? lastEnd : null
+      previous.trigger = previous.trigger || row.trigger
       continue
     }
+    if (row.key) recordGroups.set(row.key, row)
     rows.push(row)
   }
   const cleaned = rows.map(({ key, lastAt, mergeWindow, ...row }) => row)
@@ -353,30 +373,42 @@ export function bundleRows(rows) {
 }
 
 // 时间轴最多展示 MAX_GROUPS 个时刻组（正文不截断，条目完整列在该组之下），超出时按整组取舍：
-// 先保异常开始、数据恢复、首尾、触发、各轮研判和各类最新一条，再从最新往前补；省略的组数明示。
-// 线上约半数事件的时刻组不超过 12 组，再多长图在手机上就读不清了。
+// 必保异常开始、数据恢复、触发与各轮研判；其余按主线优先补——异常开始（没有则取触发告警）到数据恢复
+// （没有则到末尾）之间的行先补，其次是之前的先行线索、恢复之后的后续，全天反复的背景告警最后；
+// 同一档放不下时首尾都留、等距抽取。省略的组数与构成明示。
+// 线上多数事件合并后不超过 16 组，再多长图在手机上就读不清了。
 export function selectEntries(entries) {
   const groups = []
   for (const entry of entries) {
     if (entry.groupStart || !groups.length) groups.push([])
     groups.at(-1).push(entry)
   }
-  if (groups.length <= MAX_GROUPS) return { entries, omitted: 0 }
-  const keep = new Set()
-  const add = group => { if (group) keep.add(group) }
-  const withKind = kind => group => group.some(entry => entry.kind === kind)
-  add(groups.find(group => group.some(entry => entry.iconKind === 'onset')))
-  add(groups.findLast(group => group.some(entry => entry.iconKind === 'recovered')))
-  add(groups[0])
-  add(groups.at(-1))
-  add(groups.find(group => group.some(entry => entry.trigger)))
-  const judgments = groups.filter(withKind('judgment'))
-  for (const group of judgments) add(group)
-  for (const kind of ['operation', 'clue', 'door', 'video', 'qc', 'app_order', 'order_form',
-    'disposition', 'acquisition', 'instrument', 'environment', 'alarm_push']) {
-    add(groups.findLast(withKind(kind)))
+  if (groups.length <= MAX_GROUPS) return { entries, omitted: 0, omittedBy: [] }
+  const has = kind => group => group.some(entry => entry.iconKind === kind)
+  const keep = new Set(groups.filter(group =>
+    group.some(entry => ['onset', 'recovered'].includes(entry.iconKind) || entry.trigger || entry.kind === 'judgment')))
+  const onsetAt = groups.find(has('onset'))?.[0].at
+    ?? groups.find(group => group.some(entry => entry.trigger))?.find(entry => entry.trigger).at
+    ?? groups[0][0].at
+  const recoveredAt = groups.findLast(has('recovered'))?.find(entry => entry.iconKind === 'recovered').at ?? null
+  const rankOf = group => {
+    const first = group[0]
+    const background = group.some(entry => entry.count >= BACKGROUND_COUNT && (entry.end ?? entry.at) - entry.at >= BACKGROUND_SPAN)
+    if (background) return 3
+    if (recoveredAt !== null && first.at > recoveredAt) return 2
+    if (first.at < onsetAt) return 1
+    return 0
   }
-  for (let index = groups.length - 1; index >= 0 && keep.size < MAX_GROUPS; index -= 1) add(groups[index])
+  // 等距抽取：首尾都留，中间均匀取
+  const pick = (list, count) => {
+    if (list.length <= count) return list
+    if (count <= 1) return list.slice(0, Math.max(0, count))
+    return Array.from({ length: count }, (_, index) => list[Math.round(index * (list.length - 1) / (count - 1))])
+  }
+  for (const rank of [0, 1, 2, 3]) {
+    const candidates = groups.filter(group => !keep.has(group) && rankOf(group) === rank)
+    for (const group of pick(candidates, MAX_GROUPS - keep.size)) keep.add(group)
+  }
   const visible = groups.filter(group => keep.has(group)).flat()
   // 中间省略了组之后，间隔要按实际相邻的两组重算
   let until = null
@@ -387,15 +419,24 @@ export function selectEntries(entries) {
     }
     until = Math.max(until, entry.end ?? entry.at)
   }
-  return { entries: visible, omitted: groups.length - keep.size }
+  const tally = new Map()
+  for (const group of groups) {
+    if (keep.has(group)) continue
+    const label = group[0].label
+    tally.set(label, (tally.get(label) || 0) + 1)
+  }
+  const omittedBy = [...tally].sort((left, right) => right[1] - left[1]).slice(0, 3)
+    .map(([label, count]) => ({ label, count }))
+  return { entries: visible, omitted: groups.length - keep.size, omittedBy }
 }
 
 // 等级与数据影响的强调色：只认取值本身。
 export const levelTone = level => (/^P\s*1$/i.test(level) ? 'p1' : /^P\s*2$/i.test(level) ? 'p2' : /^P\s*3$/i.test(level) ? 'p3' : '')
 export const impactTone = impact => (!impact ? '' : /无数据影响/.test(impact) ? 'none' : /待/.test(impact) ? 'pending' : 'has')
 
+// 结束时刻与开始同一分钟时不标（「至 00:08」跟行首时间一样，没有信息）
 const untilLabel = (end, start) => {
-  if (!end) return ''
+  if (!end || stamp(end) === stamp(start)) return ''
   const text = stamp(end)
   return `至 ${text.slice(0, 5) === stamp(start).slice(0, 5) ? text.slice(6) : text}`
 }
@@ -443,16 +484,18 @@ function conclusionOf({ event, review, narrative, identities }) {
   const situation = sanitizeText(
     onset?.value || workOrderContent || diagnosisNote || summaryRaw || alarm?.value, identities)
   const reason = sanitizeText(cause?.value, identities)
-  const action = sanitizeText(actions.join('；') || comment || firstField(fields, [], /建议/)?.value, identities)
+  const joined = sanitizeText(actions.join('；'), identities)
+  const action = joined || comment || sanitizeText(firstField(fields, [], /建议/)?.value, identities)
   const items = []
-  const push = (label, text) => {
+  // lines：逐条给出的处置建议（多于一条时分条列出；text 仍是连成一段的全文）
+  const push = (label, text, lines = []) => {
     if (!text) return
     if (items.some(item => item.text === text)) return
-    items.push({ label, text })
+    items.push(lines.length > 1 ? { label, text, lines } : { label, text })
   }
   push('异常情况', situation)
   push('可能原因', reason)
-  push('处置建议', action)
+  push('处置建议', action, joined ? actions : [])
   if (!items.length && summary) items.push({ label: '研判结论', text: summary })
   return { summary, items }
 }
@@ -497,14 +540,34 @@ export function pushView({ event = {}, review = null, evidencePackage = null } =
   const tracks = [...main].sort((left, right) =>
     (targetOrder.get(left.code) ?? targets.length) - (targetOrder.get(right.code) ?? targets.length))
   const identities = identitySet([...events, ...nodes])
-  const rows = pushRows(events.map(node => ({ ...node, note: narrative.byNode[node.id]?.text })), { identities })
+  const rows = pushRows(events.map(node => ({ ...node, note: narrative.byNode[node.id]?.text })), {
+    identities, siteName: compact(event.site_name),
+    latestJudgment: `judgment:${compact(event?.ai_event_type)}|${compact(event?.ai_data_impact)}`,
+  })
   const conclusion = conclusionOf({ event, review, narrative, identities })
+  const latest = rows.reduce((time, row) => Math.max(time, row.at, row.end ?? row.at), 0)
+  const rounds = history.length + (event?.ai_judgment?.final_response ? 1 : 0)
   return {
     rows,
     ...selectEntries(bundleRows(rows)),
     summary: conclusion.summary,
     conclusion: conclusion.items,
     meta: metaOf(event, window),
+    // 图上最新一条事实的时刻与研判轮次：读者据此知道信息有多新
+    asOf: latest ? { time: stamp(latest), rounds } : null,
     range, window, tracks,
   }
+}
+
+// 小时趋势的纵轴刻度：2 段或 3 段，步长取 1/2/2.5/5×10ⁿ，顶刻度不低于峰值且尽量小（峰值 69 → 75/50/25/0）。
+export function niceTicks(max) {
+  const steps = []
+  for (let power = 0.001; power <= 1e6; power *= 10) for (const base of [1, 2, 2.5, 5]) steps.push(base * power)
+  let best = null
+  for (const parts of [2, 3]) {
+    const step = steps.find(item => item * parts >= max)
+    if (step && (!best || step * parts < best.top)) best = { top: step * parts, step, parts }
+  }
+  if (!best) return [max, max / 2, 0]
+  return Array.from({ length: best.parts + 1 }, (_, index) => best.top - index * best.step)
 }

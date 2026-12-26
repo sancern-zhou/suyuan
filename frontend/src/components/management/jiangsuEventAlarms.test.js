@@ -25,6 +25,24 @@ test('legacy events fall back to retained alarm clues or single content', () => 
   assert.deepEqual(eventAlarmRows({}), [])
 })
 
+test('US-style alarmtime falls back to the matching clue tag ISO time so the timeline keeps the alarm', () => {
+  const event = {
+    evidence: { alarm: { id: 193358, alarmtime: '12/26/2026 1:00:00 AM',
+      content: 'PM10-TE-SHARP5030i-采样流量的值为15.383l/min，低于限定值【16.199】' } },
+    clue_tags: [{ clue_id: '193358', tag_name: '仪器状态超上下限报警', tag_start_time: '2026-12-26T01:00:00',
+      tag_display_text: '报警：仪器状态超上下限报警（…）' }],
+  }
+  const [row] = eventAlarmRows(event)
+  // 原始记录的美式时间解析不了时，行时间回退到线索标签的 ISO 时间（节点才不会被丢弃）
+  assert.equal(row.time, '2026-12-26T01:00:00')
+  // 有同 key 标签也不重复出第二条（仍按告警 id 去重，内容用原始记录全文）
+  assert.equal(eventAlarmRows(event).length, 1)
+  // 标签也没有可解析时间时保留原样，不编时间
+  const stuck = eventAlarmRows({ evidence: { alarms: [{ id: 9, alarmtime: 'not-a-time', content: '甲' }] },
+    clue_tags: [{ clue_id: '9', tag_name: '线索', tag_start_time: '也不是时间' }] })
+  assert.equal(stuck[0].time, 'not-a-time')
+})
+
 const pressureAlarm = (id, hour, value) => ({
   id, alarmtime: `2026-09-14T${hour}:00:00+08:00`, ddRuleType: '仪器状态超上下限报警',
   content: `NO2-API-M200-采样压力的值为${value}In-Hg-A，超过限定值【30.000】`,

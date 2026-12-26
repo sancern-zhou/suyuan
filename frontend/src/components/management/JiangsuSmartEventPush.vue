@@ -15,6 +15,7 @@
         </div>
       </div>
       <p class="push-period"><span>事件时段</span>{{ view.meta.period || '—' }}</p>
+      <p v-if="view.asOf" class="push-asof">截至 {{ view.asOf.time }}<template v-if="view.asOf.rounds"> · 第 {{ view.asOf.rounds }} 轮研判</template></p>
     </header>
 
     <section v-if="view.conclusion.length" class="push-conclusion">
@@ -22,7 +23,10 @@
       <dl>
         <div v-for="item in view.conclusion" :key="item.label" class="push-conclusion-row">
           <dt>{{ item.label }}</dt>
-          <dd>{{ item.text }}</dd>
+          <dd>
+            <span v-if="item.lines" class="push-action-lines"><span v-for="line in item.lines" :key="line" class="push-action-line">{{ line }}</span></span>
+            <template v-else>{{ item.text }}</template>
+          </dd>
         </div>
       </dl>
     </section>
@@ -72,7 +76,9 @@
         </li>
       </ol>
       <p v-else class="push-empty">暂无带时间的关键节点</p>
-      <p v-if="view.omitted" class="push-omitted">另有 {{ view.omitted }} 组进展未展示，完整记录见工作台。</p>
+      <p v-if="view.omitted" class="push-omitted">
+        另有 {{ view.omitted }} 组进展未展示<template v-if="view.omittedBy?.length">（{{ view.omittedBy.map(item => `${item.label} ${item.count}`).join(' · ') }}）</template>，完整记录见工作台。
+      </p>
     </section>
   </section>
 
@@ -102,8 +108,8 @@
         </div>
       </header>
       <p v-if="chart.subline" class="push-chart-subline">{{ chart.subline }}</p>
-      <svg class="push-chart-svg" viewBox="0 0 378 180" role="img" :aria-label="`${chart.track.label} 小时趋势`">
-        <rect v-if="chart.band" :x="chart.band.x" y="16" :width="chart.band.width" height="126" fill="#f3f8fd"/>
+      <svg class="push-chart-svg" :viewBox="`0 0 378 ${chart.svgH}`" role="img" :aria-label="`${chart.track.label} 小时趋势`">
+        <rect v-if="chart.band" :x="chart.band.x" :y="chart.plot.top" :width="chart.band.width" :height="chart.plot.bottom - chart.plot.top" fill="#f3f8fd"/>
         <g v-for="tick in chart.grid" :key="`grid-${tick.value}`">
           <line :x1="chart.plot.left" :x2="chart.plot.right" :y1="tick.y" :y2="tick.y"
             stroke="#e9eff5" stroke-width="1" stroke-dasharray="3 3"/>
@@ -112,16 +118,16 @@
         <line :x1="chart.plot.left" :x2="chart.plot.right" :y1="chart.plot.bottom" :y2="chart.plot.bottom"
           stroke="#d5e0eb" stroke-width="1"/>
         <path v-for="line in chart.lines" :key="line.id" :d="line.path" fill="none" :stroke="line.color"
-          :stroke-width="line.local ? 2.2 : 1.2" stroke-linecap="round" stroke-linejoin="round"/>
+          :stroke-width="line.local ? (chart.compact ? 1.8 : 2.2) : 1.2" stroke-linecap="round" stroke-linejoin="round"/>
         <template v-for="line in chart.lines" :key="`dots-${line.id}`">
           <template v-if="line.showDots">
             <circle v-for="(point, i) in line.points" :key="i" :cx="point.x" :cy="point.y"
               :r="line.local ? 2.1 : 1.4" :fill="line.color"/>
           </template>
         </template>
-        <text v-for="(tick, index) in chart.times" :key="`time-${index}`" :x="tick.x" y="162"
+        <text v-for="(tick, index) in chart.times" :key="`time-${index}`" :x="tick.x" :y="tick.y"
           :text-anchor="tick.anchor" class="push-axis-text">{{ tick.text }}</text>
-        <text v-if="chart.empty" x="210" y="84" text-anchor="middle" class="push-empty-chart">暂无小时监测数据</text>
+        <text v-if="chart.empty" x="210" :y="(chart.plot.top + chart.plot.bottom) / 2" text-anchor="middle" class="push-empty-chart">暂无小时监测数据</text>
       </svg>
     </article>
     <footer class="push-series-foot">
@@ -133,7 +139,7 @@
 <script setup>
 import { computed } from 'vue'
 import { TimelineNodeIcon as NodeIcon } from './jiangsuTimelineNodeIcon.js'
-import { pushView, stamp } from './jiangsuSmartEventPush.js'
+import { niceTicks, pushView, stamp } from './jiangsuSmartEventPush.js'
 
 const props = defineProps({ event: Object, review: Object, evidencePackage: Object })
 const view = computed(() => pushView(props))
@@ -157,10 +163,13 @@ const axisTick = (time, end) => {
 const charts = computed(() => {
   const { range, window } = view.value
   if (!range || !(range.end > range.start)) return []
+  // 四项以上污染物用紧凑小图：同屏能看完六项，曲线形状仍可辨
+  const compact = view.value.tracks.length > 3
+  const svgH = compact ? 108 : 180
   const left = 44
   const right = 372
-  const top = 16
-  const bottom = 142
+  const top = compact ? 9 : 16
+  const bottom = compact ? svgH - 33 : 142
   const xOf = time => left + (right - left) * Math.max(0, Math.min(1, (time - range.start) / (range.end - range.start)))
   return view.value.tracks.map(track => {
     const series = [
@@ -169,8 +178,10 @@ const charts = computed(() => {
     ]
     const samples = series.map(item => (Array.isArray(item.samples) ? item.samples : []))
     const values = samples.flat().map(point => point[1]).filter(Number.isFinite)
-    const max = Math.max(1, ...values)
-    const yOf = value => bottom - (bottom - top) * (value / max)
+    // 曲线与刻度都按顶刻度归一（刻度顶 ≥ 峰值，峰值不到顶、顶刻度不越出绘图区）
+    const ticks = niceTicks(Math.max(1, ...values))
+    const scaleTop = ticks[0]
+    const yOf = value => bottom - (bottom - top) * (value / scaleTop)
     const lines = series.map((item, index) => {
       const valid = samples[index].filter(point => Number.isFinite(point[1]))
       let path = ''
@@ -187,7 +198,7 @@ const charts = computed(() => {
       return {
         id: item.id, local: item.local,
         color: item.local ? (item.color || '#1890ff') : (item.color || '#8a9bb0'),
-        path, points, showDots: valid.length > 0 && valid.length <= 32,
+        path, points, showDots: valid.length > 0 && valid.length <= 32 && !compact,
       }
     })
     const start = window && window.end > window.start ? Math.max(window.start, range.start) : null
@@ -210,10 +221,10 @@ const charts = computed(() => {
       { time: range.end, anchor: 'end', end: true },
     ].map(tick => ({ x: xOf(tick.time), anchor: tick.anchor, text: axisTick(tick.time, tick.end) }))
     return {
-      track, lines, band, peers, subline,
+      track, lines, band, peers, subline, compact, svgH,
       plot: { left, right, top, bottom },
-      grid: [max, max / 2, 0].map(value => ({ value, y: yOf(value), text: formatValue(value) })),
-      times: timeTicks,
+      grid: ticks.map(value => ({ value, y: yOf(value), text: formatValue(value) })),
+      times: timeTicks.map(tick => ({ ...tick, y: svgH - 16 })),
       empty: lines.every(line => !line.points.length),
     }
   })
@@ -284,6 +295,7 @@ const charts = computed(() => {
 .push-impact[data-tone="pending"] { color: var(--push-p2); }
 .push-period { display: flex; gap: 10px; margin: 8px 0 0; color: var(--push-text); font-size: 13px; font-variant-numeric: tabular-nums; }
 .push-period span { flex: none; color: var(--push-mute); font-size: 12px; line-height: 20px; }
+.push-asof { margin: 3px 0 0; color: var(--push-mute); font-size: 11.5px; font-variant-numeric: tabular-nums; }
 
 /* ---- 区块标题 ---- */
 .push-conclusion h2,
@@ -306,6 +318,10 @@ const charts = computed(() => {
 .push-conclusion-row { display: grid; grid-template-columns: 62px minmax(0, 1fr); gap: 8px; padding: 3px 0; }
 .push-conclusion dt { color: var(--push-ink); font-size: 13px; font-weight: 600; line-height: 1.7; }
 .push-conclusion dd { margin: 0; color: var(--push-text); font-family: var(--push-prose); font-size: 14px; line-height: 1.7; overflow-wrap: anywhere; }
+/* 多条处置建议逐条编号列出（不「；」连成一段） */
+.push-action-lines { display: block; counter-reset: action; }
+.push-action-line { display: block; }
+.push-action-line::before { counter-increment: action; content: counter(action) ". "; color: var(--push-faint); font-family: var(--push-hei); font-size: 12.5px; }
 
 /* ---- 关键进展：左时间、中轨道、右正文；同一时刻的条目归为一组，间隔长的组之间拉开 ---- */
 .push-timeline-block { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--push-line); }
@@ -386,7 +402,8 @@ const charts = computed(() => {
 .push-reading { display: flex; align-items: baseline; flex-wrap: wrap; column-gap: 10px; row-gap: 1px; line-height: 1.55; }
 .push-subject { color: var(--push-ink); font-family: var(--push-hei); font-size: 13.5px; font-weight: 600; white-space: nowrap; }
 .push-device { margin-left: 7px; color: var(--push-faint); font-family: var(--push-hei); font-size: 11.5px; font-style: normal; font-weight: 400; }
-.push-result { display: inline-flex; align-items: baseline; flex-wrap: nowrap; column-gap: 10px; white-space: nowrap; }
+/* 读数段默认一行；极端长的（读数+限值+至）在段内折行而不溢出列宽 */
+.push-result { display: inline-flex; align-items: baseline; flex-wrap: wrap; column-gap: 10px; white-space: nowrap; }
 .push-value { color: var(--push-ink); font-family: var(--push-hei); font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums; }
 .push-limit { color: var(--push-mute); font-variant-numeric: tabular-nums; }
 .push-empty,
