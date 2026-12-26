@@ -210,7 +210,7 @@ def test_pm_flow_before_photo_matches_pm25_before_standard_value(monkeypatch):
     assert issues == []
 
 
-def test_monthly_gas_flow_measured_photo_compares_raw_value_without_conversion(monkeypatch):
+def test_monthly_gas_flow_measured_photo_normalizes_unit_before_compare(monkeypatch):
     def fake_ocr(source, *, provider, task, prompt):
         assert "SLPM" in prompt
         assert "SCCM" in prompt
@@ -255,7 +255,10 @@ def test_monthly_gas_flow_measured_photo_compares_raw_value_without_conversion(m
         issues,
     )
 
-    assert issues == []
+    # 0.713 LPM = 42.78 L/h；表单 0.713 按量程单位 l/h 读，两者不是同一流量。
+    assert [issue.rule_id for issue in issues] == ["ATTACHMENT_GAS_FLOW_MEASURED_VALUE_MISMATCH"]
+    comparison = json.loads(issues[0].evidence)["comparisons"][0]
+    assert (comparison["visual_value"], comparison["converted_visual_value"]) == (0.713, 42.78)
 
 
 def test_monthly_gas_flow_display_photo_matches_lh_or_lmin_form_value(monkeypatch):

@@ -866,6 +866,15 @@ def _check_pm_flow_calibration_visual(
     comparisons = _prefer_matched_comparisons(comparisons)
     violations = [item for item in comparisons if item.get("status") == "mismatch"]
     if not violations:
+        if not comparisons:
+            # 一次可比对的读数都没有：单位不可比时留痕，说明"没有比对"而不是"核对一致"。
+            _add_unit_incomparable_diagnostic(
+                issues, order, table, item,
+                _incomparable_flow_readings(("before_flow", data.get("before_flow"), data.get("unit")),
+                                            ("after_flow", data.get("after_flow"), data.get("unit")),
+                                            *[("visible_flow", entry.get("value"), entry.get("unit") or data.get("unit"))
+                                              for entry in data.get("visible_flow_values") or [] if isinstance(entry, dict)]),
+            )
         return
 
     _add_visual_value_issue(
@@ -1007,6 +1016,20 @@ def _check_gas_flow_display_visual(
             item,
             result,
             measured_comparisons,
+        )
+
+    if not display_comparisons and not measured_comparisons and table == "RF_M_GASEOUSFLOWCHECK":
+        # 一次可比对的读数都没有时，单位不可比要留痕：没有比对不等于核对一致。
+        _add_unit_incomparable_diagnostic(
+            issues, order, table, item,
+            [
+                row
+                for gas in ("SO2", "NO2", "CO", "O3")
+                for row in _incomparable_flow_readings(
+                    (f"display_{gas}", display_values.get(gas), display_units.get(gas)),
+                    (f"measured_{gas}", measured_values.get(gas), measured_units.get(gas)),
+                )
+            ],
         )
 
 
@@ -1344,10 +1367,15 @@ def _compare_pm_flow_reading(
     """校准流量读数先换算到表单单位再比对，明细保留照片上的原值与原单位。
 
     照片上的流量单位随仪器而异：1006 l/h 就是 16.77 L/min，直接比数值会把单位写法不同
-    判成记录不一致（2026-12-25 历史回放 …7301001）。换算不了的单位（空、识别错）按原值比。
+    判成记录不一致（2026-12-25 历史回放 …7301001）。单位缺失按原值比（明细无单位，
+    证据门槛会拦）；单位非流量（识别错成浓度等）视为不可比，不产一致/不一致结论。
     """
 
     number = _parse_number(reading)
+    if number is None:
+        return []
+    if str(unit or "").strip() and not _is_flow_unit(unit):
+        return []
     converted = _convert_unit(number, unit, _PM_FLOW_FORM_UNIT) if number is not None and unit else None
     if converted is None or converted == number:
         return _compare_visual_value(label, reading, form, candidate_fields, unit=unit)
@@ -1468,11 +1496,25 @@ def _compare_monthly_measured_flow_candidates(
 
 
 # 识别给出的面板流量单位里，rf_range_rules 单位表没收录的写法（1 cc = 1 ml）。
-_VISION_FLOW_UNIT_ALIASES = {"CC/M": "ml/min", "CC/MIN": "ml/min"}
+# ``CCM`` 是仪器面板对 cc/min 的简称（历史 79 次识别里出现过 CCM、CCM*、CCM Air），
+# 不归一会让月度气表把 801 CCM 与 0.801 L/min 判成不一致。
+_VISION_FLOW_UNIT_ALIASES = {
+    "CC/M": "ml/min",
+    "CC/MIN": "ml/min",
+    "CCM": "ml/min",
+    "CCM*": "ml/min",
+    "CCM AIR": "ml/min",
+}
+# 参与流量比对的单位集合；之外的单位视为不可比。
+_FLOW_UNITS = frozenset({"l/min", "ml/min", "l/h", "ml/h"})
 
 
 def _vision_flow_unit(unit: Any) -> str:
     return _canonical_unit(_VISION_FLOW_UNIT_ALIASES.get(str(unit or "").strip().upper(), unit))
+
+
+def _is_flow_unit(unit: Any) -> bool:
+    return _vision_flow_unit(unit) in _FLOW_UNITS
 
 
 def _monthly_flow_form_unit(form: dict[str, Any], gas: str) -> str:
@@ -1490,33 +1532,81 @@ def _compare_monthly_flow_reading(
     form: dict[str, Any],
     fields: list[str],
 ) -> list[dict[str, Any]]:
-    """月度气表读数先按原值比对；面板单位与表单量程声明的单位不同时，换算后再比。
+    """月度气表读数先统一单位再比对。
 
     面板单位随仪器而异（Teledyne T300 样品流量显示 801 CC/M），表单按量程声明的单位填写：
     ``650±10% ml/min`` 的站照抄 685，``0.35-1.5 L/min`` 的站填 0.801。单位不同、数值一致是
-    写法不同，不是记录不一致（12-16 预跑 …174962 靠语义复核撤销）。量程没声明单位就不换算。
+    写法不同，不是记录不一致（12-16 预跑 …174962 靠语义复核撤销）。
+
+    先统一单位：原实现先按裸数比、一致即返回，650 mL/min 与表单 650 L/min 会被判一致，
+    掩盖千倍差异。单位缺失、未知或不兼容时视为不可比，既不判一致也不作为不一致证据。
     """
 
-    # 单位随明细一起落盘：换算后仍不一致的读数，要带着面板上读到的单位去过证据门槛。
-    comparisons = _compare_visual_value(label, value, form, fields, unit=unit)
-    if any(row["status"] == "matched" for row in comparisons):
-        return comparisons
     number = _parse_number(value)
+    if number is None:
+        return []
     reading_unit = _vision_flow_unit(unit)
-    if number is None or number == 0 or not reading_unit or not form_unit:
-        return comparisons
-    converted = _convert_unit(number, reading_unit, form_unit)
-    if converted is None or converted == number:
-        return comparisons
-    matched = [
-        row for row in _compare_visual_value(label, round(converted, 6), form, fields) if row["status"] == "matched"
-    ]
-    if not matched:
-        return comparisons
-    return [
-        {**row, "visual_value": number, "raw_visual_value": number, "visual_unit": str(unit or ""), "converted_visual_value": row["visual_value"]}
-        for row in matched
-    ]
+    if reading_unit and reading_unit not in _FLOW_UNITS:
+        return []
+    if number and reading_unit and form_unit and reading_unit != form_unit:
+        converted = _convert_unit(number, reading_unit, form_unit)
+        if converted is None:
+            return []
+        rows = _compare_visual_value(label, round(converted, 6), form, fields, unit=unit)
+        # visual_value 保留照片原读数，换算后的值单列，证据门槛仍按原单位校验。
+        return [
+            {**row, "visual_value": number, "raw_visual_value": number, "converted_visual_value": row["visual_value"]}
+            for row in rows
+        ]
+    return _compare_visual_value(label, value, form, fields, unit=unit)
+
+
+def _incomparable_flow_readings(*readings: tuple[Any, Any, Any]) -> list[dict[str, Any]]:
+    """单位存在但不可换算为流量的读数：既不判一致，也不算不一致证据。"""
+
+    incomparable = []
+    for label, value, unit in readings:
+        if _parse_number(value) is None or not str(unit or "").strip():
+            continue
+        if _is_flow_unit(unit):
+            continue
+        incomparable.append({"label": str(label), "value": value, "unit": str(unit)})
+    return incomparable
+
+
+def _add_unit_incomparable_diagnostic(
+    issues: list[Issue],
+    order: dict[str, Any],
+    rf_table: str,
+    item: dict[str, Any],
+    readings: list[dict[str, Any]],
+) -> None:
+    """照片上的单位不是流量时留痕（技术诊断）：说明这次没有比对，而不是"核对通过"。"""
+
+    if not readings:
+        return
+    add_issue(
+        issues,
+        "ATTACHMENT_FLOW_VISUAL_DIAGNOSTIC",
+        "附件读数一致性",
+        "低",
+        f"attachment.vision.diagnostic.unit_incomparable.{rf_table}",
+        f"照片读数单位不是流量（{'、'.join(sorted({row['unit'] for row in readings}))}），本次未与表单比对",
+        json.dumps(
+            {
+                "working_order_code": order.get("WORKINGORDERCODE"),
+                "rf_table": rf_table,
+                "filename": item.get("filename"),
+                "source": item.get("source_path"),
+                "readings": readings[:6],
+                "vision_failure_type": "unit_incomparable",
+                "report_classification": "technical_diagnostic",
+                "counts_as_work_order_issue": False,
+            },
+            ensure_ascii=False,
+            default=str,
+        ),
+    )
 
 
 def _compare_pm_membrane_value(

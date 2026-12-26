@@ -36,8 +36,11 @@ def _run(monkeypatch, table, form, item, data):
         rules._check_pm_flow_calibration_visual(ORDER, table, form, item, issues)
     else:
         rules._check_gas_flow_display_visual(ORDER, table, form, item, issues)
-    # 没有水印读数时不产水印命中，也没有识别失败诊断：只会有读数比对命中。
-    assert all(issue.rule_id in READ_RULE_IDS for issue in issues)
+    # 没有水印读数时不产水印命中；除读数比对外只允许"单位不可比"的技术诊断。
+    assert all(
+        issue.rule_id in READ_RULE_IDS or issue.rule_id == "ATTACHMENT_FLOW_VISUAL_DIAGNOSTIC"
+        for issue in issues
+    )
     return issues
 
 
@@ -271,8 +274,12 @@ def test_pm_flow_converted_mismatch_keeps_raw_reading_unit_and_converted_value(m
     assert fil._flow_visual_evidence_gap(asdict(issue)) is None
 
 
-def test_pm_flow_unconvertible_unit_is_compared_as_is(monkeypatch):
-    """换算不了的单位（识别错的 ``N1/h``）不做猜测，按原值比，单位照实记录。"""
+def test_pm_flow_unconvertible_unit_is_not_comparable_and_recorded(monkeypatch):
+    """换算不了的单位（识别错的 ``N1/h``）不猜：不产生一致/不一致，只留技术诊断。
+
+    口径来自 projects/guangdong/docs/audit-p0-field-confirmation.md：单位缺失、未知或
+    不兼容时记录不可比原因，既不自动认定一致，也不作为强证据。
+    """
 
     issues = _run(
         monkeypatch,
@@ -282,6 +289,44 @@ def test_pm_flow_unconvertible_unit_is_compared_as_is(monkeypatch):
         {"is_flow_calibration_photo": True, "after_flow": 1.006, "unit": "N1/h"},
     )
 
-    rows = _mismatch_rows(issues[0])
-    assert [(row["visual_value"], row["visual_unit"]) for row in rows] == [(1.006, "N1/h")] * 6  # 同上：六个校准字段逐个比
-    assert all("converted_visual_value" not in row for row in rows)
+    assert [issue.rule_id for issue in issues] == ["ATTACHMENT_FLOW_VISUAL_DIAGNOSTIC"]
+    evidence = json.loads(issues[0].evidence)
+    assert evidence["vision_failure_type"] == "unit_incomparable"
+    assert evidence["report_classification"] == "technical_diagnostic"
+    assert evidence["readings"][0]["unit"] == "N1/h"
+
+
+# ---- 单位维度回归：口径来自 projects/guangdong/docs/audit-p0-field-confirmation.md ----
+
+def test_incompatible_unit_is_not_evidence():
+    """识别把浓度单位读进流量读数：不可比，既不算一致，也不能当强证据。"""
+
+    rows = rules._compare_pm_flow_reading("x", 16, "ppm", {"v": 12}, ["v"])
+
+    assert rows == []
+    assert not any(fil._flow_visual_mismatch_has_strong_evidence(row) for row in rows)
+
+
+def test_monthly_flow_normalize_first():
+    """650 mL/min 等于 0.650 L/min，与表单 650 L/min 差千倍；先归一单位才能发现。"""
+
+    rows = rules._compare_monthly_flow_reading("CO", 650, "ml/min", "l/min", {"v": 650}, ["v"])
+
+    assert rows and all(row["status"] == "mismatch" for row in rows)
+    assert abs(rows[0]["difference"] - 649.35) < 1e-6
+    assert rows[0]["visual_value"] == 650.0 and rows[0]["converted_visual_value"] == 0.65
+
+
+def test_monthly_flow_unknown_unit_is_not_comparable():
+    rows = rules._compare_monthly_flow_reading("CO", 16, "ppm", "l/min", {"v": 12}, ["v"])
+
+    assert rows == []
+
+
+def test_panel_ccm_is_normalized_as_millilitres_per_minute():
+    """面板 CCM/CCM*/CCM Air 都是 cc/min；不归一会把 801 CCM 与 0.801 L/min 判成不一致。"""
+
+    assert {rules._vision_flow_unit(unit) for unit in ("CCM", "CCM*", "CCM Air", "CC/M")} == {"ml/min"}
+    rows = rules._compare_monthly_flow_reading("CO", 801, "CCM", "l/min", {"v": 0.801}, ["v"])
+
+    assert [row["status"] for row in rows] == ["matched"]
