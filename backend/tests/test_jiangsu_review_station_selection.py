@@ -1,6 +1,8 @@
 import pytest
 
-from app.tools.jiangsu.review_station_selection import select_district_stations
+from app.tools.jiangsu.review_station_selection import (
+    select_district_stations, select_nearby_city_stations,
+)
 
 
 def row(code, district="D1", lon=120, lat=32, city="C1"):
@@ -55,3 +57,30 @@ def test_same_district_comparison_excludes_non_provincial_station_types():
     ])
     assert [item["station_code"] for item in selected["comparison_stations"]] == ["provincial"]
     assert all(item["station_type"] == "省控" for item in selected["comparison_stations"])
+
+
+def test_nearby_city_fallback_keeps_nearest_two_provincial_stations_across_districts():
+    rows = [row("target", lon=120, lat=32, district="D0")]
+    # 其他区县但同市，按距离由近到远；含一个国控站与一个外市站要排除
+    rows += [row("far", lon=121.0, lat=32, district="D2"), row("near", lon=120.01, lat=32, district="D1")]
+    rows += [row("national", lon=120.001, lat=32, district="D1") | {"stationTypeName": "国控"},
+             row("elsewhere", lon=121.5, lat=32, district="D3", city="C2")]
+    selected = select_nearby_city_stations({"station_code": "target"}, rows)
+    assert selected["comparison_scope"] == "same_city_nearest"
+    assert [item["station_code"] for item in selected["comparison_stations"]] == ["near", "far"]
+    assert selected["station_codes"] == ["near", "far", "target"]
+    assert selected["nearest_station_code"] == "near"
+    assert selected["distance_ranking_complete"] is True
+    assert "同区无其他省控站" in selected["selection_note"]
+
+
+def test_nearby_city_fallback_defaults_to_code_order_without_coordinates():
+    rows = [row("target", lon="", lat=""), row("b", lon=120.1), row("a", lon=120.05)]
+    selected = select_nearby_city_stations({"station_code": "target"}, rows)
+    assert [item["station_code"] for item in selected["comparison_stations"]] == ["a", "b"]
+    assert selected["nearest_station_code"] is None
+    assert selected["distance_ranking_complete"] is False
+    assert "缺少经纬度" in selected["selection_note"]
+    empty = select_nearby_city_stations({"station_code": "target"}, [row("target")])
+    assert empty["comparison_stations"] == []
+    assert "都未找到" in empty["selection_note"]

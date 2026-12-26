@@ -535,11 +535,15 @@ export function pushView({ event = {}, review = null, evidencePackage = null } =
     hourlyRecords: sources?.monitoring?.data?.station_hour?.data,
     comparisonRecords: sources?.comparison?.data, range, window,
     targets, siteCode: event.site_id,
+    // 同区没有其他省控站时证据包回退取同市最近站，对比曲线的叫法随 comparison_scope 走
+    peerRelation: /same_city/.test(String(sources?.comparison?.comparison_scope || '')) ? '同市对比' : '同区对比',
   })
   const targetOrder = new Map(targets.map((code, index) => [code, index]))
   const tracks = [...main].sort((left, right) =>
     (targetOrder.get(left.code) ?? targets.length) - (targetOrder.get(right.code) ?? targets.length))
   const identities = identitySet([...events, ...nodes])
+  // 同区没有其他省控站时证据包回退取同市最近站，对比曲线的叫法随 comparison_scope 走
+  const peerRelation = /same_city/.test(String(sources?.comparison?.comparison_scope || '')) ? '同市对比' : '同区对比'
   const rows = pushRows(events.map(node => ({ ...node, note: narrative.byNode[node.id]?.text })), {
     identities, siteName: compact(event.site_name),
     latestJudgment: `judgment:${compact(event?.ai_event_type)}|${compact(event?.ai_data_impact)}`,
@@ -555,6 +559,7 @@ export function pushView({ event = {}, review = null, evidencePackage = null } =
     meta: metaOf(event, window),
     // 图上最新一条事实的时刻与研判轮次：读者据此知道信息有多新
     asOf: latest ? { time: stamp(latest), rounds } : null,
+    peerRelation,
     range, window, tracks,
   }
 }

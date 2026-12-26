@@ -104,7 +104,7 @@
           <span>
             <i class="push-line-key" :style="{ background: chart.track.color }"></i>本站<template v-if="!chart.track.hasData">（缺测）</template>
           </span>
-          <span v-if="chart.peers.length"><i class="push-line-key is-peer"></i>同区对比 · {{ chart.peers.length }} 站</span>
+          <span v-if="chart.peers.length"><i class="push-line-key is-peer"></i>{{ view.peerRelation }} · {{ chart.peers.length }} 站</span>
         </div>
       </header>
       <p v-if="chart.subline" class="push-chart-subline">{{ chart.subline }}</p>
@@ -208,7 +208,7 @@ const charts = computed(() => {
     const peers = track.peers || []
     const peerNames = peers.map(peer => peer.label).filter(Boolean)
     const peerLine = peerNames.length
-      ? `同区对比：${peerNames.length <= 3 ? peerNames.join('、') : `${peerNames.length} 站`}`
+      ? `${view.value.peerRelation}：${peerNames.length <= 3 ? peerNames.join('、') : `${peerNames.length} 站`}`
       : ''
     const subline = [notes.join(' · '), peerLine].filter(Boolean).join('　')
     const span = range.end - range.start

@@ -939,7 +939,8 @@ const PEER_COLOR = '#8a9bb0'
 
 // 本站小时曲线：六项污染物各一行（目标污染物归 main，其余归 rest，由页面开关）；同区对比站的
 // 同污染物小时值作为伴随曲线并进同一行（peers，单位一致，细线）。行首写事件时段内的峰值。
-export function smartEventTracks({ hourlyRecords, comparisonRecords, range, window, targets = [], siteCode = '' } = {}) {
+// peerRelation 是对比曲线的叫法：同区没有其他省控站时证据包回退取同市最近站（comparison_scope 标注），叫法随它走。
+export function smartEventTracks({ hourlyRecords, comparisonRecords, range, window, targets = [], siteCode = '', peerRelation = '同区对比' } = {}) {
   if (!range) return { main: [], rest: [] }
   const inRange = time => time !== null && time >= range.start && time <= range.end
   const pointsOf = (rows, key) => (Array.isArray(rows) ? rows : []).flatMap(row => {
@@ -976,7 +977,7 @@ export function smartEventTracks({ hourlyRecords, comparisonRecords, range, wind
       ...series, intervals: [],
       notesBySource: notes.length ? [{ source: 'event', label: '事件时段', notes }] : [],
       peers: [...peersOf.values()].map(peer => ({
-        id: `${meta.code}@${peer.code}`, label: peer.name, unit: meta.unit, color: PEER_COLOR, relation: '同区对比',
+        id: `${meta.code}@${peer.code}`, label: peer.name, unit: meta.unit, color: PEER_COLOR, relation: peerRelation,
         ...seriesOf(pointsOf(peer.rows, meta.key)), intervals: [],
       })).filter(peer => peer.hasData),
     }

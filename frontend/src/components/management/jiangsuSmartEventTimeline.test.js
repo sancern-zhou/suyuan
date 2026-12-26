@@ -703,10 +703,14 @@ test('hourly tracks keep the target rows even without data and pair the comparis
   assert.equal(pm.readAt.get(window.start), 1)
   // 行首写事件时段内的峰值
   assert.deepEqual(pm.notesBySource[0].notes.map(note => note.text), ['峰值 6 μg/m³'])
-  // 同区对比站作为伴随曲线，本站自己不当对比站
+  // 同区对比站作为伴随曲线，本站自己不当对比站；同市回退时叫法随 peerRelation 走
   assert.deepEqual(pm.peers.map(peer => peer.label), ['靖江中专'])
   assert.deepEqual(pm.peers[0].samples.map(([, value]) => value), [7, 9])
   assert.equal(pm.peers[0].relation, '同区对比')
+  const cityFallback = smartEventTracks({
+    hourlyRecords, comparisonRecords, range, window, targets: ['PM2.5'], siteCode: '3005A', peerRelation: '同市对比',
+  })
+  assert.equal(cityFallback.main[0].peers[0].relation, '同市对比')
 
   // 目标污染物全天没有观测：行仍然保留（仪器故障/断数本身就是结论）
   const missing = smartEventTracks({ hourlyRecords, comparisonRecords, range, window, targets: ['CO'], siteCode: '3005A' })

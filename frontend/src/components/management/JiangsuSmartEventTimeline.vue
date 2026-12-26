@@ -2,7 +2,7 @@
   <section ref="surface" class="sev-timeline" aria-label="事件脉络" @keydown.esc="dismiss">
     <div class="sev-tools">
       <div class="sev-controls" aria-label="证据对照" role="group">
-        <button v-if="hasPeers" type="button" :aria-pressed="showPeers" @click="peersChoice = !showPeers">同区对比</button>
+        <button v-if="hasPeers" type="button" :aria-pressed="showPeers" @click="peersChoice = !showPeers">{{ peerRelation }}</button>
         <button v-if="restTracks.length" type="button" :aria-pressed="showRest" @click="showRest = !showRest">其余指标</button>
         <!-- 气象按组合开关（与同区对比同款按钮），默认都显示 -->
         <button
@@ -383,9 +383,13 @@ const toggleNodeKind = kind => {
 const range = computed(() => smartEventReviewRange(props.event, props.evidencePackage, events.value, clock.value))
 const window = computed(() => smartEventEvidenceWindow(props.event, props.evidencePackage))
 const targets = computed(() => smartEventTargetCodes(props.event, props.evidencePackage))
+// 同区没有其他省控站时证据包回退取同市最近站，对比曲线的叫法随 comparison_scope 走
+const peerRelation = computed(() =>
+  /same_city/.test(String(props.evidencePackage?.sources?.comparison?.comparison_scope || '')) ? '同市对比' : '同区对比')
 const tracks = computed(() => smartEventTracks({
   hourlyRecords: hourlyRecords.value, comparisonRecords: comparisonRecords.value,
   range: range.value, window: window.value, targets: targets.value, siteCode: props.event?.site_id,
+  peerRelation: peerRelation.value,
 }))
 const hasPeers = computed(() => tracks.value.main.some(track => track.peers.length))
 const showPeers = computed(() => peersChoice.value ?? tracks.value.main.length === 1)
@@ -575,7 +579,7 @@ const allReadings = computed(() => {
   const at = Math.floor(point.at / HOUR) * HOUR
   if (at < range.value.start || at > range.value.end) return []
   const readingOf = (track, id = track.id, label = track.label) => ({
-    id, label: track.relation ? `${label} · 同区` : label, unit: track.unit, at,
+    id, label: track.relation ? `${label} · ${track.relation.replace('对比', '')}` : label, unit: track.unit, at,
     value: track.readAt?.get(at) ?? null,
   })
   return visibleTracks.value.flatMap(track => [readingOf(track), ...(track.companions || []).map(peer => readingOf(peer))])

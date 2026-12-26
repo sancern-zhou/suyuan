@@ -32,7 +32,7 @@ from app.tools.jiangsu.fault_diagnosis import (
     JiangsuStationEnvironmentHistoryDbTool,
 )
 from app.tools.jiangsu.legacy_evidence import JiangsuLegacyEvidenceAdapter, filter_diagnostic_alarm_rows
-from app.tools.jiangsu.review_station_selection import select_district_stations
+from app.tools.jiangsu.review_station_selection import select_district_stations, select_nearby_city_stations
 from app.tools.jiangsu.security_alarm_source import (
     JiangsuSecurityAlarmSource,
     MAX_ALARM_RECORDS as VIDEO_MAX_RECORDS,
@@ -1095,6 +1095,23 @@ class JiangsuSmartEventEvidenceFetcher:
             if not codes:
                 return {"success": True, "status": "empty", **selection, "data": []}
             peer_codes = [code for code in codes if code != station_code]
+            if not peer_codes:
+                # 同区没有其他省控站（部分区县在省控网里只有一个站）：回退取同市最近的省控站，
+                # 让每条事件都有对比曲线（工作台与推送共用此源）。
+                fallback = select_nearby_city_stations(station, directory)
+                fallback_peers = [code for code in fallback.get("station_codes") or [] if code != station_code]
+                if fallback_peers:
+                    peer_codes = fallback_peers
+                    codes = [*fallback_peers, station_code]
+                    selection = {
+                        **selection,
+                        "station_codes": codes,
+                        "comparison_scope": fallback.get("comparison_scope"),
+                        "comparison_stations": fallback.get("comparison_stations"),
+                        "nearest_station_code": fallback.get("nearest_station_code"),
+                        "distance_ranking_complete": fallback.get("distance_ranking_complete"),
+                        "selection_note": fallback.get("selection_note"),
+                    }
             target_task = self._fetch_hour_records([station_code], window)
             if peer_codes:
                 peer_tasks = [self._fetch_hour_records([code], window) for code in peer_codes]

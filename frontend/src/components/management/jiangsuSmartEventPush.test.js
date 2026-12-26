@@ -407,3 +407,32 @@ test('小时趋势沿用 Web 端污染物配色与同区对比浅灰蓝色，并
   assert.equal(view.window.start, Date.parse('2026-12-04T09:00:00'))
   assert.equal(stamp(view.window.start), '12/04 09:00')
 })
+
+test('同区没有其他省控站回退同市最近站时，对比曲线叫「同市对比」', () => {
+  const event = {
+    site_name: '示例站', site_id: '3093A', event_start_time: '2026-12-04T09:00:00',
+    event_end_time: '2026-12-04T11:00:00', clue_tags: [],
+  }
+  const comparisonRows = [
+    { timePoint: '2026-12-04 09:00:00', stationCode: '3092A', stationName: '同市对比站', pM2_5: 20 },
+    { timePoint: '2026-12-04 10:00:00', stationCode: '3092A', stationName: '同市对比站', pM2_5: 22 },
+  ]
+  const build = scope => ({
+    time_windows: {
+      day: { start: '2026-12-04 00:00:00', end: '2026-12-04 23:59:59' },
+      event: { start: '2026-12-04 09:00:00', end: '2026-12-04 11:00:00' },
+    },
+    collection_policy: { instrument_target_pollutants: ['PM2.5'] },
+    sources: {
+      monitoring: { status: 'success', data: { station_hour: { data: [{ timePoint: '2026-12-04 10:00:00', pM2_5: 8 }] } } },
+      comparison: { status: 'success', comparison_scope: scope, data: comparisonRows },
+    },
+  })
+  const fallback = pushView({ event, evidencePackage: build('same_city_nearest') })
+  assert.equal(fallback.peerRelation, '同市对比')
+  assert.equal(fallback.tracks[0].peers[0].relation, '同市对比')
+  const district = pushView({ event, evidencePackage: build('same_district') })
+  assert.equal(district.peerRelation, '同区对比')
+  assert.equal(district.tracks[0].peers[0].relation, '同区对比')
+  assert.equal(pushView({ event, evidencePackage: { sources: {} } }).peerRelation, '同区对比')
+})
