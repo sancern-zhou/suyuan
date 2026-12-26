@@ -3,12 +3,18 @@
     <header class="push-head">
       <p class="push-kicker">智能事件 · 事件脉络</p>
       <h1>{{ site }}</h1>
-      <dl class="push-meta">
-        <div class="is-wide"><dt>事件类型</dt><dd>{{ view.meta.type }}</dd></div>
-        <div class="is-wide"><dt>事件时段</dt><dd>{{ view.meta.period || '—' }}</dd></div>
-        <div><dt>研判等级</dt><dd>{{ view.meta.level || '—' }}</dd></div>
-        <div><dt>数据影响</dt><dd>{{ view.meta.impact || '—' }}</dd></div>
-      </dl>
+      <p class="push-type">{{ view.meta.type }}</p>
+      <div class="push-facts">
+        <div class="push-fact">
+          <span class="push-fact-label">研判等级</span>
+          <span class="push-level" :data-tone="view.meta.levelTone">{{ view.meta.level || '—' }}</span>
+        </div>
+        <div class="push-fact">
+          <span class="push-fact-label">数据影响</span>
+          <span class="push-impact" :data-tone="view.meta.impactTone">{{ view.meta.impact || '—' }}</span>
+        </div>
+      </div>
+      <p class="push-period"><span>事件时段</span>{{ view.meta.period || '—' }}</p>
     </header>
 
     <section v-if="view.conclusion.length" class="push-conclusion">
@@ -23,11 +29,15 @@
 
     <section class="push-timeline-block">
       <h2>关键进展</h2>
-      <ol v-if="view.rows.length" class="push-rows">
-        <li v-for="(row, index) in view.rows" :key="`${row.at}-${index}`" class="push-row" :data-kind="row.iconKind">
+      <ol v-if="view.entries.length" class="push-rows">
+        <li v-for="(row, index) in view.entries" :key="`${row.at}-${index}`" class="push-row"
+          :class="{ 'is-cont': !row.groupStart, 'is-gap': row.gap }" :data-kind="row.iconKind">
           <time class="push-time">
-            <span>{{ stamp(row.at) }}</span>
-            <span v-if="row.end && row.end > row.at" class="push-time-end">{{ timeEnd(row) }}</span>
+            <template v-if="row.groupStart">
+              <span class="push-time-date">{{ stamp(row.at).slice(0, 5) }}</span>
+              <span class="push-time-clock">{{ stamp(row.at).slice(6) }}</span>
+            </template>
+            <span v-else-if="row.clock" class="push-time-clock is-minor">{{ row.clock }}</span>
           </time>
           <span class="push-rail">
             <span class="push-icon">
@@ -39,8 +49,25 @@
               <strong>{{ row.label }}</strong>
               <span v-if="row.count > 1" class="push-count">× {{ row.count }}</span>
               <span v-if="row.trigger" class="push-trigger">触发</span>
+              <span v-if="row.until" class="push-until">{{ row.until }}</span>
             </div>
-            <p v-if="row.detail" class="push-detail">{{ row.detail }}</p>
+            <div v-if="row.lines.length" class="push-lines">
+              <template v-for="(line, i) in row.lines" :key="i">
+                <p v-if="line.reading" class="push-detail push-reading">
+                  <span class="push-subject">{{ line.reading.name }}<i v-if="line.reading.device" class="push-device">{{ line.reading.device }}</i></span>
+                  <span class="push-result">
+                    <b class="push-value">{{ line.reading.value }}</b>
+                    <span class="push-limit">{{ line.reading.limit }}</span>
+                    <span v-if="line.until" class="push-until">{{ line.until }}</span>
+                  </span>
+                </p>
+                <p v-else class="push-detail push-text">
+                  <span class="push-text-body">{{ line.text }}</span>
+                  <span v-if="row.lines.length > 1 && line.count > 1" class="push-count">× {{ line.count }}</span>
+                  <span v-if="line.until" class="push-until">{{ line.until }}</span>
+                </p>
+              </template>
+            </div>
           </div>
         </li>
       </ol>
@@ -52,8 +79,14 @@
   <section v-if="charts.length" class="push-series">
     <header class="push-series-head">
       <p class="push-kicker">智能事件 · 小时监测趋势</p>
-      <h1>{{ site }}</h1>
-      <p class="push-series-period">{{ view.meta.period }}</p>
+      <div class="push-series-title">
+        <h1>{{ site }}</h1>
+        <span class="push-level" :data-tone="view.meta.levelTone">{{ view.meta.level || '—' }}</span>
+      </div>
+      <p class="push-series-meta">
+        <span class="push-impact" :data-tone="view.meta.impactTone">{{ view.meta.impact || '—' }}</span>
+        <span>{{ view.meta.period }}</span>
+      </p>
     </header>
     <article v-for="chart in charts" :key="chart.track.code" class="push-chart">
       <header class="push-chart-head">
@@ -105,13 +138,6 @@ import { pushView, stamp } from './jiangsuSmartEventPush.js'
 const props = defineProps({ event: Object, review: Object, evidencePackage: Object })
 const view = computed(() => pushView(props))
 const site = computed(() => props.event?.site_name || props.event?.site_id || '站点未知')
-
-const timeEnd = row => {
-  if (!row.end || row.end <= row.at) return ''
-  const start = stamp(row.at)
-  const end = stamp(row.end)
-  return start.slice(0, 5) === end.slice(0, 5) ? `– ${end.slice(6)}` : `– ${end}`
-}
 
 const formatValue = value => {
   if (!Number.isFinite(value)) return '—'
@@ -197,100 +223,175 @@ const charts = computed(() => {
 <style scoped>
 .push-timeline,
 .push-series {
+  /* 标题、数字用黑体；叙述性正文用正文宋（--push-prose），拉丁字母与数字取前面的无衬线字体 */
+  --push-hei: "Microsoft YaHei", "PingFang SC", "Hiragino Sans GB", -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+  --push-prose: "Segoe UI", "FangSong", "仿宋", "STFangsong", var(--push-hei);
+  --push-ink: #1f2d3d;
+  --push-text: #34455b;
+  --push-mute: #6b7a8c;
+  --push-faint: #9aa7b5;
+  --push-line: #e4eaf0;
+  --push-band: #f5f7f9;
+  --push-p1: #b03a2e;
+  --push-p2: #ad6800;
+  --push-p3: #2c649c;
+  --push-ok: #0c7668;
   width: 410px;
   box-sizing: border-box;
-  padding: 16px 16px 14px;
+  padding: 18px 16px 16px;
   background: #fff;
-  color: #333;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Helvetica, Arial, sans-serif;
+  color: var(--push-text);
+  font-family: var(--push-hei);
   font-size: 13px;
   line-height: 1.55;
   -webkit-font-smoothing: antialiased;
 }
-.push-kicker { margin: 0 0 2px; color: #8c98a6; font-size: 11px; letter-spacing: .3px; }
+
+/* ---- 头部：站点 → 类型 → 等级与数据影响 → 时段 ---- */
+.push-kicker { margin: 0 0 4px; color: var(--push-faint); font-size: 11px; letter-spacing: 1px; }
 .push-head h1,
-.push-series-head h1 { margin: 0; color: #1f2d3d; font-size: 20px; font-weight: 600; line-height: 1.35; letter-spacing: .1px; }
-.push-meta {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 2px 14px;
-  margin: 9px 0 0;
-  padding-top: 9px;
-  border-top: 1px solid #edf1f5;
+.push-series-title h1 { margin: 0; color: var(--push-ink); font-size: 23px; font-weight: 700; line-height: 1.3; letter-spacing: .5px; }
+.push-type { margin: 3px 0 0; color: #3c4b5c; font-size: 15px; font-weight: 600; line-height: 1.45; }
+.push-facts { display: grid; grid-template-columns: 1fr 1fr; margin: 12px 0 0; background: var(--push-band); }
+.push-fact { display: grid; gap: 3px; padding: 9px 12px 10px; min-width: 0; }
+.push-fact + .push-fact { border-left: 1px solid #fff; }
+.push-fact-label { color: var(--push-mute); font-size: 11.5px; letter-spacing: .5px; }
+.push-level {
+  justify-self: start;
+  min-width: 42px;
+  padding: 0 8px;
+  border-radius: 4px;
+  background: #b8c2cd;
+  color: #fff;
+  font-size: 19px;
+  font-weight: 700;
+  line-height: 28px;
+  text-align: center;
+  letter-spacing: .5px;
+  font-variant-numeric: tabular-nums;
 }
-.push-meta > div { display: grid; grid-template-columns: 52px minmax(0, 1fr); gap: 4px; align-items: baseline; min-width: 0; }
-.push-meta .is-wide { grid-column: 1 / -1; }
-.push-meta dt { color: #8c98a6; font-size: 11px; }
-.push-meta dd { margin: 0; color: #3c4b5c; font-size: 12.5px; overflow-wrap: anywhere; }
-.push-conclusion { padding: 10px 0 11px; border-bottom: 1px solid #edf1f5; }
+.push-level[data-tone="p1"] { background: var(--push-p1); }
+.push-level[data-tone="p2"] { background: var(--push-p2); }
+.push-level[data-tone="p3"] { background: var(--push-p3); }
+.push-impact {
+  color: var(--push-mute);
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 28px;
+}
+.push-impact[data-tone="has"] { color: var(--push-p1); }
+.push-impact[data-tone="none"] { color: var(--push-ok); }
+.push-impact[data-tone="pending"] { color: var(--push-p2); }
+.push-period { display: flex; gap: 10px; margin: 8px 0 0; color: var(--push-text); font-size: 13px; font-variant-numeric: tabular-nums; }
+.push-period span { flex: none; color: var(--push-mute); font-size: 12px; line-height: 20px; }
+
+/* ---- 区块标题 ---- */
 .push-conclusion h2,
-.push-timeline-block > h2 { margin: 0 0 6px; color: #2c3e50; font-size: 12px; font-weight: 600; letter-spacing: .2px; }
-.push-conclusion dl { display: grid; gap: 4px; margin: 0; }
-.push-conclusion-row { display: grid; grid-template-columns: 54px minmax(0, 1fr); gap: 6px; align-items: baseline; }
-.push-conclusion dt { color: #8c98a6; font-size: 11.5px; }
-.push-conclusion dd { margin: 0; color: #3c4b5c; font-size: 12.5px; line-height: 1.55; overflow-wrap: anywhere; }
-.push-timeline-block { padding-top: 10px; }
+.push-timeline-block > h2 {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0 0 8px;
+  color: var(--push-ink);
+  font-size: 13.5px;
+  font-weight: 700;
+  letter-spacing: 1px;
+}
+.push-conclusion h2::before,
+.push-timeline-block > h2::before { content: ""; flex: none; width: 3px; height: 13px; border-radius: 2px; background: var(--push-ink); }
+
+/* ---- AI 研判 ---- */
+.push-conclusion { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--push-line); }
+.push-conclusion dl { display: grid; margin: 0; }
+.push-conclusion-row { display: grid; grid-template-columns: 62px minmax(0, 1fr); gap: 8px; padding: 3px 0; }
+.push-conclusion dt { color: var(--push-ink); font-size: 13px; font-weight: 600; line-height: 1.7; }
+.push-conclusion dd { margin: 0; color: var(--push-text); font-family: var(--push-prose); font-size: 14px; line-height: 1.7; overflow-wrap: anywhere; }
+
+/* ---- 关键进展：左时间、中轨道、右正文；同一时刻的条目归为一组，间隔长的组之间拉开 ---- */
+.push-timeline-block { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--push-line); }
 .push-rows { position: relative; margin: 0; padding: 0; list-style: none; }
 .push-row {
+  --pad-top: 9px;
+  position: relative;
   display: grid;
-  grid-template-columns: 80px 18px minmax(0, 1fr);
-  column-gap: 4px;
-  align-items: stretch;
-  padding: 10px 0;
+  grid-template-columns: 42px 18px minmax(0, 1fr);
+  column-gap: 7px;
+  padding: var(--pad-top) 0;
 }
-.push-time {
-  padding-top: 2px;
-  color: #7c8a99;
-  font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
-  font-size: 10.5px;
-  line-height: 1.45;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-.push-time span { display: block; }
-.push-time-end { color: #a0aab6; font-size: 10px; }
-.push-rail { position: relative; display: flex; justify-content: center; }
+.push-row.is-cont { --pad-top: 5px; }
+.push-row.is-gap { --pad-top: 22px; }
+.push-time { line-height: 1.25; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.push-time-date { display: block; color: var(--push-faint); font-size: 10.5px; letter-spacing: .2px; }
+.push-time-clock { display: block; margin-top: 2px; color: #3c4b5c; font-size: 14.5px; font-weight: 700; }
+.push-time-clock.is-minor { margin: 0; padding-top: 3px; color: var(--push-mute); font-size: 11.5px; font-weight: 500; line-height: 1.4; }
+.push-rail { position: relative; }
 .push-rail::before {
   content: "";
   position: absolute;
   left: 50%;
-  top: -10px;
-  bottom: -10px;
+  top: 0;
+  bottom: 0;
   width: 1px;
-  background: #e7edf3;
-  transform: translateX(-50%);
+  margin-left: -.5px;
+  background: var(--push-line);
 }
-.push-row:first-child .push-rail::before { top: 11px; }
-.push-row:last-child .push-rail::before { bottom: calc(100% - 11px); }
+.push-row:first-child .push-rail::before { top: calc(var(--pad-top) + 10px); }
+.push-row:last-child .push-rail::before { bottom: calc(100% - var(--pad-top) - 10px); }
+.push-row.is-gap .push-rail::before { top: 15px; }
+.push-row.is-gap .push-rail::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 4px;
+  height: 7px;
+  width: 1px;
+  margin-left: -.5px;
+  background: repeating-linear-gradient(to bottom, #c9d3de 0 2px, transparent 2px 4px);
+}
 .push-icon {
-  position: relative;
-  z-index: 1;
+  position: absolute;
+  left: 50%;
+  top: calc(var(--pad-top) + 1px);
+  width: 18px;
+  height: 18px;
+  margin-left: -9px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 18px;
-  height: 18px;
-  margin-top: 2px;
   background: #fff;
   color: var(--push-tone, #64748b);
 }
 .push-node-icon { width: 15px; height: 15px; }
 .push-body { min-width: 0; }
-.push-title-line { display: flex; align-items: baseline; flex-wrap: wrap; gap: 5px; }
-.push-title-line strong { color: #2c3e50; font-size: 13.5px; font-weight: 600; line-height: 1.5; }
-.push-count { color: #7c8a99; font-size: 11px; font-weight: 500; }
+.push-title-line { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 6px; }
+.push-title-line strong { color: var(--push-ink); font-size: 14.5px; font-weight: 700; line-height: 1.45; }
+.push-count { color: var(--push-mute); font-size: 12px; font-weight: 600; white-space: nowrap; }
 .push-trigger {
-  padding: 0 3px;
-  border: 1px solid #ead9bf;
+  align-self: center;
+  padding: 0 5px;
+  border: 1px solid #e6d2b0;
   border-radius: 3px;
+  background: #fdf7ec;
   color: #8a5a16;
-  font-size: 10px;
-  line-height: 1.4;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 16px;
 }
-.push-detail { margin: 1px 0 0; color: #56677a; font-size: 12.5px; line-height: 1.55; overflow-wrap: anywhere; }
+.push-until { margin-left: auto; padding-left: 8px; color: var(--push-faint); font-size: 11.5px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.push-detail { margin: 2px 0 0; color: var(--push-text); font-family: var(--push-prose); font-size: 14px; line-height: 1.65; overflow-wrap: anywhere; }
+.push-detail + .push-detail { margin-top: 3px; }
+.push-text { display: flex; align-items: baseline; gap: 8px; }
+.push-text-body { flex: 1; min-width: 0; }
+/* 仪器读数：参数 · 设备型号 与「读数 限值」是两个整体，各段不拆行；一行放不下时读数与限值一起换到下一行 */
+.push-reading { display: flex; align-items: baseline; flex-wrap: wrap; column-gap: 10px; row-gap: 1px; line-height: 1.55; }
+.push-subject { color: var(--push-ink); font-family: var(--push-hei); font-size: 13.5px; font-weight: 600; white-space: nowrap; }
+.push-device { margin-left: 7px; color: var(--push-faint); font-family: var(--push-hei); font-size: 11.5px; font-style: normal; font-weight: 400; }
+.push-result { display: inline-flex; align-items: baseline; flex-wrap: nowrap; column-gap: 10px; white-space: nowrap; }
+.push-value { color: var(--push-ink); font-family: var(--push-hei); font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.push-limit { color: var(--push-mute); font-variant-numeric: tabular-nums; }
 .push-empty,
-.push-omitted { margin: 6px 0 0; color: #8c98a6; font-size: 11.5px; }
-.push-omitted { padding-top: 8px; border-top: 1px solid #edf1f5; }
+.push-omitted { margin: 6px 0 0; color: var(--push-mute); font-size: 12px; }
+.push-omitted { padding-top: 10px; border-top: 1px solid var(--push-line); }
 .push-row[data-kind="onset"] { --push-tone: #b03a2e; }
 .push-row[data-kind="recovered"] { --push-tone: #0c7668; }
 .push-row[data-kind="judgment"] { --push-tone: #2c649c; }
@@ -311,21 +412,25 @@ const charts = computed(() => {
 .push-row[data-kind="closed"],
 .push-row[data-kind="operation"] { --push-tone: #2c649c; }
 
-.push-series-head { padding-bottom: 10px; border-bottom: 1px solid #edf1f5; }
-.push-series-period { margin: 4px 0 0; color: #7c8a99; font-size: 11.5px; }
-.push-chart { padding-top: 11px; }
-.push-chart + .push-chart { margin-top: 10px; padding-top: 11px; border-top: 1px solid #f0f3f6; }
+/* ---- 小时监测趋势 ---- */
+.push-series-head { padding-bottom: 12px; border-bottom: 1px solid var(--push-line); }
+.push-series-title { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; }
+.push-series-title .push-level { justify-self: auto; font-size: 15px; line-height: 22px; min-width: 34px; padding: 0 7px; }
+.push-series-meta { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; margin: 7px 0 0; color: var(--push-mute); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.push-series-meta .push-impact { font-size: 15px; line-height: 22px; }
+.push-chart { padding-top: 12px; }
+.push-chart + .push-chart { margin-top: 10px; padding-top: 12px; border-top: 1px solid #f0f3f6; }
 .push-chart-head { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 8px; }
 .push-chart-name { display: inline-flex; align-items: baseline; gap: 5px; }
-.push-chart-name strong { color: #2c3e50; font-size: 14px; font-weight: 600; }
-.push-chart-name span { color: #8c98a6; font-size: 11px; }
-.push-chart-legend { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px 9px; color: #7c8a99; font-size: 10.5px; }
+.push-chart-name strong { color: var(--push-ink); font-size: 15px; font-weight: 700; }
+.push-chart-name span { color: var(--push-mute); font-size: 11.5px; }
+.push-chart-legend { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px 9px; color: var(--push-mute); font-size: 11px; }
 .push-chart-legend > span { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
 .push-line-key { display: inline-block; width: 12px; height: 2px; border-radius: 1px; background: #1890ff; }
 .push-line-key.is-peer { background: #8a9bb0; }
-.push-chart-subline { margin: 3px 0 0; color: #8c98a6; font-size: 10.5px; line-height: 1.45; overflow-wrap: anywhere; }
+.push-chart-subline { margin: 3px 0 0; color: var(--push-mute); font-size: 11.5px; line-height: 1.45; overflow-wrap: anywhere; }
 .push-chart-svg { display: block; width: 100%; height: auto; margin-top: 3px; overflow: visible; }
-.push-axis-text { fill: #8c98a6; font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace; font-size: 10px; }
-.push-empty-chart { fill: #a0aab6; font-size: 11px; }
-.push-series-foot { margin: 10px 0 0; padding-top: 8px; border-top: 1px solid #edf1f5; color: #8c98a6; font-size: 10.5px; }
+.push-axis-text { fill: var(--push-mute); font-family: var(--push-hei); font-size: 10.5px; font-variant-numeric: tabular-nums; }
+.push-empty-chart { fill: var(--push-faint); font-size: 11px; }
+.push-series-foot { margin: 10px 0 0; padding-top: 9px; border-top: 1px solid var(--push-line); color: var(--push-faint); font-size: 11px; }
 </style>

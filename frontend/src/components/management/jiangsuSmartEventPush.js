@@ -5,10 +5,13 @@ import {
 
 // 微信截图专用投影：只输出静态、可公开的事件摘要，不携带附件、媒体或身份信息。
 const EMPTY_SET = new Set()
-const MAX_ROWS = 12
+const MAX_GROUPS = 12
 const HOUR = 3600000
 const CLUE_MERGE_WINDOW = HOUR
 const SECURITY_MERGE_WINDOW = HOUR
+
+const BUNDLE_WINDOW = 2 * 60 * 1000
+const GAP_SPAN = 30 * 60 * 1000
 
 const SECURITY_TEXT = /门禁|安防|抓拍|人脸|视频|进出站|进站|离站|到场|人员进入|人员到场|摄像头|照片|图像|图片|监控/i
 const PRIVATE_CLAUSE = /(?:https?:\/\/|data:|www\.|[\w./\\-]+\.(?:png|jpe?g|webp|gif|bmp)\b|抓拍|人脸|照片|图片|截图|画面|摄像头|视频监控|监控画面|身份证|手机号|联系方式|微信号|车牌|门禁|安防告警|安防记录|进出站|进站|入站|离站|到场|进入站房|人员进入|人员到场)/i
@@ -25,8 +28,8 @@ export function stamp(time) {
 
 const compact = value => String(value ?? '').replace(/\s+/g, ' ').trim()
 
-// 敏感词/姓名/链接/电话所在的整句不展示；宁可少说，不让摘要或线索转述隐私。
-export function sanitizeText(value, identities = EMPTY_SET, limit = 0) {
+// 敏感词/姓名/链接/电话所在的整句不展示；宁可少说，不让摘要或线索转述隐私。保留的正文完整展示，不按字数截断。
+export function sanitizeText(value, identities = EMPTY_SET) {
   const text = compact(value)
   if (!text) return ''
   const clauses = text.split(/(?<=[。！？!?；;])|\n+/).map(compact).filter(Boolean)
@@ -46,7 +49,7 @@ export function sanitizeText(value, identities = EMPTY_SET, limit = 0) {
     .replace(/(\d)\s+(?=(?:μg|µg|ug|mg|L\/|mL\/|%|℃|°C|m\/s))/gi, '$1\u00a0')
     .trim()
   if (!safe) return ''
-  return limit > 0 && safe.length > limit ? `${safe.slice(0, limit - 1)}…` : safe
+  return safe
 }
 
 function identitySet(nodes) {
@@ -103,6 +106,42 @@ const stripCluePrefix = value => compact(value)
   .replace(/^[，,、：:\s]+/, '')
   .trim()
 
+// 平台报警原文带固定外壳「报警：<规则名>（<内容>）」：标题已是规则名时只留括号里的内容。
+const ALARM_SHELL = /^报警：([^（]+)（(.+)）$/
+// 仪器读数「<对象>的值为<读数><单位>，超过|低于限定值【<限值>】」拆成对象、读数、限值三段；对不上就保留原文。
+const INSTRUMENT_READING = /^(.+?)的值为\s*([+-]?\d+(?:\.\d+)?)\s*([^，]*?)，\s*(超过|低于)限定值【\s*([^】]+?)\s*】$/
+const SUBJECT_PARTS = /^(.+)-([^-]+)$/
+
+export function alarmReading(detail, label) {
+  if (!detail) return null
+  const shell = detail.match(ALARM_SHELL)
+  const body = shell && shell[1].trim() === label ? shell[2].trim() : detail
+  const reading = body.match(INSTRUMENT_READING)
+  if (reading) {
+    const parts = reading[1].trim().match(SUBJECT_PARTS)
+    return {
+      name: parts ? parts[2].trim() : reading[1].trim(),
+      device: parts ? parts[1].trim() : '',
+      value: `${reading[2]}${reading[3].trim()}`,
+      limit: `${reading[4]}限定值 ${reading[5]}`,
+    }
+  }
+  return body === detail ? null : { text: body }
+}
+
+// 源数据里有被截断的句子带着落单的右括号（「…全部断数。）」），去掉落单的括号。
+const dropOrphanBracket = text => {
+  const opens = (text.match(/[（(]/g) || []).length
+  return (text.match(/[）)]/g) || []).length > opens
+    ? text.replace(/[，,、；;\s]*[）)]+\s*$/, '').trim()
+    : text
+}
+
+const detailOf = (text, identities) => {
+  const detail = sanitizeText(text, identities)
+  return detail ? dropOrphanBracket(detail) : ''
+}
+
 function secureRow(node, label, icon) {
   return {
     kind: node.kind, iconKind: icon.kind, icon: icon.icon,
@@ -121,13 +160,15 @@ function clueRow(node, icon, identities) {
       key: 'security:clue', mergeWindow: SECURITY_MERGE_WINDOW,
     }
   }
-  const label = sanitizeText(node.type, identities, 34) || '告警线索'
-  let detail = sanitizeText(stripCluePrefix(node.title || node.content), identities, 140)
+  const label = sanitizeText(node.type, identities) || '告警线索'
+  let detail = detailOf(stripCluePrefix(node.title || node.content), identities)
+  const reading = alarmReading(detail, label)
+  if (reading?.text) detail = reading.text
   if (detail === label) detail = ''
   return {
     kind: node.kind, iconKind: icon.kind, icon: icon.icon,
     at: node.at, end: node.end && node.end > node.at ? node.end : null,
-    label, detail, count: 1, trigger: Boolean(node.trigger), lastAt: node.at,
+    label, detail, ...(reading?.value ? { reading } : {}), count: 1, trigger: Boolean(node.trigger), lastAt: node.at,
     key: JSON.stringify(['clue', compact(node.type), compact(node.source), compact(node.category),
       clueSignature(node.title || node.content)]),
     mergeWindow: CLUE_MERGE_WINDOW,
@@ -136,7 +177,7 @@ function clueRow(node, icon, identities) {
 
 function judgmentRow(node, icon, identities) {
   const result = compact(node.result)
-  const response = sanitizeText(node.response, identities, 132) || sanitizeText(node.title, identities, 32)
+  const response = sanitizeText(node.response, identities) || sanitizeText(node.title, identities)
   const label = result ? `AI 研判 · ${result}` : 'AI 研判'
   return {
     kind: node.kind, iconKind: icon.kind, icon: icon.icon,
@@ -155,50 +196,30 @@ function generalRow(node, icon, identities) {
   let detail = ''
   if (kind === 'chain') {
     label = { onset: '异常开始', recovered: '数据恢复', alarm: '告警', cause: '原因分析', impact: '数据影响' }[node.stage] || label
-    detail = sanitizeText(node.note, identities, 132)
+    detail = sanitizeText(node.note, identities)
   } else if (kind === 'alarm_push') {
     label = '推送告警'
     detail = ({ pending: '待发送', sent: '已发送', failed: '发送失败' })[node.delivery] || '送达未知'
   } else if (kind === 'app_order') {
-    detail = sanitizeText(node.summary || node.orderCode, identities, 96)
+    detail = sanitizeText(node.summary || node.orderCode, identities)
   } else if (kind === 'order_form') {
-    detail = sanitizeText(node.summary, identities, 96) || sanitizeText(node.processType, identities, 48)
+    detail = sanitizeText(node.summary, identities) || sanitizeText(node.processType, identities)
   } else if (kind === 'operation') {
-    detail = stripLabelPrefix(sanitizeText(node.summary, identities, 104), label)
+    detail = stripLabelPrefix(sanitizeText(node.summary, identities), label)
   } else if (kind === 'qc') {
-    detail = sanitizeText(node.title, identities, 80)
+    detail = sanitizeText(node.title, identities)
   } else if (['acquisition', 'instrument', 'environment', 'disposition'].includes(kind)) {
-    detail = sanitizeText(node.title || node.description, identities, 104)
+    detail = sanitizeText(node.title || node.description, identities)
   } else {
-    detail = sanitizeText(node.summary || node.title || node.description, identities, 104)
+    detail = sanitizeText(node.summary || node.title || node.description, identities)
   }
   if (detail === label) detail = ''
+  if (['acquisition', 'instrument', 'environment'].includes(kind)) detail = dropOrphanBracket(detail)
   return {
     kind, iconKind: icon.kind, icon: icon.icon,
     at: node.at, end: node.end && node.end > node.at ? node.end : null,
     label, detail, count: 1, trigger: Boolean(node.trigger), lastAt: node.at, key: '',
   }
-}
-
-function selectRows(rows) {
-  const keep = new Set()
-  const add = row => { if (row && keep.size < MAX_ROWS) keep.add(row) }
-  add(rows.find(row => row.iconKind === 'onset'))
-  add(rows.findLast(row => row.iconKind === 'recovered'))
-  add(rows[0])
-  add(rows.at(-1))
-  add(rows.find(row => row.trigger))
-  const judgments = rows.filter(row => row.kind === 'judgment')
-  add(judgments[0])
-  add(judgments.at(-1))
-  for (const row of judgments.slice(1, -1)) add(row)
-  for (const kind of ['operation', 'clue', 'door', 'video', 'qc', 'app_order', 'order_form',
-    'disposition', 'acquisition', 'instrument', 'environment', 'alarm_push']) {
-    add(rows.filter(row => row.kind === kind).at(-1))
-  }
-  for (let index = rows.length - 1; index >= 0 && keep.size < MAX_ROWS; index -= 1) add(rows[index])
-  const visible = rows.filter(row => keep.has(row))
-  return { rows: visible, omitted: rows.length - visible.length }
 }
 
 export function pushRows(nodes, { identities = EMPTY_SET } = {}) {
@@ -253,7 +274,10 @@ export function pushRows(nodes, { identities = EMPTY_SET } = {}) {
         previous.end = Math.max(previous.end ?? previous.at, row.end ?? row.at)
         previous.lastAt = row.at
         previous.trigger = previous.trigger || row.trigger
-        if (row.detail) previous.detail = row.detail
+        if (row.detail) {
+          previous.detail = row.detail
+          previous.reading = row.reading
+        }
         clueGroupOf.set(node, previous)
       } else {
         const group = { ...row }
@@ -288,7 +312,92 @@ export function pushRows(nodes, { identities = EMPTY_SET } = {}) {
     rows.push(row)
   }
   const cleaned = rows.map(({ key, lastAt, mergeWindow, ...row }) => row)
-  return selectRows(cleaned)
+  return cleaned
+}
+
+// 展示用的时间轴条目：同一时刻（2 分钟内）的相邻节点归为一组，时间只标一次；组内同名同类的
+// 节点合成一条，明细逐行列出并保留各自的结束时刻。与上一组间隔较长的组在轴上留出间隔。
+export function bundleRows(rows) {
+  const entries = []
+  let group = null
+  for (const row of rows) {
+    const line = row.detail
+      ? { text: row.detail, reading: row.reading || null, count: row.count, end: row.end ?? null, until: untilLabel(row.end, row.at) }
+      : null
+    const entry = { ...row, lines: line ? [line] : [], groupStart: true, gap: false, clock: '', until: '' }
+    const head = group && row.at - group.at <= BUNDLE_WINDOW ? group.items.at(-1) : null
+    if (head && head.kind === entry.kind && head.label === entry.label) {
+      head.count += entry.count
+      head.trigger = head.trigger || entry.trigger
+      // 同一现象常由线索标签与数采告警各记一次（一条带恢复时间、一条不带）：同文合并，保留已知的结束时刻
+      const same = line && head.lines.find(item => item.text === line.text)
+      if (same) {
+        same.count += entry.count
+        if (line.end && !same.end) Object.assign(same, { end: line.end, until: line.until })
+      } else if (line) head.lines.push(line)
+      continue
+    }
+    if (head) {
+      entry.groupStart = false
+      if (Math.floor(row.at / 60000) !== Math.floor(group.at / 60000)) entry.clock = stamp(row.at).slice(6)
+    } else {
+      entry.gap = Boolean(group) && row.at - group.until >= GAP_SPAN
+      group = { at: row.at, until: row.at, items: [] }
+    }
+    if (!line && row.end) entry.until = untilLabel(row.end, row.at)
+    group.items.push(entry)
+    group.until = Math.max(group.until, row.end ?? row.at)
+    entries.push(entry)
+  }
+  return entries
+}
+
+// 时间轴最多展示 MAX_GROUPS 个时刻组（正文不截断，条目完整列在该组之下），超出时按整组取舍：
+// 先保异常开始、数据恢复、首尾、触发、各轮研判和各类最新一条，再从最新往前补；省略的组数明示。
+// 线上约半数事件的时刻组不超过 12 组，再多长图在手机上就读不清了。
+export function selectEntries(entries) {
+  const groups = []
+  for (const entry of entries) {
+    if (entry.groupStart || !groups.length) groups.push([])
+    groups.at(-1).push(entry)
+  }
+  if (groups.length <= MAX_GROUPS) return { entries, omitted: 0 }
+  const keep = new Set()
+  const add = group => { if (group) keep.add(group) }
+  const withKind = kind => group => group.some(entry => entry.kind === kind)
+  add(groups.find(group => group.some(entry => entry.iconKind === 'onset')))
+  add(groups.findLast(group => group.some(entry => entry.iconKind === 'recovered')))
+  add(groups[0])
+  add(groups.at(-1))
+  add(groups.find(group => group.some(entry => entry.trigger)))
+  const judgments = groups.filter(withKind('judgment'))
+  for (const group of judgments) add(group)
+  for (const kind of ['operation', 'clue', 'door', 'video', 'qc', 'app_order', 'order_form',
+    'disposition', 'acquisition', 'instrument', 'environment', 'alarm_push']) {
+    add(groups.findLast(withKind(kind)))
+  }
+  for (let index = groups.length - 1; index >= 0 && keep.size < MAX_GROUPS; index -= 1) add(groups[index])
+  const visible = groups.filter(group => keep.has(group)).flat()
+  // 中间省略了组之后，间隔要按实际相邻的两组重算
+  let until = null
+  for (const entry of visible) {
+    if (entry.groupStart) {
+      if (until !== null) entry.gap = entry.at - until >= GAP_SPAN
+      until = entry.at
+    }
+    until = Math.max(until, entry.end ?? entry.at)
+  }
+  return { entries: visible, omitted: groups.length - keep.size }
+}
+
+// 等级与数据影响的强调色：只认取值本身。
+export const levelTone = level => (/^P\s*1$/i.test(level) ? 'p1' : /^P\s*2$/i.test(level) ? 'p2' : /^P\s*3$/i.test(level) ? 'p3' : '')
+export const impactTone = impact => (!impact ? '' : /无数据影响/.test(impact) ? 'none' : /待/.test(impact) ? 'pending' : 'has')
+
+const untilLabel = (end, start) => {
+  if (!end) return ''
+  const text = stamp(end)
+  return `至 ${text.slice(0, 5) === stamp(start).slice(0, 5) ? text.slice(6) : text}`
 }
 
 function fieldsOf(review) {
@@ -326,15 +435,15 @@ function conclusionOf({ event, review, narrative, identities }) {
   const diagnosisNote = compact(structured.diagnosis_note || event?.ai_diagnosis_note)
   const summaryRaw = compact(review?.summary) || diagnosisNote || compact(event?.ai_judgment?.final_response)
     || workOrderContent || compact(narrative?.conclusion)
-  const summary = sanitizeText(summaryRaw, identities, 180)
+  const summary = sanitizeText(summaryRaw, identities)
   const actions = (Array.isArray(review?.actions) ? review.actions : [])
     .concat(Array.isArray(structured.disposal_suggestions) ? structured.disposal_suggestions : [])
-    .map(item => sanitizeText(item, identities, 80)).filter(Boolean)
-  const comment = sanitizeText(review?.comment || structured.manual_review_suggestion, identities, 132)
+    .map(item => sanitizeText(item, identities)).filter(Boolean)
+  const comment = sanitizeText(review?.comment || structured.manual_review_suggestion, identities)
   const situation = sanitizeText(
-    onset?.value || workOrderContent || diagnosisNote || summaryRaw || alarm?.value, identities, 150)
-  const reason = sanitizeText(cause?.value, identities, 132)
-  const action = sanitizeText(actions.join('；') || comment || firstField(fields, [], /建议/)?.value, identities, 132)
+    onset?.value || workOrderContent || diagnosisNote || summaryRaw || alarm?.value, identities)
+  const reason = sanitizeText(cause?.value, identities)
+  const action = sanitizeText(actions.join('；') || comment || firstField(fields, [], /建议/)?.value, identities)
   const items = []
   const push = (label, text) => {
     if (!text) return
@@ -357,7 +466,7 @@ function metaOf(event, window) {
     : ''
   const level = compact(event?.manual_final_level || event?.ai_suggested_level)
   const impact = compact(event?.ai_data_impact)
-  return { type, period, level, impact }
+  return { type, period, level, impact, levelTone: levelTone(level), impactTone: impactTone(impact) }
 }
 
 export function pushView({ event = {}, review = null, evidencePackage = null } = {}) {
@@ -388,10 +497,11 @@ export function pushView({ event = {}, review = null, evidencePackage = null } =
   const tracks = [...main].sort((left, right) =>
     (targetOrder.get(left.code) ?? targets.length) - (targetOrder.get(right.code) ?? targets.length))
   const identities = identitySet([...events, ...nodes])
-  const timeline = pushRows(events.map(node => ({ ...node, note: narrative.byNode[node.id]?.text })), { identities })
+  const rows = pushRows(events.map(node => ({ ...node, note: narrative.byNode[node.id]?.text })), { identities })
   const conclusion = conclusionOf({ event, review, narrative, identities })
   return {
-    ...timeline,
+    rows,
+    ...selectEntries(bundleRows(rows)),
     summary: conclusion.summary,
     conclusion: conclusion.items,
     meta: metaOf(event, window),
