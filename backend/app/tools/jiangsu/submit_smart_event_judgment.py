@@ -8,11 +8,14 @@ from __future__ import annotations
 import asyncio
 from contextlib import contextmanager
 from contextvars import ContextVar
+from copy import deepcopy
 from datetime import datetime
-from typing import Literal
+from types import UnionType
+from typing import Annotated, Literal, Union, get_args, get_origin
 
 import structlog
-from pydantic import Field, model_validator
+from annotated_types import MaxLen
+from pydantic import BaseModel, Field, ValidationError, model_validator
 
 from app.scheduled_tasks.models.event import TaskEvent
 from app.scheduled_tasks.models.execution import ExecutionStatus
@@ -32,13 +35,17 @@ ANALYSIS_HINT = "、".join(key for key, _ in rules.ANALYSIS_KEYS)
 
 class Narrative(task_review.ReviewModel):
     onset: datetime | None = Field(
-        default=None, description="异常开始：本站小时数据首个明显偏离背景水平的整点，本地时间；判定不了不填")
+        default=None,
+        description="异常开始：本站小时数据首个明显偏离背景水平的整点，本地时间；判定不了不填（填到非整点时系统向下取整到小时）")
     recovered: datetime | None = Field(
-        default=None, description="数据恢复：指标回到事件前水平的整点，本地时间；截至证据末尾仍未恢复不填")
+        default=None,
+        description="数据恢复：指标回到事件前水平的整点，本地时间；截至证据末尾仍未恢复不填（填到非整点时系统向下取整到小时）")
     onset_note: str = Field(default="", max_length=120, description="异常开始的解读，写事实与依据；没有更具体的事实时留空")
     recovered_note: str = Field(default="", max_length=120, description="数据恢复的解读，写事实与依据；没有更具体的事实时留空")
     alarm: str = Field(min_length=1, max_length=300, description="告警与数据：各条线索告警与数据异常是否对得上、有无缺报或误报")
-    cause: str = Field(min_length=1, max_length=400, description="成因判断：最可能的原因及关键依据，一两句话")
+    cause: str = Field(
+        min_length=1, max_length=150,
+        description="成因判断：一两句话写最可能的原因与关键依据，不逐条罗列证据、不复述结论；运维人员只看要点")
     impact: str = Field(min_length=1, max_length=300, description="数据影响：受影响污染物与时段，是否波及区域")
 
 
@@ -68,8 +75,8 @@ class SmartEventJudgment(task_review.ReviewModel):
     summary: str = Field(
         min_length=1, max_length=300, description="一句话结论：研判结论 + 数据影响 + 核心原因，供列表与首屏阅读")
     advice: str = Field(
-        min_length=1, max_length=600,
-        description="人工复核建议，一段话写研判结果、处置意见和核心依据，不预判系统等级")
+        min_length=1, max_length=300,
+        description="人工复核建议：两三句话写研判结果、处置方向与最关键依据，不复述过程、不逐条展开，不预判系统等级")
     work_order_content: str = Field(
         min_length=1, max_length=120,
         description=(
@@ -80,7 +87,9 @@ class SmartEventJudgment(task_review.ReviewModel):
     analysis: Analysis | None = Field(
         default=None, description="有数据影响时必填的四段分析；无数据影响时不填，核验过程写进 checks")
     checks: list[Check] = Field(min_length=1, max_length=12, description="核验记录：每项一句话事实与判断")
-    actions: list[str] = Field(default_factory=list, max_length=5, description="给人的处置建议，不写约束性声明")
+    actions: list[Annotated[str, MaxLen(80)]] = Field(
+        default_factory=list, max_length=5,
+        description="给人的处置建议：每条一句话、不超过 80 字，至多 5 条，不写约束性声明")
     history_comparison: str | None = Field(default=None, max_length=300, description="与历史案例的对照结论；没有就不填")
     same_cause: Literal["true", "false", "待确认"] | None = Field(
         default=None, description="仅增量研判填写：新增线索与上一轮事件是否同一原因")
@@ -138,12 +147,7 @@ def _round_problems(judgment: SmartEventJudgment, smart_event: dict, continuity:
         return ["事件上下文缺少有效的事件发生时间，无法核对事件自然日"]
     onset, recovered = judgment.narrative.onset, judgment.narrative.recovered
     for name, when in (("onset", onset), ("recovered", recovered)):
-        if when is None:
-            continue
-        local = rules.local_time(when)
-        if local.minute or local.second or local.microsecond:
-            problems.append(f"narrative.{name} 必须取整到小时，当前为 {when.isoformat()}")
-        elif day is not None and local.date() != day.date():
+        if when is not None and day is not None and rules.local_time(when).date() != day.date():
             problems.append(f"narrative.{name} 必须落在事件自然日 {day.date().isoformat()} 内，当前为 {when.isoformat()}")
     if onset is not None and recovered is not None and rules.local_time(recovered) <= rules.local_time(onset):
         problems.append("narrative.recovered 必须晚于 narrative.onset；数据未恢复时不要填 recovered")
@@ -151,6 +155,107 @@ def _round_problems(judgment: SmartEventJudgment, smart_event: dict, continuity:
         if judgment.same_cause is None or not judgment.continuity_basis:
             problems.append("增量研判必须填写 same_cause 与 continuity_basis，判断新增线索与上一轮是否同一原因")
     return problems
+
+
+def normalize_narrative_times(judgment: SmartEventJudgment) -> tuple[SmartEventJudgment, list[str]]:
+    """脉络时刻取整到小时是无歧义的格式要求：由代码归一化并回执告知，不占模型的纠错轮次。
+
+    2026-12-26 实测：模型照抄线索时刻 ``02:45:06`` 被拒后工具即停，一次研判因此没有交付。
+    """
+    notes = []
+    for name in ("onset", "recovered"):
+        when = getattr(judgment.narrative, name)
+        if when is not None and (when.minute or when.second or when.microsecond):
+            floored = when.replace(minute=0, second=0, microsecond=0)
+            setattr(judgment.narrative, name, floored)
+            notes.append(f"narrative.{name} 已由系统取整到小时：{when.isoformat()} → {floored.isoformat()}")
+    return judgment, notes
+
+
+def _plain(annotation):
+    if get_origin(annotation) in (Union, UnionType):
+        args = [arg for arg in get_args(annotation) if arg is not type(None)]
+        if len(args) == 1:
+            return args[0]
+    return annotation
+
+
+def _unannotated(annotation):
+    """剥掉 Annotated 包装（Annotated[str, MaxLen(80)] → str），供条目类型与约束判断用。"""
+    while getattr(annotation, "__metadata__", None):
+        annotation = get_args(annotation)[0]
+    return annotation
+
+
+def _label(path: tuple) -> str:
+    text = "".join(f"[{part}]" if type(part) is int else f".{part}" for part in path).lstrip(".")
+    return f"工单内容 {text}" if text == "work_order_content" else text
+
+
+def _clip_text(text: str, limit: int) -> str:
+    """在上限内按句读收尾：先找句末标点，其次分号、逗号，都没有才硬切；分句标点不留在句尾。"""
+    head = text[:limit]
+    for marks in ("。！？", "；;", "，,、"):
+        cut = max(head.rfind(mark) for mark in marks)
+        if cut >= limit // 2:
+            return head[:cut + 1] if marks == "。！？" else head[:cut].rstrip()
+    return head.rstrip()
+
+
+def _fit_to_limits(model: type[BaseModel], data: dict, path: tuple = (), notes=None, candidates=None):
+    """按字段声明的上限裁出一份候选副本，并记下每处超限；模型原稿不改。
+
+    模型数不准字数：只告诉它“当前 141 字、上限 120 字”，它会一轮轮盲缩
+    （2026-12-26 实测连拒 8 次 141→122，或 126 字原样重提 7 次后熔断）。候选由代码量好，
+    模型照抄即可；超限不替模型截断，候选经模型确认后才落库。
+    """
+    notes = [] if notes is None else notes
+    candidates = {} if candidates is None else candidates
+    fitted = deepcopy(data)
+
+    def walk(model, data, path):
+        for name, field in model.model_fields.items():
+            if name not in data or data[name] is None:
+                continue
+            annotation = _plain(field.annotation)
+            limit = next((item.max_length for item in field.metadata if isinstance(item, MaxLen)), None)
+            loc = path + (name,)
+            value = data[name]
+            if isinstance(annotation, type) and issubclass(annotation, BaseModel) and isinstance(value, dict):
+                walk(annotation, value, loc)
+            elif get_origin(annotation) is list and isinstance(value, list):
+                item_type = _plain(get_args(annotation)[0])
+                if isinstance(item_type, type) and issubclass(item_type, BaseModel):
+                    for index, item in enumerate(value):
+                        if isinstance(item, dict):
+                            walk(item_type, item, loc + (index,))
+                if limit is not None and len(value) > limit:
+                    notes.append(f"{_label(loc)}：当前 {len(value)} 项，超过上限 {limit} 项，可直接沿用前 {limit} 项")
+                    candidates[".".join(str(part) for part in loc)] = value[:limit]
+                    data[name] = value[:limit]
+                # list[str] 单条上限（如 actions 每条 ≤80 字）：逐条量好候选，回执与 str 字段同一口径。
+                raw_item = get_args(annotation)[0]
+                item_type = _plain(_unannotated(raw_item))
+                item_limit = next((meta.max_length for meta in getattr(raw_item, "__metadata__", ())
+                                   if getattr(meta, "max_length", None) is not None), None) if item_type is str else None
+                if item_limit is not None:
+                    for index, item in enumerate(value):
+                        if isinstance(item, str) and len(item) > item_limit:
+                            clipped = _clip_text(item, item_limit)
+                            item_loc = loc + (index,)
+                            notes.append(f"{_label(item_loc)}：当前 {len(item)} 字，超过单条上限 {item_limit} 字。"
+                                         f"可直接沿用（{len(clipped)} 字）：「{clipped}」")
+                            candidates[".".join(str(part) for part in item_loc)] = clipped
+                            value[index] = clipped
+            elif annotation is str and isinstance(value, str) and limit is not None and len(value) > limit:
+                candidate = _clip_text(value, limit)
+                notes.append(f"{_label(loc)}：当前 {len(value)} 字，超过上限 {limit} 字。"
+                             f"可直接沿用（{len(candidate)} 字）：「{candidate}」")
+                candidates[".".join(str(part) for part in loc)] = candidate
+                data[name] = candidate
+
+    walk(model, fitted, path)
+    return fitted, notes, candidates
 
 
 def _onsite_review_problem(payload: dict, judgment: SmartEventJudgment) -> str | None:
@@ -167,7 +272,8 @@ def _onsite_review_problem(payload: dict, judgment: SmartEventJudgment) -> str |
         return ("本轮锁定的在场与工单证据包不可读取，无法完成提交复核。请先重取本轮证据；"
                 "仍不可用时选择待定结论并提交人工补证，onsite_om_note 可补充说明。")
     return presence.review_problem(alignment, event_type=judgment.event_type,
-                                   compliance=judgment.compliance_explanation_result)
+                                   compliance=judgment.compliance_explanation_result,
+                                   note=judgment.onsite_om_note)
 
 
 def _build_submission(judgment: SmartEventJudgment, *, event_id: str, execution_event_id: str, site_name: str,
@@ -229,7 +335,8 @@ def _build_submission(judgment: SmartEventJudgment, *, event_id: str, execution_
     return submission, level, level_basis, ignored
 
 
-def _persist_judgment(judgment: SmartEventJudgment, context) -> dict:
+def _check_round(judgment: SmartEventJudgment, context) -> tuple[TaskEvent, dict | None]:
+    """落库前与事件上下文有关的全部校验：模型可改的问题合并成一条回执，一轮改完。"""
     event, execution = _execution_event(context)
     attributes = event.attributes
     payload = event.payload if isinstance(event.payload, dict) else {}
@@ -251,11 +358,21 @@ def _persist_judgment(judgment: SmartEventJudgment, context) -> dict:
         raise ValueError("本轮研判已取消、归档或被更新的一次派发取代，结果不再保存")
     continuity = payload.get("continuity_context") or None
     problems = _round_problems(judgment, smart_event, continuity)
-    if problems:
-        raise ValueError("；".join(problems))
     onsite_problem = _onsite_review_problem(payload, judgment)
     if onsite_problem:
-        raise ValueError(onsite_problem)
+        problems.append(onsite_problem)
+    if problems:
+        raise ValueError("；".join(problems))
+    return event, continuity
+
+
+def _persist_judgment(judgment: SmartEventJudgment, context) -> dict:
+    """已通过全部校验的研判落库。"""
+    event, continuity = _check_round(judgment, context)
+    attributes = event.attributes
+    payload = event.payload if isinstance(event.payload, dict) else {}
+    smart_event = payload.get("smart_event") if isinstance(payload.get("smart_event"), dict) else {}
+    event_id = attributes.get("smart_event_id")
     submission, level, level_basis, ignored = _build_submission(
         judgment, event_id=event_id, execution_event_id=event.event_id,
         site_name=str(attributes.get("site_name") or smart_event.get("site_name") or ""), continuity=continuity)
@@ -304,11 +421,24 @@ class SubmitSmartEventJudgmentTool(LLMTool):
         )
 
     async def execute(self, context=None, data_context_manager=None, **kwargs):
+        fitted, overlong, candidates = _fit_to_limits(SmartEventJudgment, kwargs)
         try:
-            judgment = SmartEventJudgment.model_validate(kwargs)
+            # 用裁到上限内的副本走完全部校验：超长不掩盖其它问题，模型一轮改完。
+            judgment = SmartEventJudgment.model_validate(fitted)
+            judgment, adjusted = normalize_narrative_times(judgment)
+            await asyncio.to_thread(_check_round, judgment, context)
+        except ValueError as exc:
+            detail = _error_text(exc) if isinstance(exc, ValidationError) else str(exc)
+            return {"success": False, "status": "failed", "summary": "；".join([*overlong, detail]),
+                    "data": {"candidates": candidates}}
+        if overlong:
+            # 超限不替模型截断：候选已量好字数，模型确认后重提；此处没有记录落库。
+            return {"success": False, "status": "failed", "summary": "；".join(overlong),
+                    "data": {"candidates": candidates}}
+        try:
             result = await asyncio.to_thread(_persist_judgment, judgment, context)
         except ValueError as exc:
-            return {"success": False, "status": "failed", "summary": _error_text(exc)}
+            return {"success": False, "status": "failed", "summary": str(exc)}
         record = result["record"]
         return {
             "success": True, "status": record["status"],
@@ -318,36 +448,22 @@ class SubmitSmartEventJudgmentTool(LLMTool):
             "data": {
                 "review_id": record["review_id"], "version": record["version"],
                 "suggested_level": result["level"], "level_basis": result["level_basis"],
-                "ignored": result["ignored"],
+                "ignored": result["ignored"], "adjusted": adjusted,
             },
         }
 
 
 def _error_text(exc: ValueError) -> str:
-    """校验错误压成一行中文回执：写明哪个字段、当前多少、限多少，模型下一步照着改。
-
-    长度超限不自动截断（保持 120 字上限），只把事实说清：2026-12-25 实测只回英文的
-    “String should have at most 120 characters”时模型只能盲缩，139→131→124 连续三次被拒。
-    """
-    from pydantic import ValidationError
-
+    """Pydantic 校验错误压成一行中文回执：写明哪个字段差多少。长度超限由 ``_fit_to_limits`` 给候选。"""
     if not isinstance(exc, ValidationError):
         return str(exc)
     parts = []
     for item in exc.errors():
         field = ".".join(str(part) for part in item["loc"])
-        value = item.get("input")
-        context = item.get("ctx") if isinstance(item.get("ctx"), dict) else {}
-        label = f"工单内容 {field}" if field == "work_order_content" else field
-        if item.get("type") in {"string_too_long", "too_long"} and isinstance(value, (str, list)):
-            limit = context.get("max_length")
+        value, context = item.get("input"), item.get("ctx") if isinstance(item.get("ctx"), dict) else {}
+        if item.get("type") in {"string_too_short", "too_short"} and isinstance(value, (str, list)):
             unit = "字" if isinstance(value, str) else "项"
-            parts.append(f"{label}：当前 {len(value)} {unit}，超过上限 {limit} {unit}，"
-                         f"请删减到 {limit} {unit}以内后重新提交（只改这一项，其余字段原样保留）")
-        elif item.get("type") in {"string_too_short", "too_short"} and isinstance(value, (str, list)):
-            limit = context.get("min_length")
-            unit = "字" if isinstance(value, str) else "项"
-            parts.append(f"{label}：当前 {len(value)} {unit}，至少要有 {limit} {unit}")
+            parts.append(f"{field}：当前 {len(value)} {unit}，至少要有 {context.get('min_length')} {unit}")
         else:
-            parts.append(f"{label}: {item['msg']}")
+            parts.append(f"{field}: {item['msg']}")
     return "；".join(parts)

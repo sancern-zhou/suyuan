@@ -92,10 +92,21 @@ def test_round_checks_beijing_natural_day_and_continuity():
     assert "same_cause" in tool._round_problems(model, event, {"mode": "incremental"})[0]
     model.narrative.onset = datetime.fromisoformat("2026-12-10T16:00:00+00:00")
     assert not tool._round_problems(model, event, None)
-    model.narrative.recovered = datetime.fromisoformat("2026-12-11T00:30:00+08:00")
-    assert "整到小时" in tool._round_problems(model, event, None)[0]
-    model.narrative.recovered = datetime.fromisoformat("2026-12-12T00:00:00+08:00")
+    model.narrative.recovered = datetime.fromisoformat("2026-12-12T00:30:00+08:00")
     assert "自然日" in tool._round_problems(model, event, None)[0]
+
+
+def test_narrative_times_are_floored_by_code():
+    """取整到小时是无歧义的格式要求：代码归一化并说明，不再占用模型的纠错轮次。"""
+    model = tool.SmartEventJudgment.model_validate(judgment(narrative={
+        "alarm": "a", "cause": "b", "impact": "c", "onset": "2026-12-11T01:45:06",
+        "recovered": "2026-12-11T03:59:59.999"}))
+    model, notes = tool.normalize_narrative_times(model)
+    assert model.narrative.onset == datetime(2026, 12, 11, 1)
+    assert model.narrative.recovered == datetime(2026, 12, 11, 3)
+    assert notes == ["narrative.onset 已由系统取整到小时：2026-12-11T01:45:06 → 2026-12-11T01:00:00",
+                     "narrative.recovered 已由系统取整到小时：2026-12-11T03:59:59.999000 → 2026-12-11T03:00:00"]
+    assert tool.normalize_narrative_times(model)[1] == []
 
 
 @pytest.fixture
@@ -127,20 +138,78 @@ def running(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_overlong_work_order_content_gets_actionable_receipt(running):
-    """超限不自动截断（保持 120 字上限）：回执写明字段、当前字数与上限，模型照着删；没有记录落库。"""
+async def test_overlong_fields_get_measured_candidates_without_persisting(running):
+    """超限不替模型截断：回执给出量好字数的候选，模型确认后重提；此处没有记录落库。
+
+    2026-12-26 实测：只报“当前 141 字、上限 120 字”时模型一轮轮盲缩（141→122 连拒 8 次），
+    它数不准字数；候选由代码量好，照抄即可。
+    """
     context, *_ = running
+    text = "现象：采样压力持续偏低；影响：小时数据完整；可能原因：采样管路堵塞。" * 5
     result = await tool.SubmitSmartEventJudgmentTool().execute(
-        context=context, **judgment(work_order_content="字" * 139))
+        context=context, **judgment(work_order_content=text, actions=["建议"] * 6))
     assert result["success"] is False and result["status"] == "failed"
-    assert result["summary"] == ("工单内容 work_order_content：当前 139 字，超过上限 120 字，"
-                                 "请删减到 120 字以内后重新提交（只改这一项，其余字段原样保留）")
+    candidate = result["data"]["candidates"]["work_order_content"]
+    # 候选在上限内按句读收尾：保留三个完整句子，不在句中硬切
+    assert len(text) == 170 and candidate == text[:102]
+    assert result["summary"].startswith(
+        f"工单内容 work_order_content：当前 {len(text)} 字，超过上限 120 字。"
+        f"可直接沿用（{len(candidate)} 字）：「{candidate}」")
+    assert "actions：当前 6 项，超过上限 5 项，可直接沿用前 5 项" in result["summary"]
+    assert result["data"]["candidates"]["actions"] == ["建议"] * 5
     assert task_review.list_reviews(pending_only=False) == []
-    # 非 Pydantic 校验错误原样返回；列表超限按“项”计
+    # 非 Pydantic 校验错误原样返回
     assert tool._error_text(ValueError("本轮已提交")) == "本轮已提交"
     with pytest.raises(ValidationError) as caught:
-        tool.SmartEventJudgment.model_validate(judgment(actions=["建议"] * 6))
-    assert tool._error_text(caught.value) == "actions：当前 6 项，超过上限 5 项，请删减到 5 项以内后重新提交（只改这一项，其余字段原样保留）"
+        tool.SmartEventJudgment.model_validate(judgment(summary=""))
+    assert tool._error_text(caught.value) == "summary：当前 0 字，至少要有 1 字"
+
+
+@pytest.mark.asyncio
+async def test_overlong_does_not_mask_other_problems(running):
+    """校验一次报全：超长与自然日等问题在同一条回执里，模型一轮改完。"""
+    context, *_ = running
+    result = await tool.SubmitSmartEventJudgmentTool().execute(
+        context=context, **judgment(work_order_content="字" * 139, advice="字" * 660,
+                                   narrative={"alarm": "a", "cause": "b", "impact": "c",
+                                              "onset": "2026-12-12T01:00:00"}))
+    assert result["success"] is False
+    notes = result["summary"].split("；")
+    assert "工单内容 work_order_content：当前 139 字，超过上限 120 字。可直接沿用（120 字）：「" + "字" * 120 + "」" in notes
+    assert notes[-1] == "narrative.onset 必须落在事件自然日 2026-12-11 内，当前为 2026-12-12T01:00:00"
+    assert any(note.startswith("advice：当前 660 字，超过上限 300 字。可直接沿用（300 字）") for note in notes)
+    assert task_review.list_reviews(pending_only=False) == []
+
+
+@pytest.mark.asyncio
+async def test_cause_and_action_item_limits_get_candidates(running):
+    """cause 收紧到 150 字、actions 单条上限 80 字：超限时逐条量好候选，不落库。"""
+    context, *_ = running
+    result = await tool.SubmitSmartEventJudgmentTool().execute(
+        context=context, **judgment(narrative={"alarm": "a", "cause": "字" * 160, "impact": "c"},
+                                    actions=["短建议", "字" * 95]))
+    assert result["success"] is False
+    notes = result["summary"].split("；")
+    assert any(note.startswith("narrative.cause：当前 160 字，超过上限 150 字。可直接沿用（150 字）") for note in notes)
+    assert any(note.startswith("actions[1]：当前 95 字，超过单条上限 80 字。可直接沿用（80 字）") for note in notes)
+    assert result["data"]["candidates"]["narrative.cause"] == "字" * 150
+    assert result["data"]["candidates"]["actions.1"] == "字" * 80
+    assert task_review.list_reviews(pending_only=False) == []
+
+
+@pytest.mark.asyncio
+async def test_non_hour_narrative_times_are_normalized_on_success(running):
+    """照抄线索时刻（带分秒）不再被拒：落库的是取整后的整点，回执告知做了什么。"""
+    context, *_ = running
+    result = await tool.SubmitSmartEventJudgmentTool().execute(
+        context=context, **judgment(narrative={"alarm": "a", "cause": "b", "impact": "c",
+                                              "onset": "2026-12-11T01:45:06"}))
+    assert result["success"], result
+    assert result["data"]["adjusted"] == [
+        "narrative.onset 已由系统取整到小时：2026-12-11T01:45:06 → 2026-12-11T01:00:00"]
+    record = task_review.load_review(result["data"]["review_id"])
+    stored = task_review.ReviewSubmission.model_validate(record["submission"])
+    assert "event_onset@2026-12-11T01:00:00" in {field.key for section in stored.sections for field in section.fields}
 
 
 @pytest.mark.asyncio
@@ -247,6 +316,23 @@ async def test_conclusion_contradicting_onsite_alignment_needs_explicit_review(r
         assert result["success"] is False, result
         assert "在场与工单对齐" in result["summary"] and "onsite_om_note" in result["summary"]
     assert task_review.list_reviews(pending_only=False) == []
+
+
+@pytest.mark.asyncio
+async def test_cannot_explain_with_nearby_presence_needs_stated_reason(running, tmp_path):
+    """命中在场时「不能解释」要写明独立依据：代码只要求写明，依据是否成立留给人工复核。
+
+    2026-12-26 评审：此前只拦「无合规记录」，模型改以「无作业记录」为由填不能解释过关。
+    """
+    context = _pin_evidence_package(running, tmp_path)
+    submit = tool.SubmitSmartEventJudgmentTool()
+    rejected = await submit.execute(context=context, **judgment(compliance_explanation_result="不能解释"))
+    assert rejected["success"] is False, rejected
+    assert "onsite_om_note 写明依据" in rejected["summary"] and "部分解释" in rejected["summary"]
+    result = await submit.execute(context=context, **judgment(
+        compliance_explanation_result="不能解释",
+        onsite_om_note="进站记录在触发后 8 小时，属处置行为，与参数越限无因果。"))
+    assert result["success"], result
 
 
 @pytest.mark.asyncio

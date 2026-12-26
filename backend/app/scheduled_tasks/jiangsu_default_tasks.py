@@ -97,6 +97,9 @@ def _smart_event_task_prompt() -> str:
         "不得把超限或取数失败直接当成数据影响。建议等级与 AI 建议由系统按定级表推导，你只判断事实。"
         "提交时一并生成待派发工单的工单内容（work_order_content）：一段面向现场运维的完整文字，"
         "涵盖现象、影响和可能原因，只概括关键现象，不超过 120 字（按字符计，标点也算）。"
+        "结论文字要短，运维人员在手机上快速看：成因判断一两句话（不超过 150 字），"
+        "处置建议至多 5 条且每条一句话（不超过 80 字），人工复核建议两三句话（不超过 300 字），"
+        "不逐条罗列证据、不复述核验过程。"
         "所有结论（含 P3 和待确认）均须提交；提交后用两至三句话报告结论，最终回复不参与系统回填。"
         "跨事件案例仅用于查漏和比较差异，结论必须由本事件证据支持，不得自动关闭告警、派单、归档、修改数据或控制设备。"
     )
@@ -128,6 +131,8 @@ def build_jiangsu_smart_event_task(event_type_dictionary: list[str] | None = Non
         review_subject_attribute="smart_event_id",
         allow_archived_review_reopen=False,
         knowledge_base_binding="station_fault_diagnosis",
+        # 2026-12-26 用户决定：研判任务开启思考（pro 挡保持思考；flash 挡关闭，见 llm_thinking_policy）。
+        model_tier="pro",
         # 按业务事件检索案例，执行摘要及其派生记忆不参与研判。
         history_learning={"enabled": False, "active_retrieval_enabled": False},
         # 业务记忆只从本任务的合格业务事件归纳；模式（off/shadow/active）由部署选择，默认 off。
