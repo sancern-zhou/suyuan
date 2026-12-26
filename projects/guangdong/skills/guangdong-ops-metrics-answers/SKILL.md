@@ -1,13 +1,15 @@
 ---
 name: guangdong-ops-metrics-answers
-description: 用语义层受限聚合回答广东工单、告警、巡检、设备与绩效指标问题，包括口径声明、成员选择、分组过滤和结果交付；工单审核历次识别了多少问题等审核产出指标也在这里（查定时任务结果层）。
+description: 用语义层受限聚合回答广东工单、告警、巡检、设备与绩效指标问题，包括口径声明、成员选择、分组过滤和结果交付；例行工单审核成效（审核工单/疑似异常工单/问题线索/覆盖率，累计与按月）用确定性汇总工具与 RoutineAuditEffectiveness 语义 Cube 查询。
 plugin: guangdong_ops_metrics
 required_tools:
   - query_guangdong_ops_metrics
+  - query_guangdong_routine_audit_effectiveness
 aliases:
   - 工单完成率
   - 运维指标统计
   - 工单审核问题数
+  - 审核成效
 ---
 
 # 广东运维指标问答
@@ -21,17 +23,15 @@ aliases:
 5. 数据窗口是今年窗口加持续增量，窗口前的历史不可查；实时在办状态不属于本工具。每次答复带上返回的 `data_as_of`、质量状态和适用范围；质量状态为降级或阻断时，先说明再引用数字。
 6. 结果超过 24 行会给出完整数据的 `file_path`，可据此交付或用 `execute_echarts_python`（对话交互图）/`execute_python`（静态报告图）画图，以本轮可用工具为准；图里写清指标口径与时段。例行或故障工单审核、跨域风险核验属于专业任务：单域审核委派 `ops`，需要独立证据分支或先后依赖时才组织 DAG。
 
-## 审核产出指标：查定时任务结果层，不在语义层
+## 审核成效指标：例行工单用确定性汇总，语义 Cube 提供批次口径
 
-“审核共识别多少条问题”“各月/各批次问题数”问的是**审核任务跑出来的结果**，不是工单源系统指标，`query_guangdong_ops_metrics` 查不到。上面第 6 条说的是去执行一次审核；这里是读取已有审核的产出。
+“例行工单审核审了多少单、疑似异常多少单、识别多少条问题线索、覆盖率多少、按月多少”直接调用确定性汇总工具 `query_guangdong_routine_audit_effectiveness`（参数：`start_date`/`end_date` 按审核窗口起始日期过滤，`granularity=cumulative|monthly`，`audit_line=all|regular|sup`）。它读取 `scheduled_task_results.metrics.ops_audit_run_rules` 并确定性执行下列口径，结果直接可引用，**不要自己再取原始 metrics 手算或读问题清单重算**。
 
-用 `query_scheduled_task_results(task_id=..., compact=true)` 取每条执行记录的 `metrics.ops_audit_run_rules`，直接对这些数计算。不要取回结论正文逐条数，也不要去读问题清单或报告文件重算——结论首行写的“线索数”和报告口径不是同一个数。
-
-**`metrics` 就是权威口径，取到即算完。** 这些数由审核工具在产出报告的同一步写入，与当时那份报告一一对应；`memory/ops/audit/ledger/metrics_history.jsonl`、`MEMORY.md`、`*_rule_summary.json`、问题清单文件都只是过程留痕或明细，口径各不相同，拿来和 `metrics` 对账只会得出互相矛盾的数。不要为“再确认一下”去 grep 源码、翻历史台账、搜文档里的季度口径或逐目录点开执行产物——那既不会更准，也要花掉几十轮。
-
-- **统计什么**：达报告标准、最终列入报告的问题，即 `report_issue_count`。`final_issue_count` 是规则全部命中数，`reportable_issue_count` 是归并前条数，都不能当“识别问题数”报。
-- **统计哪条线**：常规站（主网）`gd_routine_work_order_audit`、组分站 `gd_sup_station_work_order_audit`，分别统计再相加；故障工单审核是另一条线，不并入。
-- **批次怎么分**：按 `audit_window_start` 分组（周一审上上周创建的工单，月末周自动扩展到月末）。
-- **同一批次有多轮怎么去重**：既有整批重跑，也有只审部分单号/运维单位/工单类型的局部复核，后者不代表该批次总数。同一任务内 `order_type_count` 达到该任务最大值的轮次才是整批轮次（常规站 6 类、组分站 2 类）；每个批次只在整批轮次里按 `completed_at` 取最后一轮，再累加 `report_issue_count`。`has_order_code_filter=true` 是指定单号的复核，不计。
-- **时间范围**：`start`/`end` 过滤的是**执行时间**，不是工单创建时间。批次在窗口结束后约两周才执行，用户说“第 4 季度”指工单创建季度时，要把 `start` 提前到季度起点之前，再按 `audit_window_start` 落在季度内挑批次。
-- **答复要交代**：覆盖的窗口区间、各批次明细、`report_ready=false` 的批次（达标准但未出正式报告，仍计入并说明）、`coverage_status` 非 complete 的批次（取数有缺口，数字偏低；为空表示该轮未记录覆盖状态，不代表有缺口）。
+- **统计什么**：审核工单数按有效整批的 `order_count`、疑似异常工单数按 `affected_order_count`，累计/按月按业务键（工单号）去重；识别问题线索数用归并后 `report_issue_count` 求和。`final_issue_count` 是规则全部命中数，`reportable_issue_count` 是归并前条数，都不能当“识别问题线索数”报。
+- **仅例行两线**：常规站 `gd_routine_work_order_audit`（主网六类例行工单）与组分站 `gd_sup_station_work_order_audit`（组分网两类且限 10 家运维单位），可分开或合计；故障工单审核、视觉专项审核、其他项目/用户任务不纳入。工具只在广东部署项目且核实两任务为项目系统公共任务时取数；按真实模型经 `conversation_catalog` 核实执行会话归属为 `system`，无法核实时明确失败或记缺口，不得绕过。
+- **怎么取批次**：排除执行失败；`report_ready` 非明确 true（false/缺失/非法）的记录在排名前排除并记缺口，未就绪的新轮不能覆盖同窗口旧的就绪整批，仅存在未就绪/缺字段记录时返回零行 + 缺口（不是 0 单或完整）。同一任务线×同一审核窗口只在有效整批（`report_ready=true`、完整工单类型数且无单号过滤）中按 `completed_at` 取最后一轮，局部复查（类型子集/指定单号）不覆盖整批。
+- **缺口怎么读**：返回 `status=partial` 时必须把 `metadata.gaps` 和 summary 中的缺口说明写进答复。常见缺口：窗口重叠且缺工单明细导致无法按业务键去重（相关数值返回 `null`）；明细缺失（无重叠时保留 metrics 合计但标注未能按业务键核验）；覆盖状态非 complete（`coverage_status` 非空且非 complete 时数字可能偏低；为空不代表有缺口）；`report_not_ready` / `missing_report_ready`（未就绪或缺字段执行不计入，不能报 0 或完整）；`missing_session_owner`（会话归属无法核实）。
+- **覆盖率**：`coverage = 已审工单数 / 同范围独立应审工单数 × 100`，分母来自工单宽表同范围独立统计（状态 Finish/Doing/Wait、不含作废；组分站限 10 家运维单位）；分母缺失或为 0 时覆盖率返回 `null` 且不可计算，必须说明原因，不能报 0%。
+- **状态区分**：`empty` 是当前条件匹配 0 个有效整批（零行）；`success` 可以包含统计值为 0 的有效行（零值）；`partial` 表示已返回可用结果但存在上述缺口；`failed` 表示参数无效或数据源失败、未得到结果。`start_date`/`end_date` 过滤的是审核窗口起始日期（工单创建时间下界），不是执行时间。
+- **语义 Cube（批次口径）**：需要按审核线/月份/窗口/覆盖状态等维度直接聚合时，可用 `query_guangdong_ops_metrics` 查 `RoutineAuditEffectiveness`（先 `describe_cube='RoutineAuditEffectiveness'`）。它由 `scheduled_task_results.metrics.ops_audit_run_rules` 按同一整批规则物化（仅 `report_ready=true`，会话归属经 `conversation_catalog.owner_user_id='system'` 核实；源表无 project_id/owner_user_id 列，项目隔离依赖广东专属 mart schema 与项目任务 ID），一行=一个有效整批；`identifiedIssueCount`=归并后报告问题数，`coverageRate` 分母为 0/NULL 时不可计算，`overlapGap=true` 的批次需要按业务键去重，严格累计/缺口解释优先用上面的确定性汇总工具。
+- 需要查看逐次执行的原始 `metrics`（例如排障、核对被排除的局部复查或失败明细）才用 `query_scheduled_task_results(task_id=..., compact=true)`；不要用它替代上述汇总口径重算。

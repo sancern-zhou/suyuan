@@ -220,3 +220,63 @@ cubes:
         denominator: qc_number
         null_policy: denominator_zero
         time_basis: performanceMonth
+  RoutineAuditEffectiveness:
+    dataset: mart_routine_audit_effectiveness
+    grain: 一行 = 一个有效审核整批（广东两条例行审核任务线×审核窗口取最后有效整批）
+    applicability: 广东常规站（gd_routine_work_order_audit，六类例行工单）与组分站（gd_sup_station_work_order_audit，两类且限10家运维单位）的例行工单周审核成效；不含故障工单审核、视觉专项审核与其他项目/用户任务
+    source_window: 由 scheduled_task_results.metrics.ops_audit_run_rules 按 dbt tag:frequent 每小时重建（仅执行状态 success、report_ready 明确 true 且窗口完整的记录）
+    freshness_slo: 60分钟
+    limitations:
+      - 同一任务线×同一审核窗口只保留 completed_at 最后有效整批；失败执行、指定单号/工单类型子集的局部复查、report_ready 非明确 true（false/缺失/非法）与指标缺失记录在排名前排除，不进入本表，未就绪新轮不得覆盖同窗口旧就绪整批；若局部复查仅按站点/运维单位缩小范围但工单类型仍齐全，metrics 未携带该类筛选标志，单条指标无法区分，需结合覆盖率/明细核对发现
+      - 真实数据模型 scheduled_task_results 没有 project_id/owner_user_id 列：本表不伪造归属列，项目隔离依据广东专属 guangdong_mart schema 与广东项目 scheduled_tasks 声明的两条项目系统公共任务 ID（种子 owner_user_id=system、workspace_entry 启用公开入口）；用户隔离通过 conversation_catalog.owner_user_id='system' 核实执行会话归属，缺会话登记或非系统归属的记录不进入（fail-closed）；若部署共享会话库或任务归属被改动，Cube 层无法额外核实项目归属，应回到确定性汇总工具核实或视为不可用
+      - 审核工单数与疑似异常工单数在窗口内以 metrics.order_count / affected_order_count 计数；跨窗口业务键（工单号）去重由助手确定性汇总工具按执行明细完成，窗口重叠且缺明细时返回 partial 并明示缺口，不用本表批次合计冒充精确去重累计
+      - 识别问题线索数使用归并后的 report_issue_count 求和，不是 final_issue_count / reportable_issue_count
+      - 覆盖率分母 due_order_count 来自当前 guangdong_mart 工单宽表（状态 Finish/Doing/Wait、不含作废、按创建时间落窗；组分站经 dim_station 运维单位过滤）；非审核时点快照，分母为 0 或缺失时覆盖率不可计算
+      - coverage_status 非 complete 的批次计入但需注明数字可能偏低（空值表示未记录，不单独视为缺口）；若某窗口仅有未就绪或缺 report_ready 记录，本表无有效行（查询 empty），不得解释为审核 0 单或完整覆盖
+      - 审核窗口按工单创建时间（Asia/Shanghai）；日期范围与按月均以 audit_window_start 为基准
+    measures:
+      batchCount:
+        name: 有效审核整批数
+        definition: 通过有效整批筛选（report_ready=true、同任务线×审核窗口最后一轮）的批次数
+        null_policy: not_applicable
+        time_basis: audit_window_start
+      auditedOrderCount:
+        name: 审核工单数
+        definition: 有效整批的 order_count 合计；窗口互不重叠且同任务线无跨线重复时等价于按工单号去重
+        null_policy: not_applicable
+        time_basis: audit_window_start
+      suspectedAbnormalOrderCount:
+        name: 疑似异常工单数
+        definition: 报告问题涉及工单数（affected_order_count）合计；窗口互不重叠时等价于按工单号去重
+        null_policy: not_applicable
+        time_basis: audit_window_start
+      identifiedIssueCount:
+        name: 识别问题线索数
+        definition: 归并后报告问题条目数 report_issue_count 合计（不是 final_issue_count）
+        null_policy: not_applicable
+        time_basis: audit_window_start
+      dueOrderCount:
+        name: 同范围独立应审工单数
+        definition: 审核窗口内同任务线范围（状态 Finish/Doing/Wait，不含作废；常规站六类、组分站两类且限10家运维单位）的独立去重工单数
+        null_policy: denominator_zero
+        time_basis: audit_window_start
+        limitations: 以当前工单宽表计算，属于独立数量口径而非审核时点快照
+      coverageRate:
+        name: 审核覆盖率
+        definition: 审核工单数 / 同范围独立应审工单数 × 100
+        numerator: auditedOrderCount
+        denominator: dueOrderCount
+        null_policy: denominator_zero_as_not_evaluable
+        time_basis: audit_window_start
+        limitations: 独立应审工单数为 0 或缺失时不可计算（返回 NULL，不填 0%）；审核工单数不可准确去重时同样不可计算
+      coverageEvaluableBatchCount:
+        name: 有独立应审分母的批次数
+        definition: due_order_count > 0（可计算覆盖率分母）的批次数
+        null_policy: not_applicable
+        time_basis: audit_window_start
+      overlapGapBatchCount:
+        name: 窗口重叠批次数
+        definition: 与同任务线其他有效批次审核窗口重叠（overlap_gap=true）的批次数
+        null_policy: not_applicable
+        time_basis: audit_window_start
+        limitations: 重叠窗口累计需按业务键去重，缺明细时确定性汇总工具会明示缺口

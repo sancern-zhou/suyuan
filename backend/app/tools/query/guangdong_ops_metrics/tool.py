@@ -101,6 +101,17 @@ ALLOWED_MEMBERS: Dict[str, Dict[str, Tuple[str, ...]]] = {
             "stationName", "stationTypeName", "statusCode",
         ),
     },
+    "RoutineAuditEffectiveness": {
+        "measures": (
+            "auditedOrderCount", "batchCount", "coverageEvaluableBatchCount",
+            "coverageRate", "dueOrderCount", "identifiedIssueCount", "overlapGapBatchCount",
+            "suspectedAbnormalOrderCount",
+        ),
+        "dimensions": (
+            "auditLine", "auditMonth", "auditWindowEnd", "auditWindowStart",
+            "coverageStatus", "lineName", "overlapGap", "reportReady", "taskId",
+        ),
+    },
 }
 
 TIME_DIMENSIONS: Dict[str, Tuple[str, ...]] = {
@@ -110,6 +121,7 @@ TIME_DIMENSIONS: Dict[str, Tuple[str, ...]] = {
     "DeviceLifecycle": ("eventTime",),
     "InspectionTask": ("planDate", "finishDatetime"),
     "Performance": ("contractStartDate",),
+    "RoutineAuditEffectiveness": ("auditWindowStart", "auditWindowEnd"),
 }
 
 # 维度取值字典（代码 → 中文）所在文档，项目相对路径；按需 read_file，不内联。
@@ -136,8 +148,11 @@ class QueryGuangdongOpsMetricsTool(GuangdongQueryMetricsTool):
             "description": (
                 "查询广东运维指标的聚合结果（语义层口径，免写 SQL）：工单量/完成率/超期率/2 小时响应率/"
                 "30 天重复故障率、告警通知量与当前告警站点、巡检任务完成率/超期率/转工单率、"
-                "设备周期检查与启停、站点绩效得分。只开放业务聚合成员，按城市、站点、类型、状态或时间分组；"
+                "设备周期检查与启停、站点绩效得分、例行工单审核成效（RoutineAuditEffectiveness 批次口径）。"
+                "只开放业务聚合成员，按城市、站点、类型、状态或时间分组；"
                 "人员、金额与单据明细不在本工具，需要时委派 gd_ops_data_* 专业节点。"
+                "审核成效精确累计/按月、业务键去重与缺口/覆盖率说明优先用 "
+                "query_guangdong_routine_audit_effectiveness。"
                 f"describe_cube='cubes' 列出可查 Cube({cubes_line})；describe_cube='<Cube名>' 取该 Cube 的"
                 "可查成员、口径与取值字典路径。"
                 "红线：工单量与时效结论必须按 orderType/orderStatus 声明口径（全类型含作废单）；"

@@ -106,6 +106,12 @@ def register_catalogs(registry, context):
     with _loading_tool("query_guangdong_ops_metrics"):
         from app.tools.query.guangdong_ops_metrics.tool import QueryGuangdongOpsMetricsTool
         registry.register(QueryGuangdongOpsMetricsTool(), priority=47)
+    # 广东例行工单审核成效确定性汇总（累计/按月/业务键去重/覆盖率/缺口）。
+    with _loading_tool("query_guangdong_routine_audit_effectiveness"):
+        from app.tools.query.guangdong_audit_effectiveness import (
+            QueryGuangdongAuditEffectivenessTool,
+        )
+        registry.register(QueryGuangdongAuditEffectivenessTool(), priority=47)
 
     # 广东站点目录查询（provider + tool 成对注册进共享站点目录服务，模式同许昌）
     if is_project_tool_enabled(context, "legacy", "guangdong_station_catalog"):

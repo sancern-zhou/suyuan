@@ -1,10 +1,10 @@
 # generated from sync/datasets/*.yaml by gen_tool_contract.py — DO NOT EDIT BY HAND
 # 单一来源: projects/guangdong/data-ops/sync/datasets/*.yaml；漂移检测见 dq_check.py
 # 分层: yaml 带 guide=完整字段说明（高频）；detail: brief + summary=一句话（长尾，describe_table 取列）
-TABLES: mart_work_order_analysis,mart_inspection_task_analysis,mart_alarm_notify_analysis,mart_device_lifecycle_analysis,mart_station_alarm_status,working_orders,working_order_details,wo_commonfile_links,dim_station,dim_device,dim_user,dim_station_user,mart_performance_analysis,opa_performance,opa_stationperformancescore,log_device,pw_task,pw_taskitem,mtc_ordertaskitem,sup_mtc_taskitem,opa_datareceiverate,alm_alarm,alm_home
+TABLES: mart_work_order_analysis,mart_inspection_task_analysis,mart_alarm_notify_analysis,mart_device_lifecycle_analysis,mart_station_alarm_status,working_orders,working_order_details,wo_commonfile_links,dim_station,dim_device,dim_user,dim_station_user,mart_performance_analysis,opa_performance,opa_stationperformancescore,log_device,pw_task,pw_taskitem,mtc_ordertaskitem,sup_mtc_taskitem,opa_datareceiverate,alm_alarm,alm_home,mart_routine_audit_effectiveness
 GUIDE_START
 
-【广东运维工单数据集契约（PostgreSQL，仅下列23张表）】
+【广东运维工单数据集契约（PostgreSQL，仅下列24张表）】
 数据由 data-ops 链路（sync_table.py -> dbt）从运维源库（Operation_SC_GD）按水位同步，非实时；实时状态类问题建议同时用 execute_ops_sql_query 直查源库核对。
 写SQL前先 describe_table('表名') 取该表字段契约（含业务含义与统计口径，支持逗号分隔批量）；契约未覆盖的字段以 describe_table 返回的列名为准。
 中低频表单不在本契约：月检(rf_m_*)/质控(rf_q_*)/半年(rf_hy_*)/年维保(rf_y_*)等由 ODS 兜底契约（同一工具第二套白名单，引用写全限定名 guangdong_ods.<表名>）托底，describe_table 取列与说明。
@@ -31,6 +31,7 @@ GUIDE_START
 - opa_datareceiverate（一条到报率统计记录）：到报率统计（每日 10:15 左右生成，30 列）；平台统计口径直接取用勿重算。
 - alm_alarm（一条告警通知记录（含短信/邮件发送渠道））：告警通知流水（含 SMS/Mail 发送渠道，无处理闭环状态）；统计用 mart_alarm_notify_analysis，当前态势用 mart_station_alarm_status。
 - alm_home（一个站点的当前告警态势（快照））：站点当前告警态势快照（实测仅告警中站点入表）；当前态势统计用 mart_station_alarm_status。
+- mart_routine_audit_effectiveness（一行 = 一个有效审核整批（任务线×审核窗口的最后有效整批））：mart_routine_audit_effectiveness（一行 = 一个有效审核整批）：来源 scheduled_task_results.metrics.ops_audit_run_rules， 仅广东两条例行审核线（常规站/组分站），同任务线×同审核窗口取最后有效整批；排除失败、局部复查（类型子集/指定单号）、 report_ready 非明确 true（未就绪/缺字段）与指标缺失。真实源表无 project_id/owner_user_id 列，任务范围仅 广东项目系统公共任务 ID，用户归属经 conversation_catalog.owner_user_id='system' 核实（缺归属依据不进入）。 维度 execution_id/task_id/audit_line(regular/sup)/line_name/audit_window_start/audit_window_end/audit_month/completed_at/ coverage_status/report_ready/overlap_gap；指标 order_type_count/order_count(审核工单数)/affected_order_count(疑似异常工单数)/ report_issue_count(归并后问题线索数)/due_order_count(独立应审工单数=覆盖率分母)。窗口重叠时 batch 级合计不能代表去重累计， 跨窗口业务键去重与缺明细缺口说明以助手工具 query_guangdong_routine_audit_effectiveness 为准；覆盖率=已审/独立应审， 分母为 0 或缺失不可计算。
 【SQL方言】PostgreSQL：用 LIMIT 不用 TOP；日期截断用 date_trunc('day', col)；布尔列直接用 IS TRUE / = TRUE；时间比较用 '2026-10-01' 字面量。查询务必带 LIMIT（上限1000）；聚合统计优先 GROUP BY 站点/类型/区域返回小结果集。
 GUIDE_END
 

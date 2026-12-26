@@ -1,0 +1,81 @@
+dataset: mart_routine_audit_effectiveness
+description: 广东例行工单审核成效指标宽表（一期）。一行 = 一个有效审核整批，数据来自
+  scheduled_task_results.metrics.ops_audit_run_rules（仅常规站/组分站两条例行审核线），
+  同任务线×同审核窗口取 completed_at 最后有效整批；排除失败执行、局部复查、report_ready
+  非明确 true（未就绪/缺字段）与指标缺失记录。同步关联同窗口同范围独立应审工单数
+  （覆盖率分母，来自 mart_work_order_analysis + dim_station）。
+
+owner: 广东运维平台组
+grain: 一行 = 一个有效审核整批（任务线×审核窗口的最后有效整批）
+freshness_slo: 60分钟
+data_as_of: 由工具运行时返回 refreshed_at 最大值
+known_caveats:
+- 仅纳入 gd_routine_work_order_audit（常规站六类例行工单）与 gd_sup_station_work_order_audit
+  （组分站两类且限 10 家运维单位）；故障工单审核、视觉专项审核与其他任务不纳入
+- 有效整批判定：执行状态 success、metrics.ops_audit_run_rules 完整、report_ready 明确为 true、
+  order_type_count 达到该线完整类型数（常规站 6/组分站 2）、has_order_code_filter=false；
+  未就绪/缺 report_ready 记录在排名前排除，新未完成轮次不得覆盖同窗口旧就绪整批；同任务线
+  同审核窗口按 completed_at 取最后一轮（并列取 execution_id 最大）；某窗口仅有未就绪或缺字段
+  记录时本表无有效行（empty），不得报 0 或完整
+- 真实数据模型 scheduled_task_results 没有 project_id/owner_user_id 列，本表不伪造归属列：
+  任务范围为广东项目 project.yaml scheduled_tasks 声明的两条项目公共系统任务 ID（种子
+  owner_user_id=system、workspace_entry 启用公开入口）；用户隔离通过 conversation_catalog
+  核实执行会话 owner_user_id='system'，缺会话登记或非系统归属记录不进入（fail-closed）；
+  项目隔离依赖广东专属 guangdong_mart schema 与广东专属任务 ID，Cube 层无法额外核实项目列，
+  部署共享会话库或任务归属被改动时应回到确定性汇总工具核实或视为不可用
+- 跨审核窗口的累计审核工单/疑似异常工单按业务键去重需要执行明细；窗口重叠时 overlap_gap 标记，
+  缺明细无法去重由确定性汇总工具返回 partial 并明示缺口，不在本表伪造
+- 问题线索数使用归并后 report_issue_count，而不是 final_issue_count 或归并前报告条数
+- 独立应审分母取当前 guangdong_mart 工单宽表（状态 Finish/Doing/Wait，不含作废，按创建时间
+  落在审核窗口；组分站按 dim_station.operation_unit_name 限 10 家）；分母为 0 或缺失时
+  覆盖率不可计算（返回 NULL，不填 0%）
+- 源 scheduled_task_results / conversation_catalog 与本表同库（public schema），按 dbt
+  tag:frequent 每小时重建
+columns:
+- name: execution_id
+  business: 源执行ID（主键）
+- name: task_id
+  business: 源定时任务ID（两条例行审核线）
+- name: audit_line
+  business: 审核线代码（regular/sup）
+- name: line_name
+  business: 审核线中文名（常规站/组分站）
+- name: audit_window_start
+  business: 审核窗口开始时间（工单创建下界，含）
+- name: audit_window_end
+  business: 审核窗口结束时间（工单创建上界，不含）
+- name: audit_month
+  business: 审核窗口起始月份 YYYY-MM
+- name: completed_at
+  business: 该轮执行完成时间（同窗口取最后一轮依据）
+- name: order_type_count
+  business: 本轮审核工单类型数
+- name: order_count
+  business: 本轮审核工单数（已审工单指标）
+- name: affected_order_count
+  business: 报告问题涉及工单数（疑似异常工单指标）
+- name: report_issue_count
+  business: 归并后报告问题线索数
+- name: report_ready
+  business: 当轮报告是否就绪（本表仅含 report_ready 明确 true 的有效整批）
+- name: coverage_status
+  business: 当轮取数覆盖状态
+- name: due_order_count
+  business: 同窗口同范围独立应审工单数（覆盖率分母）
+- name: overlap_gap
+  business: 是否与同任务线其他有效批次窗口重叠
+- name: refreshed_at
+  business: 本表刷新时间
+guide: mart_routine_audit_effectiveness（一行 = 一个有效审核整批）：来源 scheduled_task_results.metrics.ops_audit_run_rules，
+  仅广东两条例行审核线（常规站/组分站），同任务线×同审核窗口取最后有效整批；排除失败、局部复查（类型子集/指定单号）、
+  report_ready 非明确 true（未就绪/缺字段）与指标缺失。真实源表无 project_id/owner_user_id 列，任务范围仅
+  广东项目系统公共任务 ID，用户归属经 conversation_catalog.owner_user_id='system' 核实（缺归属依据不进入）。
+  维度 execution_id/task_id/audit_line(regular/sup)/line_name/audit_window_start/audit_window_end/audit_month/completed_at/
+  coverage_status/report_ready/overlap_gap；指标 order_type_count/order_count(审核工单数)/affected_order_count(疑似异常工单数)/
+  report_issue_count(归并后问题线索数)/due_order_count(独立应审工单数=覆盖率分母)。窗口重叠时 batch 级合计不能代表去重累计，
+  跨窗口业务键去重与缺明细缺口说明以助手工具 query_guangdong_routine_audit_effectiveness 为准；覆盖率=已审/独立应审，
+  分母为 0 或缺失不可计算。
+access_policy: local_derived
+source_access:
+  category: analysis
+  routing_note: 例行工单审核成效宽表，由 scheduled_task_results 指标与当前工单宽表派生，随 dbt tag:frequent 刷新。

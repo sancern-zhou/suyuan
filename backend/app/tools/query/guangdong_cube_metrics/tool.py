@@ -68,6 +68,7 @@ FRESHNESS_COLUMN: Dict[str, Tuple[str, str]] = {
     "DeviceLifecycle": ("mart_device_lifecycle_analysis", "refreshed_at"),
     "InspectionTask": ("mart_inspection_task_analysis", "refreshed_at"),
     "Performance": ("mart_performance_analysis", "refreshed_at"),
+    "RoutineAuditEffectiveness": ("mart_routine_audit_effectiveness", "refreshed_at"),
 }
 
 ALLOWED_FILTER_OPERATORS = {
@@ -120,7 +121,8 @@ class GuangdongQueryMetricsTool(LLMTool):
                 "查询广东运维指标(语义层,口径唯一,免写SQL)。Cube: WorkOrder(全类型运维工单量/完成率/超期率/"
                 "2小时响应率/30天重复故障率/附件完整率)、AlarmNotify(告警通知量与站点覆盖)、"
                 "StationAlarmStatus(当前告警站点态势)、DeviceLifecycle(设备周期检查与启停)、"
-                "InspectionTask(巡检任务完成率/超期率/转工单率)、Performance(站点绩效月度考核,平台口径不重算)。"
+                "InspectionTask(巡检任务完成率/超期率/转工单率)、Performance(站点绩效月度考核,平台口径不重算)、"
+                "RoutineAuditEffectiveness(广东例行工单审核成效:审核工单/疑似异常/问题线索/覆盖率,批次口径)。"
                 f"成员目录(measures/dimensions 全集)用 describe_cube='<Cube名>' 获取; describe_cube='cubes' 列出全部Cube({cubes_line})。"
                 "红线: 工单量与时效结论必须按 orderType/orderStatus 声明口径(全类型含作废);"
                 "超期率分母只计有计划完成时间的单;响应类指标仅故障单可评估;告警通知无处理状态,未处理率不可评估。"

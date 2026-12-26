@@ -33,6 +33,7 @@ EXPECTED_EXCLUDED = {
         "measures": {"sumDeductionAmount", "sumPaidAmount", "sumPenaltyAmount"},
         "dimensions": set(),
     },
+    "RoutineAuditEffectiveness": {"measures": set(), "dimensions": {"executionId"}},
 }
 
 

@@ -61,6 +61,8 @@ models:
       +tags: ["daily"]
     mart_station_alarm_status:
       +tags: ["daily"]
+    mart_routine_audit_effectiveness:
+      +tags: ["frequent"]
     dim_station_user:
       +tags: ["daily"]
 

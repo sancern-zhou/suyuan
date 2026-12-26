@@ -248,6 +248,19 @@
       "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
+    "mart_routine_audit_effectiveness": {
+      "policy": "local_derived",
+      "source_table": "dbo.mart_routine_audit_effectiveness",
+      "name_cn": null,
+      "grain": null,
+      "business_keys": [],
+      "time_fields": [],
+      "category": "analysis",
+      "note": "例行工单审核成效宽表，由 scheduled_task_results 指标与当前工单宽表派生，随 dbt tag:frequent 刷新。",
+      "declared_in": "datasets/mart_routine_audit_effectiveness.yaml",
+      "in_sync_batch": false,
+      "referenced_by_kept_models": []
+    },
     "mart_station_alarm_status": {
       "policy": "local_derived",
       "source_table": "dbo.mart_station_alarm_status",
@@ -2998,6 +3011,7 @@
     "mart_device_lifecycle_analysis",
     "mart_inspection_task_analysis",
     "mart_performance_analysis",
+    "mart_routine_audit_effectiveness",
     "mart_station_alarm_status",
     "mart_work_order_analysis",
     "mtc_ordertaskitem",

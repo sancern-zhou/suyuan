@@ -33,7 +33,8 @@ CONTRACT = load_contract(
     resolve_agent_path("projects/guangdong/data-ops/semantic/result_contract.yaml"))
 
 EXPECTED_CUBES = {"WorkOrder", "AlarmNotify", "StationAlarmStatus",
-                  "DeviceLifecycle", "InspectionTask", "Performance"}
+                  "DeviceLifecycle", "InspectionTask", "Performance",
+                  "RoutineAuditEffectiveness"}
 
 
 def test_registry_contains_metric_definition_with_catalog_members():
