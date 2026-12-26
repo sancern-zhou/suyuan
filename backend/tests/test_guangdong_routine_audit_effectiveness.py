@@ -171,10 +171,12 @@ def test_overlap_with_details_dedups_by_business_key_and_sums_report_issue_count
     assert row["dedup_basis"] == "business_key"
     assert row["coverage"]["evaluable"] is True
     assert row["coverage"]["rate_percent"] == 100.0
-    assert row["gaps"] == []
+    # 互不包含的重叠窗口：工单数按业务键去重，问题线索只能按批次相加，必须明示重复风险
+    assert [gap["code"] for gap in row["gaps"]] == ["overlap_issue_sum"]
     payload = build_summary_payload(summary, tool_name=TOOL_NAME)
-    assert payload["status"] == "success"
+    assert payload["status"] == "partial"
     assert payload["success"] is True
+    assert "重复计入" in payload["summary"]
 
 
 def test_overlap_without_detail_returns_partial_with_unavailable_dedup_counts():
@@ -534,6 +536,17 @@ def test_dbt_mart_filters_report_ready_before_ranking_and_verifies_system_owner(
     assert stripped.index("report_ready is true") < stripped.index("row_number() over")
     assert "'gd_routine_work_order_audit'" in stripped
     assert "'gd_sup_station_work_order_audit'" in stripped
+    # 与工具同一套有效整批规则：指标自相矛盾不算有效；被更晚整批完全包含的批次在标记重叠前剔除
+    assert "and affected_order_count <= order_count" in stripped
+    assert stripped.index("valid_full as (") < stripped.index("effective as (") < stripped.index(
+        "with_overlap as ("
+    )
+    assert "t.audit_window_start <= s.audit_window_start" in stripped
+    assert "t.audit_window_end >= s.audit_window_end" in stripped
+    assert "from effective b" in stripped
+    # 互不包含的重叠两侧都要标记：既看前面批次的终点，也看后面批次的起点
+    assert "rows between unbounded preceding and 1 preceding" in stripped
+    assert "rows between 1 following and unbounded following" in stripped
     # 源表没有这些列，SQL 不得编造/引用
     assert "project_id" not in stripped
     assert "r.owner_user_id" not in stripped
@@ -939,3 +952,237 @@ def test_assistant_can_describe_routine_audit_cube():
     assert "coverageRate" in definitions
     assert "identifiedIssueCount" in definitions
     assert "executionId" not in json.dumps(payload["semantic_context"], ensure_ascii=False)
+
+
+def test_monthly_keeps_gaps_that_only_the_total_row_reports():
+    """按月模式不能丢掉总行缺口（曾把 partial 报成 success）。"""
+    interval = ("regular", "2026-12-07 00:00:00", "2026-12-14 00:00:00")
+
+    missing = [_record("w1", metrics=_metrics(
+        start="2026-12-07 00:00:00", end="2026-12-14 00:00:00"))]
+    monthly = build_summary_payload(summarize_effectiveness(
+        select_valid_batches(missing), details={"w1": None},
+        due_totals=_due((interval, 12)), granularity="monthly",
+    ), tool_name=TOOL_NAME)
+    assert monthly["status"] == "partial"
+    assert [gap["code"] for gap in monthly["metadata"]["gaps"]] == ["detail_missing"]
+
+    incomplete = [_record("w1", metrics=_metrics(
+        start="2026-12-07 00:00:00", end="2026-12-14 00:00:00", coverage="partial"))]
+    details = {"w1": {"order_codes": [f"O{i}" for i in range(10)],
+                      "affected_order_codes": ["O0", "O1"]}}
+    monthly = build_summary_payload(summarize_effectiveness(
+        select_valid_batches(incomplete), details=details,
+        due_totals=_due((interval, 12)), granularity="monthly",
+    ), tool_name=TOOL_NAME)
+    assert monthly["status"] == "partial"
+    assert [gap["code"] for gap in monthly["metadata"]["gaps"]] == ["coverage_incomplete"]
+
+
+def test_contained_earlier_batch_is_superseded_by_later_month_end_rerun():
+    """真实案例：12-07 10:00 按整周 11-23~11-30 出报告，16:43 按月末扩展窗口 11-23~12-01 重跑。"""
+    week = _metrics(start="2026-11-23 00:00:00", end="2026-11-30 00:00:00",
+                    order_count=399, affected=17, issues=17)
+    month_end = _metrics(start="2026-11-23 00:00:00", end="2026-12-01 00:00:00",
+                         order_count=460, affected=14, issues=14)
+    records = [
+        _record("week", completed_at="2026-12-07 10:11:25", metrics=week),
+        _record("month-end", completed_at="2026-12-07 16:56:47", metrics=month_end),
+        _record("next-week", completed_at="2026-12-21 10:37:49", metrics=_metrics(
+            start="2026-12-07 00:00:00", end="2026-12-14 00:00:00",
+            order_count=391, affected=16, issues=20)),
+    ]
+    selection = select_valid_batches(records)
+    assert [b["execution_id"] for b in selection["batches"]] == ["month-end", "next-week"]
+    assert selection["excluded"]["superseded_by_later_overlap"] == 1
+    assert selection["superseded"] == [{
+        "execution_id": "week", "task_id": REGULAR, "line_name": "常规站",
+        "audit_window_start": "2026-11-23 00:00:00",
+        "audit_window_end": "2026-11-30 00:00:00",
+        "order_count": 399, "report_issue_count": 17,
+        "superseded_by_execution_id": "month-end",
+    }]
+    # 被覆盖的窗口有过有效整批，不能再报"缺少可计入的完整整批"
+    assert selection["gaps"] == []
+    details = {
+        "month-end": {"order_codes": [f"O{i}" for i in range(460)],
+                      "affected_order_codes": [f"A{i}" for i in range(14)]},
+        "next-week": {"order_codes": [f"P{i}" for i in range(391)],
+                      "affected_order_codes": [f"B{i}" for i in range(16)]},
+    }
+    due = _due(
+        (("regular", "2026-11-23 00:00:00", "2026-12-01 00:00:00"), 461),
+        (("regular", "2026-12-07 00:00:00", "2026-12-14 00:00:00"), 400),
+    )
+    summary = summarize_effectiveness(selection, details=details, due_totals=due)
+    row = summary["totals"]
+    assert row["identified_issue_count"] == 34  # 14 + 20，先跑整批的 17 条已被覆盖
+    assert row["audited_order_count"] == 851
+    assert row["gaps"] == []
+    payload = build_summary_payload(summary, tool_name=TOOL_NAME)
+    assert payload["status"] == "success"
+    assert "已被更晚完成" in payload["summary"]
+    assert payload["metadata"]["superseded"][0]["execution_id"] == "week"
+    assert [b["execution_id"] for b in payload["metadata"]["batches"]] == [
+        "month-end", "next-week",
+    ]
+
+    # 反过来：被包含的批次完成得更晚（对其中一周的补审），不代表更大窗口的结论，不算被覆盖
+    later_week = select_valid_batches([
+        _record("month-end", completed_at="2026-12-07 10:00:00", metrics=month_end),
+        _record("week", completed_at="2026-12-09 10:00:00", metrics=week),
+    ])
+    assert {b["execution_id"] for b in later_week["batches"]} == {"month-end", "week"}
+    assert later_week["superseded"] == []
+    row = summarize_effectiveness(later_week, details={
+        "month-end": details["month-end"],
+        "week": {"order_codes": [f"O{i}" for i in range(399)],
+                 "affected_order_codes": [f"A{i}" for i in range(17)]},
+    })["totals"]
+    assert [gap["code"] for gap in row["gaps"] if gap["code"].startswith("overlap")] == [
+        "overlap_issue_sum",
+    ]
+
+
+def test_excluded_counts_and_undated_gaps_follow_date_range_and_line():
+    records = [
+        _record("oct-not-ready", completed_at="2026-11-02 10:00:00", metrics=_metrics(
+            start="2026-10-19 00:00:00", end="2026-10-26 00:00:00", report_ready=False)),
+        _record("dec", completed_at="2026-12-21 10:00:00", metrics=_metrics(
+            start="2026-12-07 00:00:00", end="2026-12-14 00:00:00")),
+        _record("sup-partial", task_id=SUP, completed_at="2026-12-21 11:00:00",
+                metrics=_metrics(start="2026-12-07 00:00:00", end="2026-12-14 00:00:00",
+                                 order_type_count=1)),
+        _record("failed-no-session", status="failed", completed_at="2026-10-25 15:00:23",
+                session_owner_user_id=None),
+    ]
+    selection = select_valid_batches(records)
+    # 失败执行没有会话登记时原因是执行失败，不是归属无法核实
+    assert selection["excluded"] == {
+        "report_not_ready": 1, "partial_order_type_subset": 1, "failed_execution": 1,
+    }
+    assert [gap["code"] for gap in selection["gaps"]] == [
+        "report_not_ready", "no_valid_full_batch", "no_valid_full_batch",
+    ]
+    everything = build_summary_payload(
+        summarize_effectiveness(selection), tool_name=TOOL_NAME,
+    )
+    assert everything["status"] == "partial"
+    assert everything["metadata"]["excluded"]["failed_execution"] == 1
+
+    # 只看 12 月常规站：10 月的未就绪、组分站的局部复查、无窗口的失败执行都不混入
+    dec = build_summary_payload(summarize_effectiveness(
+        selection,
+        details={"dec": {"order_codes": [f"O{i}" for i in range(10)],
+                         "affected_order_codes": ["O0", "O1"]}},
+        due_totals=_due((("regular", "2026-12-07 00:00:00", "2026-12-14 00:00:00"), 12)),
+        start_date="2026-12-01", end_date="2026-12-31", audit_line="regular",
+    ), tool_name=TOOL_NAME)
+    assert dec["status"] == "success"
+    assert dec["metadata"]["excluded"] == {}
+    assert dec["metadata"]["gaps"] == []
+
+    # 只看 12 月组分站：只剩组分站自己的局部复查与缺整批缺口
+    sup = build_summary_payload(summarize_effectiveness(
+        selection, start_date="2026-12-01", audit_line="sup",
+    ), tool_name=TOOL_NAME)
+    assert sup["status"] == "empty"
+    assert sup["metadata"]["excluded"] == {"partial_order_type_subset": 1}
+    assert [gap["code"] for gap in sup["metadata"]["gaps"]] == ["no_valid_full_batch"]
+
+
+def test_contradictory_metrics_are_invalid_not_reported_as_numbers():
+    """真实案例：一次执行审核 9 单、问题工单 50 单，指标自相矛盾。"""
+    selection = select_valid_batches([_record(
+        "broken", metrics=_metrics(order_count=9, affected=50, issues=81),
+    )])
+    assert selection["batches"] == []
+    assert selection["excluded"] == {"invalid_metrics": 1}
+    assert [gap["code"] for gap in selection["gaps"]] == [
+        "invalid_metrics", "no_valid_full_batch",
+    ]
+    assert "自相矛盾" in selection["gaps"][0]["message"]
+    payload = build_summary_payload(
+        summarize_effectiveness(selection), tool_name=TOOL_NAME,
+    )
+    assert payload["status"] == "empty"
+    assert "指标非法 1 条" in payload["summary"]
+
+
+def test_coverage_over_100_percent_is_flagged():
+    selection = select_valid_batches([_record(
+        "w1", metrics=_metrics(order_count=12, affected=1, issues=1),
+    )])
+    details = {"w1": {"order_codes": [f"O{i}" for i in range(12)],
+                      "affected_order_codes": ["O0"]}}
+    interval = ("regular", "2026-12-01 00:00:00", "2026-12-08 00:00:00")
+    summary = summarize_effectiveness(selection, details=details, due_totals=_due((interval, 10)))
+    row = summary["totals"]
+    assert row["coverage"]["evaluable"] is True
+    assert row["coverage"]["rate_percent"] == 120.0
+    assert [gap["code"] for gap in row["gaps"]] == ["coverage_over_100"]
+    payload = build_summary_payload(summary, tool_name=TOOL_NAME)
+    assert payload["status"] == "partial"
+    assert "超过 100%" in payload["summary"]
+
+
+def test_unreliable_detail_only_blocks_overlapping_pairs():
+    # 互不包含的重叠对（12-01~12-08 与 12-04~12-11），其中一批明细数量与指标不一致
+    records = [
+        _record("x", completed_at="2026-12-08 10:00:00", metrics=_metrics(
+            start="2026-12-01 00:00:00", end="2026-12-08 00:00:00",
+            order_count=3, affected=2, issues=4)),
+        _record("y", completed_at="2026-12-11 10:00:00", metrics=_metrics(
+            start="2026-12-04 00:00:00", end="2026-12-11 00:00:00",
+            order_count=2, affected=1, issues=2)),
+    ]
+    stale_x = {"order_codes": ["A"], "affected_order_codes": ["A"]}  # 指标是 3 / 2
+    reliable_y = {"order_codes": ["C", "D"], "affected_order_codes": ["C"]}
+    selection = select_valid_batches(records)
+    assert selection["superseded"] == []
+    summary = summarize_effectiveness(selection, details={"x": stale_x, "y": reliable_y})
+    row = summary["totals"]
+    assert row["audited_order_count"] is None
+    assert row["suspected_abnormal_order_count"] is None
+    assert row["dedup_basis"] == "unavailable_overlap_without_detail"
+    assert {"overlap_without_detail", "detail_count_mismatch"} <= {
+        gap["code"] for gap in row["gaps"]
+    }
+    payload = build_summary_payload(summary, tool_name=TOOL_NAME)
+    assert payload["status"] == "partial"
+    assert "审核工单 无法准确计算 条" in payload["summary"]
+    assert "None 条" not in payload["summary"]
+
+    # 没有重叠时，不可靠的明细不参与去重，直接用指标数
+    single = summarize_effectiveness(
+        select_valid_batches(records[:1]), details={"x": stale_x},
+    )["totals"]
+    assert single["audited_order_count"] == 3
+    assert single["suspected_abnormal_order_count"] == 2
+    assert single["dedup_basis"] == "metrics_disjoint_windows"
+    assert [gap["code"] for gap in single["gaps"] if gap["code"].startswith("detail")] == [
+        "detail_count_mismatch", "detail_count_mismatch",
+    ]
+
+    # 重叠对都可靠、范围外另一批缺明细：该批不与任何批次重叠，计数直接相加，不置空
+    records.append(_record("z", completed_at="2026-12-21 10:00:00", metrics=_metrics(
+        start="2026-12-11 00:00:00", end="2026-12-18 00:00:00",
+        order_count=5, affected=1, issues=1)))
+    reliable_x = {"order_codes": ["A", "B", "C"], "affected_order_codes": ["A", "B"]}
+    row = summarize_effectiveness(
+        select_valid_batches(records), details={"x": reliable_x, "y": reliable_y},
+    )["totals"]
+    assert row["audited_order_count"] == 9  # |{A,B,C} ∪ {C,D}| + 5
+    assert row["suspected_abnormal_order_count"] == 4  # |{A,B} ∪ {C}| + 1
+    assert row["dedup_basis"] == "business_key"
+    assert {"detail_missing", "overlap_issue_sum"} <= {gap["code"] for gap in row["gaps"]}
+    assert "overlap_without_detail" not in {gap["code"] for gap in row["gaps"]}
+
+
+def test_dataset_guide_does_not_repeat_the_generated_table_label():
+    root = Path(__file__).resolve().parents[2]
+    text = (root / "projects/guangdong/data-ops/sync/datasets"
+            / "mart_routine_audit_effectiveness.yaml").read_text(encoding="utf-8")
+    guide = text.split("\nguide:", 1)[1].split("\naccess_policy:", 1)[0].strip()
+    assert guide.startswith("来源 ")
+    assert "被更晚完成" in guide

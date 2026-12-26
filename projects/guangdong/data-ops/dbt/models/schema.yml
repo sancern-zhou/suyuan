@@ -208,8 +208,9 @@ models:
 - name: mart_routine_audit_effectiveness
   description: >
     广东例行工单审核成效宽表（一期）。一行 = 一个有效审核整批（常规站/组分站两条例行
-    审核任务线×审核窗口取最后有效整批）；来源 scheduled_task_results.metrics.ops_audit_run_rules
-    （report_ready 明确 true；通过 conversation_catalog.owner_user_id='system' 核实会话归属），
+    审核任务线×审核窗口取最后有效整批；被更晚完成且窗口完全包含它的整批覆盖的批次不进入）；
+    来源 scheduled_task_results.metrics.ops_audit_run_rules
+    （report_ready 明确 true、指标不自相矛盾；通过 conversation_catalog.owner_user_id='system' 核实会话归属），
     同窗口同范围关联独立应审工单数作为覆盖率分母。RoutineAuditEffectiveness cube 数据源。
   columns:
   - name: execution_id

@@ -17,10 +17,13 @@
 --   1) 仅执行状态 success 且 metrics 完整的记录；
 --   2) 仅有效整批: report_ready 明确为 true、order_type_count 达到该任务线完整类型数
 --      且无单号过滤(局部复查、失败、指标非法、未就绪或缺 report_ready 的记录不进入)；
+--      问题工单数大于审核工单数的指标自相矛盾，同样不进入；
 --      未就绪/缺字段记录在排名前排除，新未完成轮次不得覆盖同窗口旧的就绪整批；
 --   3) 同任务线 × 同审核窗口取 completed_at 最后一轮(并列取 execution_id 最大)；
---   4) 一行 = 一个有效审核整批；窗口重叠用 overlap_gap 标记，跨批次业务键
---      去重由确定性汇总工具按明细完成(缺明细时明示缺口，不在此伪造)。
+--      审核窗口被更晚完成的有效整批完全包含的批次(如同一周先按整周、后按月末
+--      扩展窗口重跑)已被覆盖，不进入本表，避免问题线索重复累计；
+--   4) 一行 = 一个有效审核整批；互不包含的重叠窗口用 overlap_gap 标记(两侧都标)，
+--      跨批次业务键去重由确定性汇总工具按明细完成(缺明细时明示缺口，不在此伪造)。
 --   5) due_order_count = 同窗口同范围独立应审工单数(覆盖率分母，取当前工单宽表；
 --      范围: 状态 Finish/Doing/Wait，不含作废；主网六类/组分站两类且限 10 家运维单位)。
 -- 数据模型与隔离(不依赖也不存在 scheduled_task_results.project_id/owner_user_id 列):
@@ -106,6 +109,7 @@ valid_full as (
       and report_ready is true
       and order_type_count >= expected_order_type_count
       and not has_order_code_filter
+      and affected_order_count <= order_count
 ),
 ranked as (
     select
@@ -121,11 +125,31 @@ selected as (
     from ranked
     where rn = 1
 ),
+effective as (
+    -- 被更晚完成、窗口完全包含它的有效整批覆盖的批次不进入本表
+    select s.*
+    from selected s
+    where not exists (
+        select 1
+        from selected t
+        where t.task_id = s.task_id
+          and t.execution_id <> s.execution_id
+          and t.audit_window_start <= s.audit_window_start
+          and t.audit_window_end >= s.audit_window_end
+          and (
+                coalesce(t.completed_at, '-infinity'::timestamp) > coalesce(s.completed_at, '-infinity'::timestamp)
+                or (
+                    coalesce(t.completed_at, '-infinity'::timestamp) = coalesce(s.completed_at, '-infinity'::timestamp)
+                    and t.execution_id > s.execution_id
+                )
+          )
+    )
+),
 due_counts as (
     select
         b.execution_id,
         count(distinct w.working_order_code) as due_order_count
-    from selected b
+    from effective b
     join {{ ref('mart_work_order_analysis') }} w
       on w.create_time >= b.audit_window_start
      and w.create_time < b.audit_window_end
@@ -158,15 +182,21 @@ due_counts as (
 with_overlap as (
     select
         b.*,
+        -- 与同任务线其他有效批次窗口重叠：前面有批次越过了本批次起点，或后面有批次起点早于本批次终点
         coalesce(
             max(b.audit_window_end) over (
                 partition by b.task_id
                 order by b.audit_window_start, b.audit_window_end
                 rows between unbounded preceding and 1 preceding
-            ) > b.audit_window_start,
+            ) > b.audit_window_start
+            or min(b.audit_window_start) over (
+                partition by b.task_id
+                order by b.audit_window_start, b.audit_window_end
+                rows between 1 following and unbounded following
+            ) < b.audit_window_end,
             false
         ) as overlap_gap
-    from selected b
+    from effective b
 )
 select
     b.execution_id,

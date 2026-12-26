@@ -10,10 +10,13 @@
 - 排除失败执行；仅接受 ``metrics.report_ready`` 明确为 true 的执行，在按窗口
   排名前剔除未就绪或缺少该字段的记录，避免未完成的新轮次覆盖旧的就绪整批。
   同窗口其余未就绪/缺字段记录以缺口和排除计数明示，不作为零值或完整结果。
+  审核工单数因此是**已出正式报告批次的工单数**（2026-12-27 确认）。
 - 同一审核窗口存在整批重跑与局部复查时，只在有效整批中取
-  ``completed_at`` 最后的一轮。
+  ``completed_at`` 最后的一轮；审核窗口被更晚完成的有效整批完全包含的批次
+  （如同一周先按整周、后按月末扩展窗口重跑）已被覆盖，不再入选。
 - 审核工单数、疑似异常工单数在累计/按月汇总时按业务键（工单号）去重；
-  问题线索数使用归并后的 ``report_issue_count`` 求和。
+  问题线索数使用归并后的 ``report_issue_count`` 求和，互不包含的重叠窗口
+  无法按工单去重问题线索，记缺口明示。
 - 重叠窗口或缺少明细导致无法准确去重时，不伪造精确值：在 gaps 中明确标注，
   必要时置为 ``None``。
 - 覆盖率 = 已审工单数 / 同范围独立应审工单数（来自 guangdong_mart 工单宽表）。
@@ -260,9 +263,11 @@ def select_valid_batches(
 ) -> dict[str, Any]:
     """从结果记录中选择每个审核窗口最后一轮有效整批。
 
-    返回 ``batches``、``candidate_windows``、``gaps``、``excluded``：
+    返回 ``batches``、``superseded``、``candidate_windows``、``gaps``、``excluded``：
     - ``excluded`` 记录按原因排除的条数（非例行任务、执行失败、局部复查、
       未就绪/缺 report_ready、无效指标、非系统会话归属等），供摘要如实交代；
+      ``excluded_records`` 逐条记录排除原因与审核窗口，供按日期范围/任务线过滤；
+    - ``superseded`` 记录被更晚完成、窗口完全包含它的有效整批覆盖的批次；
     - ``gaps`` 记录影响计算准确性的缺口（缺指标、无效窗口、未就绪/缺字段、
       无有效整批窗口）。
 
@@ -273,26 +278,41 @@ def select_valid_batches(
     if str(project_id or "").strip() != PROJECT_ID:
         raise ValueError(f"仅支持广东项目（{PROJECT_ID}）例行工单审核成效")
     excluded: Counter[str] = Counter()
+    # 逐条排除记录（原因 + 任务线 + 审核窗口）：汇总层按日期范围/任务线过滤时需要，
+    # 只有计数无法判断某条排除是否落在查询范围内。
+    excluded_records: list[dict[str, Any]] = []
+
+    def _exclude(reason: str, task_id: str = "", window_start: str | None = None) -> None:
+        excluded[reason] += 1
+        excluded_records.append({
+            "reason": reason, "task_id": task_id, "audit_window_start": window_start,
+        })
+
     gaps: list[dict[str, Any]] = []
     candidates: list[dict[str, Any]] = []
     candidate_windows: set[tuple[str, str, str]] = set()
 
     for raw in records:
         if not isinstance(raw, Mapping):
-            excluded["invalid_record"] += 1
+            _exclude("invalid_record")
             continue
         task_id = str(raw.get("task_id") or "").strip()
         spec = ROUTINE_AUDIT_TASKS.get(task_id)
         if spec is None:
-            excluded["non_routine_task"] += 1
+            _exclude("non_routine_task", task_id)
             continue
         execution_id = str(raw.get("execution_id") or "").strip()
         if not execution_id:
-            excluded["missing_execution_id"] += 1
+            _exclude("missing_execution_id", task_id)
+            continue
+        # 执行失败先于归属判断：失败执行没有会话登记时原因是执行失败，不是归属无法核实。
+        status = str(raw.get("status") or "").strip().lower()
+        if status != "success":
+            _exclude("failed_execution", task_id)
             continue
         session_owner = str(raw.get("session_owner_user_id") or "").strip()
         if not session_owner:
-            excluded["missing_session_owner"] += 1
+            _exclude("missing_session_owner", task_id)
             gaps.append(_gap(
                 "missing_session_owner",
                 f"执行 {execution_id} 在 conversation_catalog 中无会话归属记录，"
@@ -301,16 +321,12 @@ def select_valid_batches(
             ))
             continue
         if session_owner != SYSTEM_OWNER_ID:
-            excluded["user_owned_task"] += 1
-            continue
-        status = str(raw.get("status") or "").strip().lower()
-        if status != "success":
-            excluded["failed_execution"] += 1
+            _exclude("user_owned_task", task_id)
             continue
 
         metrics = _extract_rule_metrics(raw)
         if metrics is None:
-            excluded["missing_metrics"] += 1
+            _exclude("missing_metrics", task_id)
             gaps.append(_gap(
                 "missing_metrics",
                 f"执行 {execution_id} 无 metrics.{AUDIT_RULE_TOOL_NAME}，无法计入审核成效。",
@@ -321,7 +337,7 @@ def select_valid_batches(
         window_start = _parse_datetime(metrics.get("audit_window_start"))
         window_end = _parse_datetime(metrics.get("audit_window_end"))
         if window_start is None or window_end is None or window_end <= window_start:
-            excluded["invalid_audit_window"] += 1
+            _exclude("invalid_audit_window", task_id)
             gaps.append(_gap(
                 "invalid_audit_window",
                 f"执行 {execution_id} 的审核窗口缺失或非法，无法确定批次。",
@@ -336,7 +352,7 @@ def select_valid_batches(
         # 未就绪/缺字段/非布尔值的新轮次不能覆盖同窗口旧的就绪整批。
         report_ready_value = metrics.get("report_ready")
         if not isinstance(report_ready_value, bool):
-            excluded["missing_report_ready"] += 1
+            _exclude("missing_report_ready", task_id, start_iso)
             gaps.append(_gap(
                 "missing_report_ready",
                 f"执行 {execution_id} 的 metrics.report_ready 缺失、为空或不是布尔值，"
@@ -346,7 +362,7 @@ def select_valid_batches(
             ))
             continue
         if report_ready_value is not True:
-            excluded["report_not_ready"] += 1
+            _exclude("report_not_ready", task_id, start_iso)
             gaps.append(_gap(
                 "report_not_ready",
                 f"执行 {execution_id} 的 report_ready=false（报告未就绪），"
@@ -365,11 +381,13 @@ def select_valid_batches(
         if (
             order_count is None or affected_order_count is None
             or report_issue_count is None or order_type_count is None
+            or affected_order_count > order_count
         ):
-            excluded["invalid_metrics"] += 1
+            _exclude("invalid_metrics", task_id, start_iso)
             gaps.append(_gap(
                 "invalid_metrics",
-                f"执行 {execution_id} 的审核指标缺失或非法，无法计入审核成效。",
+                f"执行 {execution_id} 的审核指标缺失、非法或自相矛盾"
+                f"（审核工单数 {order_count}，问题工单数 {affected_order_count}），无法计入审核成效。",
                 execution_id=execution_id, task_id=task_id,
                 audit_window_start=start_iso, audit_window_end=end_iso,
             ))
@@ -378,11 +396,11 @@ def select_valid_batches(
             has_code_filter = False
 
         if has_code_filter:
-            excluded["partial_order_code_filter"] += 1
+            _exclude("partial_order_code_filter", task_id, start_iso)
             continue
         expected_types = int(spec["expected_order_type_count"])
         if order_type_count < expected_types:
-            excluded["partial_order_type_subset"] += 1
+            _exclude("partial_order_type_subset", task_id, start_iso)
             continue
 
         completed_at = _parse_datetime(raw.get("completed_at"))
@@ -407,6 +425,9 @@ def select_valid_batches(
             "started_at_dt": started_at,
         })
 
+    def _rank(batch: Mapping[str, Any]) -> tuple[datetime, str]:
+        return (batch["completed_at_dt"] or datetime.min, batch["execution_id"])
+
     # 同一审核窗口（同任务线 + 起止）只保留 completed_at 最后的一轮（并列取 execution_id 最大）
     grouped: dict[tuple[str, str, str], list[dict[str, Any]]] = defaultdict(list)
     for batch in candidates:
@@ -414,32 +435,59 @@ def select_valid_batches(
             (batch["task_id"], batch["audit_window_start"], batch["audit_window_end"])
         ].append(batch)
     selected: list[dict[str, Any]] = []
-    superseded = 0
-    for key, group in grouped.items():
-        group.sort(
-            key=lambda b: (
-                b["completed_at_dt"] or datetime.min,
-                b["execution_id"],
-            )
-        )
+    for (task_id, start_iso, _), group in grouped.items():
+        group.sort(key=_rank)
         selected.append(group[-1])
-        superseded += len(group) - 1
-    if superseded:
-        excluded["superseded_rounds"] += superseded
+        for _ in group[:-1]:
+            _exclude("superseded_rounds", task_id, start_iso)
     selected.sort(
         key=lambda b: (
             b["line"], b["audit_window_start"], b["audit_window_end"], b["task_id"],
         )
     )
+    # 有过有效整批的窗口（含下面被覆盖的批次），用于区分"只有局部复查/失败"的窗口。
+    valid_windows = {
+        (b["task_id"], b["audit_window_start"], b["audit_window_end"])
+        for b in selected
+    }
+
+    # 同任务线内，审核窗口被更晚完成的有效整批完全包含的批次已被其覆盖
+    # （如同一周先按整周、后按月末扩展窗口重跑），不再计入，避免问题线索重复累计。
+    superseded_by: dict[str, str] = {}
+    for earlier in selected:
+        for later in selected:
+            if later is earlier or later["task_id"] != earlier["task_id"]:
+                continue
+            if (
+                later["audit_window_start"] <= earlier["audit_window_start"]
+                and earlier["audit_window_end"] <= later["audit_window_end"]
+                and _rank(later) > _rank(earlier)
+            ):
+                superseded_by[earlier["execution_id"]] = later["execution_id"]
+                break
+    superseded: list[dict[str, Any]] = []
+    for batch in selected:
+        later_id = superseded_by.get(batch["execution_id"])
+        if later_id is None:
+            continue
+        _exclude("superseded_by_later_overlap", batch["task_id"], batch["audit_window_start"])
+        superseded.append({
+            "execution_id": batch["execution_id"],
+            "task_id": batch["task_id"],
+            "line_name": batch["line_name"],
+            "audit_window_start": batch["audit_window_start"],
+            "audit_window_end": batch["audit_window_end"],
+            "order_count": batch["order_count"],
+            "report_issue_count": batch["report_issue_count"],
+            "superseded_by_execution_id": later_id,
+        })
+    if superseded_by:
+        selected = [b for b in selected if b["execution_id"] not in superseded_by]
     for batch in selected:
         batch.pop("completed_at_dt", None)
         batch.pop("started_at_dt", None)
 
-    selected_windows = {
-        (b["task_id"], b["audit_window_start"], b["audit_window_end"])
-        for b in selected
-    }
-    for task_id, start_iso, end_iso in sorted(candidate_windows - selected_windows):
+    for task_id, start_iso, end_iso in sorted(candidate_windows - valid_windows):
         spec = ROUTINE_AUDIT_TASKS[task_id]
         gaps.append(_gap(
             "no_valid_full_batch",
@@ -450,9 +498,11 @@ def select_valid_batches(
 
     return {
         "batches": selected,
+        "superseded": superseded,
         "candidate_windows": sorted(candidate_windows),
         "gaps": gaps,
         "excluded": dict(excluded),
+        "excluded_records": excluded_records,
     }
 
 
@@ -634,17 +684,23 @@ def _group_metrics(
     gaps: list[dict[str, Any]] = []
     detail_map: dict[str, Mapping[str, Any] | None] = {}
     missing_detail_execs: list[str] = []
+    # 明细缺失、或明细数量与指标不一致时，该批次的业务键集合不能用于去重。
+    unreliable: set[str] = set()
     for batch in batches:
         execution_id = str(batch["execution_id"])
         detail = normalize_detail(details.get(execution_id))
         detail_map[execution_id] = detail
+        batch_gaps = _detail_gaps(batch, detail)
+        gaps.extend(batch_gaps)
         if detail is None:
             missing_detail_execs.append(execution_id)
-        gaps.extend(_detail_gaps(batch, detail))
+            unreliable.add(execution_id)
+        elif any(gap["code"] == "detail_count_mismatch" for gap in batch_gaps):
+            unreliable.add(execution_id)
 
     overlap_pairs = detect_overlap_pairs(batches)
     overlap_ids = {pair[0] for pair in overlap_pairs} | {pair[1] for pair in overlap_pairs}
-    all_details_ok = not missing_detail_execs
+    all_details_ok = not unreliable
 
     if all_details_ok:
         audited_codes: set[str] = set()
@@ -662,53 +718,56 @@ def _group_metrics(
         abnormal_count = sum(int(b["affected_order_count"]) for b in batches)
         dedup_basis = "metrics_disjoint_windows"
     else:
-        overlapping_without_detail = any(
-            left in missing_detail_execs or right in missing_detail_execs
+        overlapping_unreliable = any(
+            left in unreliable or right in unreliable
             for left, right, _ in overlap_pairs
         )
-        if overlapping_without_detail:
+        if overlapping_unreliable:
             audited_count = None
             abnormal_count = None
             dedup_basis = "unavailable_overlap_without_detail"
             for left, right, message in overlap_pairs:
-                if left in missing_detail_execs or right in missing_detail_execs:
+                if left in unreliable or right in unreliable:
                     gaps.append(_gap(
                         "overlap_without_detail", message,
                         execution_ids=[left, right],
                     ))
         else:
-            # 重叠对两侧都有明细（非重叠批次若缺明细只影响自身计数可加回）
+            # 明细不可用的批次不在任何重叠对中：可用批次按业务键并集，其余批次计数直接相加。
             audited_codes = set()
             abnormal_codes = set()
+            audited_count = 0
+            abnormal_count = 0
             for batch in batches:
                 execution_id = str(batch["execution_id"])
-                detail = detail_map[execution_id]
-                if detail is None:
-                    continue
-                audited_codes.update(detail["order_codes"])
-                abnormal_codes.update(detail["affected_order_codes"])
-            missing_total = 0
-            missing_abnormal = 0
-            for batch in batches:
-                if str(batch["execution_id"]) in missing_detail_execs:
-                    missing_total += int(batch["order_count"])
-                    missing_abnormal += int(batch["affected_order_count"])
-            # 缺失明细批次与已覆盖区间是否重叠不可判定：保守返回 None 并标缺口
-            audited_count = None
-            abnormal_count = None
-            dedup_basis = "unavailable_overlap_without_detail"
-            if missing_total or missing_abnormal:
-                gaps.append(_gap(
-                    "overlap_detail_incomplete",
-                    "存在缺明细批次且同时存在重叠窗口，无法确认业务键去重完整性。",
-                    execution_ids=sorted(missing_detail_execs),
-                ))
-            else:
-                audited_count = len(audited_codes)
-                abnormal_count = len(abnormal_codes)
-                dedup_basis = "business_key"
+                if execution_id in unreliable:
+                    audited_count += int(batch["order_count"])
+                    abnormal_count += int(batch["affected_order_count"])
+                else:
+                    detail = detail_map[execution_id]
+                    audited_codes.update(detail["order_codes"])
+                    abnormal_codes.update(detail["affected_order_codes"])
+            audited_count += len(audited_codes)
+            abnormal_count += len(abnormal_codes)
+            dedup_basis = "business_key"
 
     report_issue_count = sum(int(b["report_issue_count"]) for b in batches)
+    # 被更晚整批完全包含的批次已在选批时剔除；这里的重叠只剩互不包含的窗口。
+    # 明细可靠的重叠对工单数已按业务键去重，问题线索却只能按批次相加，必须明示；
+    # 明细不可靠的重叠对已由 overlap_without_detail 说明。
+    issues_by_exec = {
+        str(b["execution_id"]): int(b["report_issue_count"]) for b in batches
+    }
+    for left, right, message in overlap_pairs:
+        if left in unreliable or right in unreliable:
+            continue
+        if issues_by_exec.get(left) and issues_by_exec.get(right):
+            gaps.append(_gap(
+                "overlap_issue_sum",
+                f"{message}；两批的问题线索数按批次相加，重叠区间内工单的问题可能被重复计入"
+                "（工单数已按业务键去重）。",
+                execution_ids=[left, right],
+            ))
     for batch in batches:
         coverage_status = str(batch.get("coverage_status") or "").strip().lower()
         if coverage_status and coverage_status != "complete":
@@ -837,6 +896,13 @@ def _row_for_group(
             "coverage_numerator_unavailable",
             "已审工单数无法准确计算，覆盖率不可计算。",
         ))
+    elif coverage["rate_percent"] is not None and coverage["rate_percent"] > 100:
+        # 分母按当前工单宽表与站点运维单位重新解析；站点改隶或台账变动会让分母窄于审核时的范围。
+        gaps.append(_gap(
+            "coverage_over_100",
+            f"覆盖率 {coverage['rate_percent']}% 超过 100%（已审 {coverage['numerator']} 多于"
+            f"同范围独立应审 {coverage['denominator']}），分母范围与审核时不一致，覆盖率不可直接引用。",
+        ))
     row = {
         "period": period,
         "month": month,
@@ -854,23 +920,26 @@ def _row_for_group(
     return row
 
 
-def _gap_in_scope(
-    gap: Mapping[str, Any],
+def _record_in_scope(
+    record: Mapping[str, Any],
     *,
     start: date | None,
     end: date | None,
     line_filter: str,
 ) -> bool:
-    task_id = str(gap.get("task_id") or "")
+    """缺口、排除记录、被覆盖批次是否落在查询的任务线与审核窗口日期范围内。"""
+    task_id = str(record.get("task_id") or "")
     if line_filter and task_id in ROUTINE_AUDIT_TASKS:
         if ROUTINE_AUDIT_TASKS[task_id]["line"] != line_filter:
             return False
-    window_start = _parse_date(gap.get("audit_window_start"))
-    if window_start is not None:
-        if start and window_start < start:
-            return False
-        if end and window_start > end:
-            return False
+    window_start = _parse_date(record.get("audit_window_start"))
+    if window_start is None:
+        # 执行失败、缺指标等记录没有审核窗口，给了日期范围时无法确认是否落在范围内。
+        return not (start or end)
+    if start and window_start < start:
+        return False
+    if end and window_start > end:
+        return False
     return True
 
 
@@ -904,13 +973,26 @@ def summarize_effectiveness(
     elif line_filter == "组分站":
         line_filter = SUP_LINE
     details = details or {}
-    gaps: list[dict[str, Any]] = [
-        dict(gap) for gap in (selection.get("gaps") or [])
-        if _gap_in_scope(
-            gap, start=start_bound, end=end_bound, line_filter=line_filter,
+
+    def _in_scope(record: Mapping[str, Any]) -> bool:
+        return _record_in_scope(
+            record, start=start_bound, end=end_bound, line_filter=line_filter,
         )
+
+    gaps: list[dict[str, Any]] = [
+        dict(gap) for gap in (selection.get("gaps") or []) if _in_scope(gap)
     ]
-    excluded = dict(selection.get("excluded") or {})
+    superseded = [
+        dict(item) for item in (selection.get("superseded") or []) if _in_scope(item)
+    ]
+    # 排除计数同样只统计查询范围内的记录，避免其他日期/任务线的排除条数混进本次说明。
+    excluded_records = selection.get("excluded_records")
+    if excluded_records:
+        excluded = dict(Counter(
+            str(record.get("reason") or "") for record in excluded_records if _in_scope(record)
+        ))
+    else:
+        excluded = dict(selection.get("excluded") or {})
     scope = {
         "project_id": PROJECT_ID,
         "routine_tasks": list(ROUTINE_TASK_IDS),
@@ -938,6 +1020,7 @@ def summarize_effectiveness(
             "totals": None,
             "gaps": gaps,
             "excluded": excluded,
+            "superseded": superseded,
             "batches": batches_public,
             "scope": scope,
             "selected_batch_count": 0,
@@ -953,6 +1036,7 @@ def summarize_effectiveness(
             "totals": total_row,
             "gaps": gaps,
             "excluded": excluded,
+            "superseded": superseded,
             "batches": batches_public,
             "scope": scope,
             "selected_batch_count": len(selected),
@@ -971,30 +1055,27 @@ def summarize_effectiveness(
     totals = _row_for_group(
         selected, details, due_totals, period="累计", month=None,
     )
-    row_gap_keys = {
-        (g.get("code"), g.get("execution_id"), g.get("message"))
-        for row in rows for g in row["gaps"]
-    }
-    total_gap_keys = {
-        (g.get("code"), g.get("execution_id"), g.get("message"))
-        for g in totals["gaps"]
-    }
-    # 总缺口取总行 + 分月行并集，避免按月口径的缺口被总量掩盖
-    for row in rows:
-        for gap in row["gaps"]:
-            key = (gap.get("code"), gap.get("execution_id"), gap.get("message"))
-            if key not in total_gap_keys:
-                gaps.append(dict(gap))
-                total_gap_keys.add(key)
+    # 总缺口取总行 + 分月行并集（按 原因/执行/说明 去重），任一侧的缺口都不能被另一侧掩盖
+    seen_gap_keys: set[tuple[Any, Any, Any]] = set()
+    for gap in [*totals["gaps"], *(g for row in rows for g in row["gaps"])]:
+        key = (gap.get("code"), gap.get("execution_id"), gap.get("message"))
+        if key not in seen_gap_keys:
+            seen_gap_keys.add(key)
+            gaps.append(dict(gap))
     return {
         "rows": rows,
         "totals": totals,
         "gaps": gaps,
         "excluded": excluded,
+        "superseded": superseded,
         "batches": batches_public,
         "scope": scope,
         "selected_batch_count": len(selected),
     }
+
+
+def _count_text(value: Any) -> str:
+    return str(value) if value is not None else "无法准确计算"
 
 
 def build_summary_payload(
@@ -1006,6 +1087,7 @@ def build_summary_payload(
     rows = list(summary.get("rows") or [])
     gaps = list(summary.get("gaps") or [])
     excluded = dict(summary.get("excluded") or {})
+    superseded = list(summary.get("superseded") or [])
     scope = dict(summary.get("scope") or {})
     selected_count = int(summary.get("selected_batch_count") or 0)
     totals = summary.get("totals")
@@ -1019,6 +1101,7 @@ def build_summary_payload(
             "user_owned_task": "非系统归属任务记录",
             "missing_session_owner": "会话归属无法核实",
             "superseded_rounds": "同窗口被后轮覆盖",
+            "superseded_by_later_overlap": "被更晚的覆盖整批取代",
             "missing_metrics": "缺 metrics",
             "invalid_metrics": "指标非法",
             "invalid_audit_window": "审核窗口非法",
@@ -1045,6 +1128,7 @@ def build_summary_payload(
                 "selected_batch_count": 0,
                 "scope": scope,
                 "excluded": excluded,
+                "superseded": superseded,
                 "gaps": gaps,
             },
             "summary": (
@@ -1070,18 +1154,24 @@ def build_summary_payload(
     )
     gap_text = (
         f"；存在 {len(gaps)} 项缺口：" + "；".join(
-            dict.fromkeys(str(g.get("message") or g.get("code")) for g in gaps[:5])
+            dict.fromkeys(
+                str(g.get("message") or g.get("code")).rstrip("。") for g in gaps[:5]
+            )
         )
         + ("等" if len(gaps) > 5 else "")
         if gaps else ""
+    )
+    superseded_text = (
+        f"；{len(superseded)} 个整批已被更晚完成、审核窗口完全包含它的整批覆盖，未重复计入"
+        if superseded else ""
     )
     summary_text = (
         f"已按{scope.get('granularity')}口径汇总广东例行工单审核成效"
         f"（审核窗口起始日期 {scope.get('start_date') or '不限'}~{scope.get('end_date') or '不限'}，"
         f"任务线：{scope.get('audit_line') or 'all'}）："
-        f"{selected_count} 个有效整批，审核工单 {audited_total} 条，"
-        f"疑似异常工单 {abnormal_total} 条，识别问题线索 {issue_total} 条；"
-        f"{coverage_text}{gap_text}"
+        f"{selected_count} 个有效整批（已出正式报告的批次），审核工单 {_count_text(audited_total)} 条，"
+        f"疑似异常工单 {_count_text(abnormal_total)} 条，识别问题线索 {issue_total} 条；"
+        f"{coverage_text}{gap_text}{superseded_text}"
     ) + "。"
     if status == STATUS_SUCCESS and not any(
         value for value in (audited_total, abnormal_total, issue_total)
@@ -1097,6 +1187,7 @@ def build_summary_payload(
             "selected_batch_count": selected_count,
             "scope": scope,
             "excluded": excluded,
+            "superseded": superseded,
             "gaps": gaps,
             "totals": totals_row,
             "batches": list(summary.get("batches") or []),
