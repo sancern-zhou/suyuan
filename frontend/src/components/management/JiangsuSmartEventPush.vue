@@ -109,7 +109,7 @@
       </header>
       <p v-if="chart.subline" class="push-chart-subline">{{ chart.subline }}</p>
       <svg class="push-chart-svg" :viewBox="`0 0 378 ${chart.svgH}`" role="img" :aria-label="`${chart.track.label} 小时趋势`">
-        <rect v-if="chart.band" :x="chart.band.x" :y="chart.plot.top" :width="chart.band.width" :height="chart.plot.bottom - chart.plot.top" fill="#f3f8fd"/>
+        <rect v-if="chart.band" :x="chart.band.x" :y="chart.plot.top" :width="chart.band.width" :height="chart.plot.bottom - chart.plot.top" fill="#d8e9fb"/>
         <g v-for="tick in chart.grid" :key="`grid-${tick.value}`">
           <line :x1="chart.plot.left" :x2="chart.plot.right" :y1="tick.y" :y2="tick.y"
             stroke="#e9eff5" stroke-width="1" stroke-dasharray="3 3"/>
@@ -131,7 +131,7 @@
       </svg>
     </article>
     <footer class="push-series-foot">
-      北京时间 · 缺测时段断线<template v-if="view.window"> · 浅色区间为事件时段</template>
+      北京时间 · 缺测时段断线<template v-if="view.window"> · 蓝色区间为事件时段</template>
     </footer>
   </section>
 </template>
@@ -441,13 +441,13 @@ const charts = computed(() => {
 .push-chart-name { display: inline-flex; align-items: baseline; gap: 5px; }
 .push-chart-name strong { color: var(--push-ink); font-size: 15px; font-weight: 700; }
 .push-chart-name span { color: var(--push-mute); font-size: 11.5px; }
-.push-chart-legend { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px 9px; color: var(--push-mute); font-size: 11px; }
+.push-chart-legend { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px 9px; color: var(--push-mute); font-family: var(--push-prose); font-size: 11px; }
 .push-chart-legend > span { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
 .push-line-key { display: inline-block; width: 12px; height: 2px; border-radius: 1px; background: #1890ff; }
 .push-line-key.is-peer { background: #8a9bb0; }
-.push-chart-subline { margin: 3px 0 0; color: var(--push-mute); font-size: 11.5px; line-height: 1.45; overflow-wrap: anywhere; }
+.push-chart-subline { margin: 3px 0 0; color: var(--push-mute); font-family: var(--push-prose); font-size: 11.5px; line-height: 1.45; overflow-wrap: anywhere; }
 .push-chart-svg { display: block; width: 100%; height: auto; margin-top: 3px; overflow: visible; }
-.push-axis-text { fill: var(--push-mute); font-family: var(--push-hei); font-size: 10.5px; font-variant-numeric: tabular-nums; }
-.push-empty-chart { fill: var(--push-faint); font-size: 11px; }
-.push-series-foot { margin: 10px 0 0; padding-top: 9px; border-top: 1px solid var(--push-line); color: var(--push-faint); font-size: 11px; }
+.push-axis-text { fill: var(--push-mute); font-family: var(--push-prose); font-size: 10.5px; font-variant-numeric: tabular-nums; }
+.push-empty-chart { fill: var(--push-faint); font-family: var(--push-prose); font-size: 11px; }
+.push-series-foot { margin: 10px 0 0; padding-top: 9px; border-top: 1px solid var(--push-line); color: var(--push-faint); font-family: var(--push-prose); font-size: 11px; }
 </style>
