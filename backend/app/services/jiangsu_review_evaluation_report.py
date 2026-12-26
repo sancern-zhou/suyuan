@@ -22,7 +22,8 @@ def scope(store):
         raise ValueError('评测范围无效')
 
 
-def freeze(store, rows):
+def freeze(store, rows, window=None):
+    """冻结扫描结果。window 是 history.scan_window 给出的范围，随数据集保存，重评分时沿用。"""
     scope(store)
     unique = {}
     feedback = {}
@@ -35,10 +36,10 @@ def freeze(store, rows):
         for signal in row.get('feedback', []):
             feedback[checks.digest([cid, signal])] = dict(case_id=cid, **signal)
     if not unique:
-        raise ValueError('没有已完成的历史执行，无法生成评测')
+        raise ValueError('所选时间范围内没有已完成的历史执行，无法生成评测')
     cases = [unique[k] for k in sorted(unique)]
     snapshot = store.put('snapshot', dict(purpose=PURPOSE, version=checks.VERSION, digest=checks.digest(cases)))
-    key = store.put('dataset', dict(purpose=PURPOSE, cases=cases, snapshot_id=snapshot))
+    key = store.put('dataset', dict(purpose=PURPOSE, cases=cases, snapshot_id=snapshot, window=window))
     for signal in feedback.values():
         store.put('js_event_feedback', dict(dataset_id=key, **signal))
     return key
@@ -64,8 +65,16 @@ def summarize(records):
         n = states['pass'] + states['fail']
         coverage[name] = dict(passed=states['pass'], fail=states['fail'], unknown=states['unknown'],
                               unobserved=states[None], denominator=n, coverage=n/len(records))
+
+    def has_fail(record):
+        # 整层记 unknown 的案例里也有确定失败（其余检查项缺埋点或缺派发快照），只看 counts 会漏掉
+        return any(state == 'fail' and name not in checks.DETAIL_CHECKS
+                   for name, state in record['details'].get('checks', {}).items())
+
     return dict(counts={s:counts[s] for s in ('scored','unknown','unsupported','failed')},
-                coverage=counts['scored']/len(records), checks=coverage)
+                coverage=counts['scored']/len(records), checks=coverage,
+                definite_fail=sum(map(has_fail, records.values())),
+                all_pass=sum(r['status'] == 'scored' and not has_fail(r) for r in records.values()))
 
 
 def feedback_summary(store, key, cases):
@@ -135,10 +144,11 @@ def run(store, key, baseline=None):
                               repeated_paths_no_submit=sum(bool(p.get('repeated_read_paths') and p['no_submit'])
                                                            for p in observed),
                               reread_share_median=reread_share(observed),
+                              reread_share_submitted_median=reread_share([p for p in observed if not p['no_submit']]),
                               reread_share_no_submit_median=reread_share([p for p in observed if p['no_submit']]),
                               unchanged_results=sum(p['unchanged_read_results'] for p in observed)),
         layer_codes={'input':'L1', 'process':'L2'}, snapshot_sources=dict(sources),
-        total=len(cases), distinct_events=len(events),
+        total=len(cases), distinct_events=len(events), window=data.get('window'),
         feedback=prior['feedback'] if prior else feedback_summary(store, key, cases),
         created_at=datetime.now(timezone.utc).isoformat(),
         deviation_alarm_count=sum(c.get('observations', {}).get('input', [{},{}])[1].get('deviation_alarm', False)

@@ -3,7 +3,7 @@ import asyncio
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, Field
 
 from app.agent.evaluation import EvaluationStore
 from app.auth.dependencies import require_admin_user
@@ -47,9 +47,12 @@ async def _call(fn, *args):
 
 
 @router.post('/event-checks')
-async def event_checks(baseline: str | None = Query(None, pattern='^[a-f0-9]{64}$'), store=Depends(_store)):
-    """首次扫描已完成执行。指定报告时仅对冻结判据重新评分。"""
-    return await _call(evaluation.submit_checks, store, baseline)
+async def event_checks(baseline: str | None = Query(None, pattern='^[a-f0-9]{64}$'),
+                       since: AwareDatetime | None = Query(None), until: AwareDatetime | None = Query(None),
+                       store=Depends(_store)):
+    """扫描已完成执行并评分。默认自现行口径适用起点（2026-12-13）起；since/until 须带时区，
+    按执行完成时间取闭区间。指定报告时仅对它的冻结判据重新评分。"""
+    return await _call(evaluation.submit_checks, store, baseline, since, until)
 
 
 @router.get('/event-checks/{rid}')

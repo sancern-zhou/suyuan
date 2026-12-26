@@ -10,6 +10,31 @@ from app.services.jiangsu_review_evaluation_sources import _TASK
 from app.services.jiangsu_smart_event_store import JiangsuEventPackages, encoded, read_dispatch, source_file_name
 from app.utils.path_config import get_data_registry, resolve_agent_path
 
+# scheduled_task_executions.completed_at 存的是不带时区的北京时间
+_BEIJING = timezone(timedelta(hours=8))
+
+
+def scan_window(since=None, until=None):
+    """评分范围按执行完成时间取闭区间，返回北京时间（naive）的 ISO 文本。
+
+    默认自本口径适用起点扫起：更早的执行走旧提交入口，按现行契约评分只会得到假失败。
+    """
+    bounds = []
+    for label, value in (('开始时间', since), ('结束时间', until)):
+        if value is None:
+            bounds.append(None)
+            continue
+        if not isinstance(value, datetime) or value.tzinfo is None:
+            raise ValueError(f'{label}须为带时区的时间，例如 2026-12-26T00:00:00+08:00')
+        bounds.append(value.astimezone(_BEIJING).replace(tzinfo=None))
+    start, end = bounds
+    start = start or checks.SUPPORTED_SINCE
+    if start < checks.SUPPORTED_SINCE:
+        raise ValueError(f'现行评测口径自 {checks.SUPPORTED_SINCE:%Y-%m-%d} 起适用，之前的执行走旧提交入口')
+    if end is not None and end < start:
+        raise ValueError('结束时间早于开始时间')
+    return dict(since=start.isoformat(), until=None if end is None else end.isoformat())
+
 
 def _db_mode():
     from app.services.jiangsu_smart_event_db import smart_event_db_enabled
@@ -198,8 +223,12 @@ def observe(row, cards, reviews, messages, root, outcomes=(), *, claim=None, eve
     refs.update(version=review.get('submitted_version', review.get('version')), package=binding.get('digest'))
     if row.get('completed_at'):
         refs['completed_at'] = row['completed_at'].isoformat()
+    # 线索挂靠按桶的自然日查记录。桶键锚定最早报警、不随合并变化，当前事件的键即派发时的键。
+    from app.services.jiangsu_smart_event import _bucket_key
+    bucket = _bucket_key(event) if event else None
     inp, facts, hours = checks.inputs(attrs, event_ctx, card, package, review, binding, {'raw_event': event_id},
-                                      collected_at=package.get('collected_at'))
+                                      collected_at=package.get('collected_at'),
+                                      attach_day=bucket[1] if bucket else None)
     context_checks, context = context_quality(row['session_id'], calls)
     inp.update(context_checks)
     facts.update(context=context, event_source=source, current_event_available=bool(event),
@@ -221,7 +250,7 @@ def observe(row, cards, reviews, messages, root, outcomes=(), *, claim=None, eve
                 observations=dict(input=[inp, facts], process=[proc, diagnostic]))
 
 
-async def _page(after, limit):
+async def _page(after, limit, window):
     from sqlalchemy import select
     from app.db.models.scheduled_task_execution_db import ScheduledTaskExecutionDB as E
     from app.db.models.jiangsu_task_review_db import TaskReviewDB as R
@@ -229,9 +258,12 @@ async def _page(after, limit):
     from app.db.sync_bridge import bridge_session, session_db_session
 
     task = _TASK['event']
+    conditions = [E.task_id == task, E.completed_at.is_not(None), E.execution_id > after,
+                  E.completed_at >= datetime.fromisoformat(window['since'])]
+    if window.get('until'):
+        conditions.append(E.completed_at <= datetime.fromisoformat(window['until']))
     stmt = select(E.execution_id, E.event_id, E.session_id, E.status, E.data, E.completed_at,
-                  E.duration_seconds).where(
-        E.task_id == task, E.completed_at.is_not(None), E.execution_id > after)
+                  E.duration_seconds).where(*conditions)
     async with session_db_session() as db:
         rows = [dict(r) for r in (await db.execute(stmt.order_by(E.execution_id).limit(limit))).mappings()]
         if not rows:
@@ -267,11 +299,13 @@ async def _page(after, limit):
     return rows, reviews, messages, cards, events
 
 
-def history():
+def history(window=None):
+    """扫已完成执行生成评测案例。window 取 scan_window 的结果；缺省即本口径适用起点以来的全部。"""
     from app.db.sync_bridge import run_db
     from app.scheduled_tasks.storage.event_claim_storage import EventClaimStorage
     root = (get_data_registry() / 'jiangsu_smart_events').resolve()
     db_mode = _db_mode()
+    window = window or scan_window()
     file_cards = {}
     if not db_mode:
         manifest = JiangsuEventPackages(root / 'store.json').read_manifest()
@@ -280,7 +314,7 @@ def history():
     claims = EventClaimStorage()
     after = ''
     while True:
-        rows, reviews, messages, cards, events = run_db(_page(after, 25))
+        rows, reviews, messages, cards, events = run_db(_page(after, 25, window))
         if not rows:
             break
         if not db_mode:

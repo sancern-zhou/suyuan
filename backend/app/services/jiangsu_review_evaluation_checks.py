@@ -1,6 +1,6 @@
 """只消费一次执行的内存副本。禁止调用提交工具或用当前事件补历史输入。"""
 from collections import Counter, defaultdict
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
 from typing import get_args
@@ -25,6 +25,10 @@ VERSION = '4'
 LAYERS = ('input', 'process')
 # 定时任务执行器注入的迭代上限（backend/app/lifecycle/scheduled.py kwargs.setdefault）。
 ITERATION_LIMIT = 120
+# 本口径的适用起点（北京时间）。紧凑提交工具与证据包导读由 cba559d29（2026-12-12 20:53）引入，
+# 首个经它受理的执行完成于 2026-12-13 00:40；此前成功交付走 submit_task_review、没有导读可读，
+# 按现行契约评分只会得到假失败。
+SUPPORTED_SINCE = datetime(2026, 12, 13)
 # 小时监测数据在整点后通常滞后 1~2 小时发布；比这更晚的小时不算缺口。
 MONITORING_LAG = timedelta(hours=2)
 DELIVERY_CHECKS = ('completion_matches_receipt', 'submission_contract', 'derived_level_matches',
@@ -101,7 +105,8 @@ def _is_round_brief(path):
     return len(parts) >= 3 and parts[-3] == 'rounds' and len(parts[-1]) == 36 and parts[-1].endswith('.txt')
 
 
-def inputs(a, event, card, package, review, binding, refs, *, collected_at=None):
+def inputs(a, event, card, package, review, binding, refs, *, collected_at=None, attach_day=None):
+    """attach_day：线索挂靠所用的事件自然日（桶键的日期，ISO 文本）；见 history.observe。"""
     tags = [t for t in (event.get('clue_tags') or []) if isinstance(t, dict)]
     ids = [str(t['tag_id']) for t in tags if t.get('tag_id')]
     primary = a.get('clue_type')
@@ -172,14 +177,21 @@ def inputs(a, event, card, package, review, binding, refs, *, collected_at=None)
         claimed_snapshot_stable=_stable(stable, same),
     )
     projected = []
-    if any(sources.get(k, {}).get('record_count') for k in ('door', 'compliance')):
-        from app.services.jiangsu_smart_event import normalize_compliance_tag
+    if any(sources.get(k, {}).get('record_count') for k in ('door', 'compliance')) and (attach_day or event.get('event_start_time')):
+        from app.services.jiangsu_smart_event import _compliance_day_window, normalize_compliance_tag
+        from app.services.jiangsu_smart_event_app_orders import is_fault_order
+        # 线索挂靠只查事件自然日；证据包对凌晨事件会向前多取 6 小时，那一段的记录不会被挂上。
+        # 桶键给不出时退回事件开始日（派发快照里的摘要没有站点与标签时间，算不出桶键）。
+        day = date.fromisoformat(attach_day or hour(event['event_start_time']).date().isoformat())
+        day_start, day_end = map(presence.parse_time, _compliance_day_window(day))
         for source, hint in (('door', '门禁'), ('compliance', '工单')):
             for row in presence._rows(package.get('sources', {}).get(source)):
-                if source == 'door' and not row.get('personName'):
+                # 与线索挂靠同一规则：APP 故障单只做同站同日关联，不挂合规线索标签
+                if is_fault_order(row) or (source == 'door' and not row.get('personName')):
                     continue
                 tag = normalize_compliance_tag(row, source_hint=hint)
-                if tag:
+                at = presence.parse_time((tag or {}).get('tag_start_time'))
+                if tag and at is not None and day_start <= at <= day_end:
                     projected.append(tag['tag_id'])
     checks['compliance_projection_consistent'] = (
         set(projected) <= set(card_ids) & set(ids) if projected and card_ids and ids else None)
@@ -303,6 +315,7 @@ def process(calls, complete, execution, review, entry, *, iteration_limit=ITERAT
         **_read_diagnostics(calls),
         read_only_no_submit=names == {'read_file'} if complete else None,
         tool_calls_total=len(calls), unique_tool_names=len(names), tool_names=sorted(names),
+        calls_by_tool=dict(sorted(Counter(c['name'] for c in calls).items())),
         submit_refs=[c['ref'] for c in submits if c.get('ref')], receipt_verified=delivered,
         seconds_to_first_submit=elapsed, iteration_peak=peak, iteration_limit=iteration_limit,
         iteration_limit_exhausted=exhausted, first_read_kind=first_kind,
@@ -339,7 +352,8 @@ def delivery(final, review, event, package, hours, continuity, rule):
     diagnostics = {}
     if not final:
         return checks, diagnostics
-    from app.tools.jiangsu.submit_smart_event_judgment import SmartEventJudgment, _round_problems
+    from app.tools.jiangsu.submit_smart_event_judgment import (
+        SmartEventJudgment, _round_problems, normalize_narrative_times)
     try:
         j = SmartEventJudgment.model_validate(final['args'])
     except ValidationError as exc:
@@ -348,6 +362,8 @@ def delivery(final, review, event, package, hours, continuity, rule):
             '.'.join(str(part) for part in item['loc']) + ':' + item['type'] for item in exc.errors()][:6]
         return checks, diagnostics
     checks['submission_contract'] = True
+    # 非整点的脉络时刻受理时由代码取整到小时，事后核对用同一条规则
+    j, _ = normalize_narrative_times(j)
     fields = {f['key']: f.get('value') for s in (review.get('submission') or {}).get('sections', [])
               for f in s.get('fields', [])}
     level, _ = rules.derive_level(j.event_type, j.data_impact, j.compliance_explanation_result, j.residual_risk)
@@ -380,7 +396,8 @@ def delivery(final, review, event, package, hours, continuity, rule):
         alignment = presence.align(package.get('sources'), package)
         if alignment:
             problem = presence.review_problem(alignment, event_type=j.event_type,
-                                              compliance=j.compliance_explanation_result)
+                                              compliance=j.compliance_explanation_result,
+                                              note=j.onsite_om_note)
             # 受理时已通过提交复核；事后出现冲突只可能是规则或包已变，记 unknown 留诊断
             checks['onsite_compliance_consistency'] = True if problem is None else None
             if problem:

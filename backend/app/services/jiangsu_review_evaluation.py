@@ -163,14 +163,15 @@ async def run_evaluation_job(job, progress):
     key = job.request.get('dataset_id')
     await progress(10)
     if job.request.get('operation') == 'event_checks':
+        from app.services import jiangsu_review_evaluation_history as scanning
         from app.services import jiangsu_review_evaluation_report as reports
-        from app.services.jiangsu_review_evaluation_history import history
         reports.scope(store)
         baseline = job.request.get('baseline')
         if baseline:
             key = (await asyncio.to_thread(reports.report, store, baseline))['dataset_id']
         else:
-            key = await asyncio.to_thread(reports.freeze, store, history())
+            window = job.request.get('window') or scanning.scan_window()
+            key = await asyncio.to_thread(reports.freeze, store, scanning.history(window), window)
         await progress(50)
         rid = await asyncio.to_thread(reports.run, store, key, baseline)
         await progress(100)
@@ -184,14 +185,21 @@ async def run_evaluation_job(job, progress):
     return {'dataset_id': key, 'run_id': output['run_id']}
 
 
-def submit_checks(store, baseline=None):
+def submit_checks(store, baseline=None, since=None, until=None):
+    """提交扫描作业。时间窗在入队前校验并换算成北京时间，随作业请求保存。"""
     from app.agent.evaluation.jobs import get_evaluation_jobs
+    from app.services import jiangsu_review_evaluation_history as scanning
     from app.services import jiangsu_review_evaluation_report as reports
     reports.scope(store)
+    request = {'operation': 'event_checks', 'baseline': baseline}
     if baseline:
+        if since or until:
+            raise ValueError('按基线报告重新评分沿用它的冻结范围，不能再指定时间窗')
         reports.report(store, baseline)
+    else:
+        request['window'] = scanning.scan_window(since, until)
     job = get_evaluation_jobs().submit(store.project_id, store.owner_id, JOB_KIND,
-        {'operation': 'event_checks', 'baseline': baseline}, max_attempts=1)
+                                       request, max_attempts=1)
     return {'job_id': job.job_id, 'status': job.status}
 
 
