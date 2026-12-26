@@ -72,7 +72,11 @@ def review_record(review_id, version, subject, *, operations=(), fields=None, ex
 
 def test_history_and_pairing(store, monkeypatch, tmp_path):
     monkeypatch.setattr('app.utils.path_config.get_data_registry', lambda: tmp_path)
-    monkeypatch.setattr(history, 'history', lambda: iter([fixture_case(i) for i in range(12)]))
+    scanned = []
+    def rows(window=None):
+        scanned.append(window)
+        return iter([fixture_case(i) for i in range(12)])
+    monkeypatch.setattr(history, 'history', rows)
     async def progress(percent):
         pass
     job = SimpleNamespace(project_id=store.project_id, owner_id=store.owner_id, request={'operation':'event_checks'})
@@ -86,7 +90,14 @@ def test_history_and_pairing(store, monkeypatch, tmp_path):
     assert info['deviation_alarm_count'] == 12
     assert info['layers']['process']['coverage'] == 0
     assert info['layers']['input']['checks']['input.clue_ids_bound']['fail'] == 12
-    monkeypatch.setattr(history, 'history', lambda: pytest.fail('重评分不得读取线上历史'))
+    # 扫描范围随数据集保存并写进报告；没指定时即现行口径的适用起点
+    assert scanned == [history.scan_window()]
+    assert info['window'] == reports.dataset(store, first['dataset_id'])['window'] == scanned[0]
+    assert info['window']['since'] == checks.SUPPORTED_SINCE.isoformat() and info['window']['until'] is None
+    # 整层记 unknown 的案例里也有确定失败，counts 之外单列
+    assert info['layers']['input']['definite_fail'] == 12 and info['layers']['input']['all_pass'] == 0
+    assert info['layers']['process']['definite_fail'] == 0 and info['layers']['process']['all_pass'] == 0
+    monkeypatch.setattr(history, 'history', lambda window=None: pytest.fail('重评分不得读取线上历史'))
     job.request['baseline'] = baseline
     rerun = asyncio.run(service.run_evaluation_job(job, progress))
     diff = reports.report(store, rerun['report_id'])['layers']
@@ -264,10 +275,11 @@ def test_delivery_drift_is_unknown_not_fail():
     drifted = review_record('r', 2, 'alarm:1', fields=fields_for(ARGS, 'P0'))
     states, details = checks.delivery(final, drifted, event, package, hours, None, '有数据影响')
     assert states['derived_level_matches'] is None and details['level_drift'] == {'stored': 'P0', 'recomputed': 'P3'}
-    # 叙述时间不在整点：仍是确定失败
+    # 非整点的脉络时刻受理时由代码取整到小时：按取整后的时刻核对，与提交工具同一条规则
     off = {**ARGS, 'narrative': {**ARGS['narrative'], 'onset': '2026-12-20T01:12:00'}}
-    states, _ = checks.delivery({**final, 'args': off}, review, event, package, hours, None, '有数据影响')
-    assert states['narrative_time_valid'] is False and states['internal_fields_consistent'] is False
+    states, details = checks.delivery({**final, 'args': off}, review, event, package, hours, None, '有数据影响')
+    assert states['narrative_time_valid'] is True and states['internal_fields_consistent'] is True
+    assert details['narrative_times'] == ['2026-12-20T01:00:00']
     # 按现行模型校验失败（旧契约字段）：unknown 留诊断
     legacy = {k: v for k, v in ARGS.items() if k != 'residual_risk'}
     states, details = checks.delivery({**final, 'args': legacy}, review, event, package, hours, None, '有数据影响')
@@ -279,6 +291,13 @@ def test_delivery_drift_is_unknown_not_fail():
                                                             personName='张三', eventName='刷卡')]}}}}
     states, details = checks.delivery(final, review, event, door_pkg, hours, None, '有数据影响')
     assert states['onsite_compliance_consistency'] is None and details['onsite_conflict'] is True
+    # 有临近在场记录却填「不能解释」：受理时要求写明依据，事后按同一规则核对
+    unexplained = {**ARGS, 'compliance_explanation_result': '不能解释'}
+    states, details = checks.delivery({**final, 'args': unexplained}, review, event, door_pkg, hours, None, '有数据影响')
+    assert states['onsite_compliance_consistency'] is None and details['onsite_conflict'] is True
+    explained = {**unexplained, 'onsite_om_note': '门禁是保洁进出，采样间无人作业'}
+    states, details = checks.delivery({**final, 'args': explained}, review, event, door_pkg, hours, None, '有数据影响')
+    assert states['onsite_compliance_consistency'] is True and 'onsite_conflict' not in details
     assert all(v is None for v in checks.delivery(None, review, event, package, hours, None, None)[0].values())
 
 
@@ -517,3 +536,134 @@ def test_admin_http_isolation(store, monkeypatch, tmp_path):
         assert client.get(url + '/bundles?limit=21').status_code == 422
         user.id = 'another'
         assert client.get(url).status_code == 404
+
+
+def test_scan_window_is_beijing_time_inside_the_supported_era():
+    # 默认即现行口径的适用起点，上界开放
+    assert history.scan_window() == {'since': '2026-12-13T00:00:00', 'until': None}
+    # 带时区的界限换算成北京时间：completed_at 存的是北京时间
+    since = datetime(2026, 12, 25, 16, 0, tzinfo=timezone.utc)
+    until = datetime(2026, 12, 26, 0, 30, tzinfo=timezone(timedelta(hours=8)))
+    assert history.scan_window(since, until) == {'since': '2026-12-26T00:00:00',
+                                                 'until': '2026-12-26T00:30:00'}
+    beijing = timezone(timedelta(hours=8))
+    for bad in (dict(since=datetime(2026, 12, 26)),                                      # 不带时区
+                dict(since=datetime(2026, 12, 12, 23, 0, tzinfo=beijing)),               # 旧提交入口时代
+                dict(since=until, until=since), dict(until='2026-12-26T00:30:00+08:00')):  # 结束早于开始 / 不是时间
+        with pytest.raises(ValueError):
+            history.scan_window(**bad)
+
+
+def test_event_checks_window_over_http(store, monkeypatch, tmp_path):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.agent.evaluation import jobs
+    from app.api import jiangsu_review_evaluation_routes as routes
+    api = FastAPI()
+    api.include_router(routes.router)
+    monkeypatch.setattr(routes, 'get_data_registry', lambda: tmp_path)
+    api.dependency_overrides[routes.require_admin_user] = lambda: SimpleNamespace(id='admin')
+    sent = []
+    def submit(project, owner, kind, request, max_attempts):
+        sent.append(request)
+        return SimpleNamespace(job_id='job-%d' % len(sent), status='queued')
+    monkeypatch.setattr(jobs, 'get_evaluation_jobs', lambda: SimpleNamespace(submit=submit))
+    url = '/api/jiangsu/review-evaluation/event-checks'
+    with TestClient(api) as client:
+        assert client.post(url).json()['job_id'] == 'job-1'
+        assert sent[0] == {'operation': 'event_checks', 'baseline': None,
+                           'window': {'since': '2026-12-13T00:00:00', 'until': None}}
+        ok = client.post(url + '?since=2026-12-25T16:00:00Z&until=2026-12-26T00:30:00%2B08:00')
+        assert ok.status_code == 200
+        assert sent[-1]['window'] == {'since': '2026-12-26T00:00:00', 'until': '2026-12-26T00:30:00'}
+        # 不带时区的时间在入队前拒绝；早于口径适用起点的范围说明原因
+        assert client.post(url + '?since=2026-12-26T00:00:00').status_code == 422
+        old = client.post(url + '?since=2026-12-01T00:00:00%2B08:00')
+        assert old.status_code == 422 and '旧提交入口' in old.json()['detail']
+        assert len(sent) == 2
+
+
+def test_summary_counts_definite_failures_hidden_by_unknown_layers():
+    def record(status, **states):
+        return dict(status=status, details=dict(checks=states))
+    records = {
+        'a': record('unknown', input_clue_ids_bound='fail', input_monitoring_window_coverage='unknown'),  # 确定失败
+        'b': record('unknown', input_clue_ids_bound='unknown'),                                        # 纯判不了
+        'c': record('scored', input_clue_ids_bound='pass', input_monitoring_window_coverage='pass'),   # 全过
+        'd': record('scored', input_clue_ids_bound='pass', input_monitoring_window_coverage='fail'),
+        'e': record('failed'),                                                                          # 投影异常
+    }
+    # 明细项失败不计入
+    records['f'] = dict(status='unknown', details=dict(checks={'process.submission_contract': 'fail'}))
+    summary = reports.summarize(records)
+    assert (summary['definite_fail'], summary['all_pass']) == (2, 1)
+    assert summary['counts'] == {'scored': 2, 'unknown': 3, 'unsupported': 0, 'failed': 1}
+
+
+def test_compliance_projection_shares_the_attach_rule_with_sync():
+    """评测投影与线索挂靠同一规则：APP 故障单只关联不挂标签；只查事件自然日。"""
+    from app.services.jiangsu_smart_event import normalize_compliance_tag
+    fault = dict(orderType='Fault', workingOrderCode='IF1', orderTitle='现场检修采样管路',
+                 stationCodeStr='s1', createTime='2026-12-20 09:50:00')
+    patrol = dict(orderType='Check', orderTypeStr='巡检单', workingOrderCode='WO1',
+                  orderTitle='例行巡检', createTime='2026-12-20 10:00:00')
+    # 凌晨事件的证据包向前多取 6 小时：前一天深夜建的处置工单进了包，挂靠不会给它挂标签
+    dispatch = dict(orderType='InstrumentFault', orderTypeStr='仪器故障报警', workingOrderCode='IF0',
+                    orderTitle='示例站智能事件处置工单', orderContent='标气核查', createTime='2026-12-19T21:35:00')
+    rows = [fault, patrol, dispatch]
+    package = {'event_id': 'e', 'collected_at': 'v1',
+               'sources': {'compliance': {'status': 'success', 'data': {'list': rows}}}}
+    attrs = dict(smart_event_id='e', clue_type='仪器状态超上下限报警', evidence_package_id='v1')
+    alarm = dict(tag_id='t1', tag_name='仪器状态超上下限报警', tag_category='报警', tag_source='平台')
+    attached = normalize_compliance_tag(patrol, source_hint='工单')
+    ids = ['t1', attached['tag_id']]
+
+    def consistent(card_ids, **kw):
+        card = dict(event_id='e', input_clue_ids=card_ids,
+                    input_evidence_facts={'sources': {'compliance': {'status': 'success', 'record_count': 3}}})
+        return checks.inputs(attrs, {'event_id': 'e', 'clue_tags': [alarm, attached],
+                                     'event_start_time': '2026-12-20T00:00:00'}, card, package,
+                             dict(subject_id='e'), dict(references=True, stable=True, digest='x', bound=True),
+                             {'raw_event': 'e'}, collected_at='v1', **kw)[0]['compliance_projection_consistent']
+
+    labels = [normalize_compliance_tag(r, source_hint='工单')['tag_name'] for r in rows]
+    assert labels == ['维修记录', '进站记录', '校准记录']
+    assert consistent(ids) is True                                   # 缺桶键时按事件开始日（12-20）
+    assert consistent(ids, attach_day='2026-12-20') is True          # 只投自然日内的巡检单
+    assert consistent(ids, attach_day='2026-12-19') is False         # 换成前一天，深夜那张处置工单就该挂
+    assert consistent(['t1'], attach_day='2026-12-20') is False      # 巡检单确实该挂：漏挂才是投影不一致
+
+
+def test_process_diagnostics_count_calls_per_tool():
+    calls = [dict(name='execute_python', args={}, result={'status': 'success'}, ref=str(i), timestamp=None,
+                  iteration=i + 1) for i in range(3)]
+    calls.append(dict(name=checks.SUBMIT, args=ARGS, result=submit_receipt(), ref='s', timestamp=None, iteration=4))
+    _, info, _ = checks.process(calls, True, {'status': 'success'}, review_record('r', 2, 'alarm:1'), None)
+    assert info['calls_by_tool'] == {'execute_python': 3, checks.SUBMIT: 1}
+
+
+def test_loader_dispatches_every_registrar_and_evaluation_handler(monkeypatch):
+    """回归：作业 handler 只能经共享装载器注册；夹具里手工注册会让断线测不出来。"""
+    from app import tools
+    from app.agent.evaluation import jobs
+    from app.project_config import load_project_context
+
+    context = load_project_context('jiangsu-ops')
+    real = tools.load_extension(context.manifest.project, 'tools')
+    called = []
+    def spy(name, registrar):
+        def run(registry, active):
+            called.append(name)
+            registrar(registry, active)
+        return run
+    monkeypatch.setattr(tools, 'load_extension', lambda *_: SimpleNamespace(
+        REGISTRARS={name: spy(name, fn) for name, fn in real.REGISTRARS.items()}))
+    handlers = jobs._handlers.setdefault(context.manifest.project, {})
+    before = dict(handlers)
+    try:
+        tools.create_global_tool_registry(context)
+        assert sorted(called) == sorted(real.REGISTRARS)
+        assert handlers.get(service.JOB_KIND) is service.run_evaluation_job
+    finally:
+        handlers.clear()
+        handlers.update(before)

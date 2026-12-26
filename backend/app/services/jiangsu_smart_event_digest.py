@@ -341,7 +341,8 @@ def _regional(deltas, monitor=None):
     if not isinstance(deltas, dict):
         yield _cell(deltas)
         return
-    yield "## index.sources.comparison.regional_deltas（index.json 原值，CO mg/m³，其余常规污染物 μg/m³）"
+    # 标题只给原文位置，不写“原值”：导读与原始来源同值，写成“原值”会引导模型再回原始文件核对
+    yield "## 区域对比（index.json → sources.comparison.regional_deltas；CO mg/m³，其余常规污染物 μg/m³）"
     yield _fields(deltas, ("window", "trend_window"))
     monitor = monitor if isinstance(monitor, dict) else {}
     window = deltas.get("window")
@@ -757,10 +758,12 @@ def _alarm_event_lines(events, keys, multi_station=False):
 
 
 def _alarm_summary_lines(events, keys):
+    """窗口外告警按内容分组列出每次的时刻与恢复状态，不展开原文。"""
     groups = {}
     for at, description in ((key[1], key[0]) for key in keys):
         groups.setdefault((events[(description, at)]["category"], description), []).append(at)
     for (_category, description), times in sorted(groups.items(), key=lambda item: min(item[1])):
+        times = sorted(times)
         total = len(times)
         recovered = sum(1 for at in times if events[(description, at)]["recovered"])
         if recovered == total:
@@ -769,7 +772,8 @@ def _alarm_summary_lines(events, keys):
             state = "均未恢复" if total > 1 else "未恢复"
         else:
             state = f"已恢复 {recovered}、未恢复 {total - recovered}"
-        yield f"- {description}：{_span(min(times), max(times))} 共 {total} 次（{state}）"
+        moments = "、".join(_moment_text(at) for at in times)
+        yield f"- {description}：{moments}，共 {total} 次（{state}）"
 
 
 def _alarm_digest_lines(merged, sources, package):
@@ -826,8 +830,7 @@ def _alarm_digest_lines(merged, sources, package):
            f"含此前发生且仍未恢复的告警）：{len(hits)} 次" + ("，逐次列出" if hits else ""))
     yield from _alarm_event_lines(events, hits, multi_station)
     if rest:
-        yield (f"## 该时段之外另有 {len(rest)} 次告警，只给计数"
-               "（不解释本次线索，逐条见来源文件）")
+        yield (f"## 该时段之外另有 {len(rest)} 次告警（不解释本次线索，仅列出时刻；原文见来源文件）")
         yield from _alarm_summary_lines(events, rest)
 
 

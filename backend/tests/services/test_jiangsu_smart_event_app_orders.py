@@ -35,7 +35,7 @@ async def test_five_minute_only_marks_reach_digest(tmp_path):
     path = write_package_dir(tmp_path, {"event_id": "E", "sources": {"monitoring": result}}, with_digest=True)
     assert "M=设备维护" in (path.parent / "digest-00-index.txt").read_text(encoding="utf8")
     text = "\n".join(_source_lines("monitoring", result, {}))
-    for label in ("M=设备维护", "R=数据突变", "r=数据不变", "Lsp=数据超下限", "10:15:00", "sO2=M"):
+    for label in ("M=设备维护", "R=数据突变", "r=数据不变", "Lsp=数据超下限", "12-24 10:15", "so2=M"):
         assert label in text
 
 

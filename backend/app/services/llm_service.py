@@ -2665,12 +2665,31 @@ class LLMService:
             # 中转/自建网关常以 openai 兼容协议暴露 DeepSeek（本环境模型名
             # MDDEEPSEEK...，上游实为 DeepSeek-V4.1-Flash），网关默认开启思考：
             # 长上下文 + 多工具时推理占满预算，正文为空或流在 tool_call 参数
-            # 中途被截断（2026-11-13 空回答事故）。显式关闭思考后恢复正常。
-            payload["enable_thinking"] = False
+            # 中途被截断（2026-11-13 空回答事故）。SCNET 网关按挡位开关（flash 关 /
+            # pro 保持思考，与 anthropic_messages 路径同一策略），其它中转仍显式关闭。
+            from app.services.llm_thinking_policy import (
+                get_agent_caller_tier,
+                get_request_tier,
+                should_disable_thinking,
+            )
+
+            if self.provider in SCNET_PROVIDERS:
+                disable, reason = should_disable_thinking(
+                    getattr(settings, f"{self.provider}_disable_thinking", True),
+                    request_tier=get_request_tier(),
+                    caller_tier=get_agent_caller_tier(),
+                )
+            else:
+                disable, reason = True, "relay_default"
+            if disable:
+                payload["enable_thinking"] = False
             logger.info(
-                "chat_completions_deepseek_thinking_disabled",
+                "chat_completions_deepseek_thinking",
                 provider=self.provider,
                 model=self.model,
+                disabled=disable,
+                reason=reason,
+                caller_tier=get_agent_caller_tier(),
             )
         return payload
 

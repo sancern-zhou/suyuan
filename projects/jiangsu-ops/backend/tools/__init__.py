@@ -256,15 +256,17 @@ def register_audit(registry, context):
         except ImportError as e:
             logger.warning("tool_import_failed", tool="jiangsu_ops_audit_tools", error=str(e))
 
-
-def register_evaluation(registry, context):
     # 研判评测的评分作业 handler：注册进共享评测队列，由后台 worker 消费。
-    # 评分是纯历史对照，不调模型、不写业务审核记录。
-    from app.agent.evaluation.jobs import register_evaluation_handler
-    from app.services.jiangsu_review_evaluation import JOB_KIND, run_evaluation_job
+    # 评分是纯历史对照，不调模型、不写业务审核记录。共享装载器只按固定组名调用
+    # REGISTRARS，新起的组名不会被调用，所以挂在 audit 组内。
+    try:
+        from app.agent.evaluation.jobs import register_evaluation_handler
+        from app.services.jiangsu_review_evaluation import JOB_KIND, run_evaluation_job
 
-    register_evaluation_handler(context.manifest.project, JOB_KIND, run_evaluation_job)
-    logger.info("evaluation_handler_loaded", kind=JOB_KIND)
+        register_evaluation_handler(context.manifest.project, JOB_KIND, run_evaluation_job)
+        logger.info("evaluation_handler_loaded", kind=JOB_KIND)
+    except ImportError as e:
+        logger.warning("tool_import_failed", tool="jiangsu_review_evaluation", error=str(e))
 
 
 def register_workflows(registry, context):
@@ -277,5 +279,4 @@ REGISTRARS = {
     "queries": register_queries,
     "audit": register_audit,
     "workflows": register_workflows,
-    "evaluation": register_evaluation,
 }

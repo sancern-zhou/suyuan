@@ -354,13 +354,22 @@ def review_summary(alignment: OnsiteAlignment) -> str:
 
 def review_problem(alignment: OnsiteAlignment | None, *, event_type: str, compliance: str,
                    note: str | None = None) -> str | None:
-    """在场记录不能被抹去，但不据此强定成因或处置类型。"""
+    """在场记录不能被抹去，但不据此强定成因或处置类型。
+
+    与技能规则同一条判定表：命中在场时，仅有在场记录填部分解释；无合规记录一律不行；
+    不能解释要有独立依据并写在 onsite_om_note（代码只要求写明，依据是否成立由人工复核）。
+    """
     if not alignment or not alignment.near:
         return None
+    nearby = "线索前后 6 小时内有门禁记录或安防抓拍在场记录"
     if compliance == "无合规记录" or (event_type == COMPLIANT_TYPE and compliance in NEGATIVE_RESULTS):
-        return (f"在场与工单对齐：{review_summary(alignment)}。线索前后 6 小时内有门禁记录或安防抓拍在场记录，不能填写无合规记录。"
+        return (f"在场与工单对齐：{review_summary(alignment)}。{nearby}，不能填写无合规记录。"
                 "优先按合规运维核查，onsite_om_note 可补充说明；仅证明到场时填部分解释，不能推定具体作业。"
                 "独立原因请在成因判断中说明，无法区分时提交人工补证。")
+    if compliance == "不能解释" and not (note or "").strip():
+        # 2026-12-26 评审：只拦「无合规记录」时，模型改以「无作业记录」为由填不能解释过关。
+        return (f"在场与工单对齐：{review_summary(alignment)}。{nearby}：仅有在场记录、没有作业内容时填部分解释；"
+                "有独立依据证明确实无关才填不能解释，并在 onsite_om_note 写明依据。")
     return None
 
 

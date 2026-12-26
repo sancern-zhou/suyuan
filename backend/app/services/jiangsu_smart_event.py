@@ -21,7 +21,7 @@ import json
 import os
 import tempfile
 from copy import deepcopy
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -422,6 +422,16 @@ def _compliance_rows(result: Any) -> list[dict[str, Any]]:
 def _compliance_station_code(row: dict[str, Any]) -> str:
     """工单列表行的站点编码在 ``stationCodeStr``，质控行在 ``stationCode``。"""
     return str(row.get("stationCodeStr") or row.get("stationCode") or row.get("code") or "").strip()
+
+
+def _compliance_day_window(day: date) -> tuple[str, str]:
+    """合规挂靠只看事件自然日内的记录，证据包对凌晨事件向前多取的时段不挂。
+
+    工单/质控/门禁工具约定的是不带时区的本地时间：带时区的 ISO 串会让质控查询在
+    asyncpg 绑定时报 naive/aware 相减错误（2026-12-23 实测 10 个站全部失败）。
+    """
+    return (datetime.combine(day, datetime.min.time()).strftime("%Y-%m-%d %H:%M:%S"),
+            datetime.combine(day, datetime.max.time().replace(microsecond=0)).strftime("%Y-%m-%d %H:%M:%S"))
 
 
 def normalize_alarm_event(record: dict[str, Any]) -> dict[str, Any]:
@@ -1797,10 +1807,7 @@ class JiangsuSmartEventService:
         if not buckets_by_site:
             return {"status": "no_buckets", "attached": 0, "stations": 0, "date": day_text}
         station_codes = list(buckets_by_site)
-        # 工单/质控工具约定的是不带时区的本地时间：带时区的 ISO 串会让质控查询在
-        # asyncpg 绑定时报 naive/aware 相减错误（2026-12-23 实测 10 个站全部失败）。
-        day_start = datetime.combine(day, datetime.min.time()).strftime("%Y-%m-%d %H:%M:%S")
-        day_end = datetime.combine(day, datetime.max.time().replace(microsecond=0)).strftime("%Y-%m-%d %H:%M:%S")
+        day_start, day_end = _compliance_day_window(day)
         clues: list[tuple[str, dict[str, Any]]] = []
         sources: dict[str, dict[str, int]] = {}
         errors: list[str] = []
@@ -1825,7 +1832,7 @@ class JiangsuSmartEventService:
         links = {}
 
         async def collect_orders() -> None:
-            from app.services.jiangsu_smart_event_app_orders import order_link
+            from app.services.jiangsu_smart_event_app_orders import is_fault_order, order_link
 
             # 超过 24 行的工具结果会折叠。逐页读取，不从模型预览推断全量。
             for offset in range(0, len(station_codes), _COMPLIANCE_BATCH_STATIONS):
@@ -1850,7 +1857,7 @@ class JiangsuSmartEventService:
                         station = _compliance_station_code(row)
                         if station not in batch:
                             continue
-                        if row.get("orderType") == "Fault":
+                        if is_fault_order(row):
                             link = order_link(row, day_text)
                             if not link:
                                 continue

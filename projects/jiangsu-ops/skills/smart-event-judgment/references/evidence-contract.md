@@ -1,16 +1,16 @@
 # 智能事件证据包契约
 
-证据仅限任务上下文给出的证据包。任务上下文没有 `evidence_entry_path`、或该文件不存在时，按 [旧版证据契约](projects/jiangsu-ops/skills/smart-event-judgment/references/legacy-evidence-contract.md) 从 `index.json` 读起；旧证据格式不表示旧提交部署。
+证据仅限任务上下文给出的证据包。任务上下文没有 `evidence_entry_path`、或该文件不存在时，按 [旧版证据契约](projects/jiangsu-ops/skills/smart-event-judgment/references/legacy-evidence-contract.md) 从 `index.json` 读起（旧包是单行 JSON，`read_file` 只返回预览）；旧证据格式不表示旧提交部署。
 
 ## 阅读顺序
 
 1. 先读 `evidence_entry_path` 指向的证据导读首屏（研判全景，证据足够即停止取证；目录和明细按需续读）（证据包目录下的 `digest-00-index.txt`，2000 字符以内）：事件上下文与时间窗、线索时刻读数（线索所在整点及其前一整点的本站原始读数与邻站同期均值，括号内是数据标记）、「在场与工单对齐」（代码给出的六小时窗口、记录相对线索时刻、同站工单及先后）；续页是来源与摘要文件表（状态、记录数、原因、摘要页）及缺口。多线索窗口的具体判定以技能正文“在场与工单”为准。
 2. 若全景不足以判断，按来源表只补查与缺口相关的摘要分片（均为 `.txt`，每页不超过 2000 字符）：本站小时监测、区域对比与逐小时对齐、诊断告警汇总、仪器状态量程与异常点、动环历史、城市气象、合规工单、质控记录、门禁、视频线索。过长的来源拆成 `-a`、`-b` 等续页，每页开头的“原始数据”行标明原文路径；采集口径说明单独一页（含未采集来源的判定条件），需要知道某来源为何被跳过时再读。摘要里的表：`—` 表示空值或未提供；每行取值都相同的列不占表宽，折成表前的一句说明（如“站码=3103A（各行相同）”）；本站气象与污染物在同一张小时表里。区域对比只计算纯数值，带数据标记的读数在均值与对齐里留空，摘要会补注原文（如 `985(Hsp)`），不要读成缺测。
 3. 增量轮核对 `round_brief_path` 中的反馈及变化。已经获得所需事实时不重复读页，确实截断时仅补缺失段。
-4. 摘要不够时再读原始来源。`index.json` 与 `sources/<name>.json` 是 JSON，用 `execute_python` 解析（路径以仓库根为基准）；导读缺失的旧包是单行 JSON，`read_file` 只返回预览。
-5. `evidence_package_path`/`persisted_path` 指向 `index.json`，用于核对事件编号与站点。不要一次读取全部来源，也不要把单个来源的部分内容当成整包。
+4. 导读页由代码从原始来源生成，页上已列出的事实（读数、逐小时对齐表、均值差、窗口内告警、标记时段、窗口外告警的时刻）直接引用，不为“核对”重读或重算。只有某一页明确写了内容被省略（“已省略 N 条”“明细见来源文件”“原文见来源文件”），且被省略的明细可能改变结论时，才读那一处原始来源：用 `read_data` 按该页“原始数据”行指明的文件与嵌套 `path` 取记录，`where`/`select` 筛选分页，不逐键遍历、不打印元数据；需要计算时再用 `execute_python`。
+5. 读原始来源的 JSON 记录用 `read_data`（`file_path` 用项目相对路径或 `read_file` 回执里的 `path`；嵌套数组用 `path` 定位，如 `data.station_5minute.data`、`data.0.result.alarmLogs`、`data.list`），需要计算或聚合时再用 `execute_python`（脚本在临时目录运行，`open()` 要用绝对路径）。`index.json → sources.<来源名>` 只有状态、记录数和元数据（闸门告警在 `gate.alarms`），逐条记录在 `sources/<来源名>.json → data`；事件编号、站点、各来源状态与缺口导读首屏已给出，不需要先读 `index.json`。不要一次读取全部来源，也不要把单个来源的部分内容当成整包。
 
-摘要是原始来源的可读视图，不是新的证据：两者不一致时以 `index.json` 与来源文件为准。证据包里没有的数据记为缺口，不另行取数。
+导读与原始来源出自同一份数据，以导读为阅读依据。两者都已读到且发现不一致时，以原始来源为准并在结论里说明，不为此去读原始来源。证据包里没有的数据记为缺口，不另行取数。
 
 ## 时间窗与版本边界
 
@@ -18,13 +18,13 @@
 
 ## 字段
 
-- 站房告警按 `time_windows.station_alarm` 的滚动 24 小时取发生记录，数采按 `time_windows.day` 取数（凌晨可跨日）。分别核对来源状态、实际起止、记录时刻和恢复证据。两个来源不能互相替代或直接相加。摘要里的「诊断告警汇总」把仪器闸门、动环闸门、数采、站房四个来源的告警按「告警内容+告警时间」合并展示：同一次告警只列一遍，平台的触发行与恢复行并作一次（写恢复时间，1900 年哨兵不算恢复），持续期间的逐小时补报不算新告警；线索前后 6 小时内的告警逐次列出（含此前发生、至今未恢复且末次检测落在时段内的），窗口外只给计数，需要时再读来源文件。合并只是去重，不代表已证明同因。旧包可能只有站房分类统计，未保留明细不能当作零告警。重叠计数按取证小时计算，只提示时间关系，不能证明同因；1900 年恢复时间不证明仍在报警。
+- 站房告警按 `time_windows.station_alarm` 的滚动 24 小时取发生记录，数采按 `time_windows.day` 取数（凌晨可跨日）。分别核对来源状态、实际起止、记录时刻和恢复证据。两个来源不能互相替代或直接相加。摘要里的「诊断告警汇总」把仪器闸门、动环闸门、数采、站房四个来源的告警按「告警内容+告警时间」合并展示：同一次告警只列一遍，平台的触发行与恢复行并作一次（写恢复时间，1900 年哨兵不算恢复），持续期间的逐小时补报不算新告警；线索前后 6 小时内的告警逐次列出（含此前发生、至今未恢复且末次检测落在时段内的），窗口外仅列出每次的时刻与恢复状态，需要时再读来源文件。合并只是去重，不代表已证明同因。旧包可能只有站房分类统计，未保留明细不能当作零告警。重叠计数按取证小时计算，只提示时间关系，不能证明同因；1900 年恢复时间不证明仍在报警。
 
 - `event_id`、`event_context`：事件、站点、主线索和原始告警标识。
 - `profile`：按主线索选择的取证范围；它描述采集策略，不是最终事件类型。
 - `time_windows.event`、`time_windows.hour`、`time_windows.day`：事件窗口、前后扩展查询窗口和自然日合规窗口。
-- `sources`：各来源检查 `success`、`status`、`summary`、`record_count`、`metadata` 和 `data`。`gaps`：未接入、接口不可用、空结果或其他证据缺口；`empty`、`failed`、`unavailable` 不得混为一谈。
-- `sources.comparison`：`data` 是本站与同区周边站点的逐小时六项污染物原始记录，图表也读这份原始行；`regional_deltas`（事件窗口均值差、`event_hourly_alignment` 事件窗口前后各 3 小时的逐小时对齐序列、`event_trend_comparison`、`trend_comparison`）在 `index.json` 的 `sources.comparison.regional_deltas` 下，`sources/comparison.json` 里只有 `data/event_id/source`。同区邻站数量以 `nearby_stations.station_count` 为准。
+- `sources`：各来源的 `success`、`status`、`summary`、`record_count`、`metadata`，导读首屏的来源表已逐项列出。`index.json` 里只有这些元数据，逐条记录在 `sources/<来源名>.json → data`。`gaps`：未接入、接口不可用、空结果或其他证据缺口；`empty`、`failed`、`unavailable` 不得混为一谈。
+- `sources.comparison`：「区域对比与逐小时对齐」摘要页已给出事件窗口均值差、`event_hourly_alignment`（事件窗口前后各 3 小时的逐小时对齐序列）和趋势概括，直接引用。`comparison.data` 是本站与同区周边站点的逐小时六项污染物原始记录（`sources/comparison.json`），图表也读这份原始行，只在回查摘要未列出的时点时才读。同区邻站数量以摘要页的 `nearby_stations station_count` 为准，为 0 就是没有同区邻站。
 - `sources.video`：安防告警记录，按事件自然日从运维源库 `opa_product_data.dbo.VDO_Alarm` 抓取（站点编码+AlarmTime）。每条含 `id/alarm_id`、`event_type`（`FaceStrange` 人脸抓拍 / `BehavioralAnalysis` 行为分析）、`event_type_real`、`captured_at`、`camera_index_code`、`camera_name`（来自 `VDO_Equipment`）、`process_result`、`process_user_name`、`image_available`、`image_path`。`AlarmEndTime` 全空、无处理状态列，处理字段仅少量行有值；城市/区县/运维单位不在本表中，不要臆造。`image_path` 指向已缓存的抓拍图片（项目相对路径），用 `read_file` 读取即可直接查看画面；其余有图记录（`image_available=true` 但无 `image_path`）可由页面按 `alarm_id` 按需取图。安防告警类型不是雾炮喷淋/人员进入采样区等视频行为标签，也不能把 `FaceStrange`/`BehavioralAnalysis` 直接当成人为干扰结论；画面内容需结合图片核验，无图或失败时记为非阻断性缺口。导读可列出人员在场时段、线索前后最近的进站/抓拍、异常标记时段及当日同站工单。以触发告警为准，逐条核对设备、时刻与数据影响。事件窗口取的是线索时刻，不等同于异常开始。未触发事件的缺数、异常标记或停评只作背景；除非有连续异常、同一故障机理或现场记录证明同因，不得据此提前异常开始、推定触发原因或计入本次数据影响。
 - `sources.door`：门禁进出记录（事件自然日）：每行含人员姓名 `personName`、门禁点 `doorName`/设备 `devName`、事件时间 `eventTime`、事件类型 `eventName`/`eventType`（如合法卡比对通过、按钮开门）以及 `inAndOutType` 等。门禁是离散开门事件，人员姓名可能为空（按钮开门、未登记卡、接口字段缺失）；`inAndOutType` 方向口径尚未确认，不直接按 1/-1 解读进出。无记录、失败或空姓名不得写成“无人进站”。安防告警（`sources.video`）的抓拍图片与门禁人员姓名在同一时间窗内可相互印证，作为判断运维人员是否进入站房的依据（门禁提供姓名、安防告警提供人脸照片）；仍需结合在场时段与作业证据判断是否属于合规运维，计划工单、故障单常为事后补录，缺失不否定在场记录，安防告警本身不给出人员身份或违规结论。来源页仍单独列出线索前后 6 小时内的门禁记录（每条注明相对线索的时刻）；安防抓拍按间隔 30 分钟分成几段，每段写明首末时刻及其相对线索的位置，段内只列 ID 与时间，另列出线索前后 6 小时内已缓存、可直接读取的抓拍图片。按触发线索逐条核对，不以首末记录推断持续在场。
 - `ai_judgment`：任务完成后由系统回写的研判结果，不作为本次研判的先验事实。

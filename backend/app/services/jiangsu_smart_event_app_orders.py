@@ -17,11 +17,16 @@ def _process_type_label(value):
         return None
 
 
+def is_fault_order(row) -> bool:
+    """APP 故障单只做同站同日关联，不挂合规线索标签。线索挂靠与评测投影共用这一条。"""
+    return isinstance(row, dict) and row.get("orderType") == "Fault"
+
+
 def order_link(row, day):
     code = str(row.get("workingOrderCode") or "").strip()
     station = str(row.get("stationCodeStr") or row.get("stationCode") or "").strip()
     created = parse_time(row.get("createTime"))
-    if (row.get("orderType") != "Fault" or not code or not station or not created
+    if (not is_fault_order(row) or not code or not station or not created
             or created.astimezone().date().isoformat() != day):
         return None
     return {key: row[key] for key in (

@@ -75,9 +75,10 @@ def test_door_record_alone_points_to_compliance():
     for compliance in ("不能解释", "无合规记录"):
         assert review(alignment, event_type="合规运维核查", compliance=compliance)
     assert review(alignment, note="没有工单，无法核对作业")
-    # 记录到场不等于现场作业就是成因；允许独立设备故障。
+    # 记录到场不等于现场作业就是成因：部分解释记录到场；不能解释要写明独立依据。
     assert review(alignment, compliance="部分解释") is None
-    assert review(alignment, compliance="不能解释") is None
+    assert "onsite_om_note 写明依据" in review(alignment, compliance="不能解释")
+    assert review(alignment, compliance="不能解释", note="门禁身份核对为保洁人员，采样时段无人接近采样口。") is None
 
 
 def test_captures_only_without_orders_still_points_to_compliance():

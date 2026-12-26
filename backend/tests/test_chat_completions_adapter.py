@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 from app.services.chat_completions_adapter import (
@@ -587,6 +589,42 @@ def test_stream_adapter_salvages_raw_control_chars_in_tool_arguments():
     parsed = tool_use[0]["data"]["block"]["input"]
     assert parsed["workflow"]["workflow_id"] == "r4"
     assert parsed["workflow"]["nodes"][0]["goal"] == "第一行 第二行"
+
+
+def test_stream_adapter_salvages_unescaped_inner_quotes_in_tool_arguments():
+    """串内未转义的英文引号不再报废整轮调用（2026-12-26 江苏智能事件研判丢结论事故类）。
+
+    模型在中文自由文本里直接写 ``记"—"一致``；串内引号后面不是结构字符，按内容转义。
+    收尾引号与键的引号不受影响，内容里的引号原样保留。
+    """
+    adapter = ChatCompletionsStreamAdapter(model="glm-4.7")
+    raw = ('{"alarm": "告警与数据：AQI记"—"一致，无缺报。", "checks": '
+           '[{"basis": "均为"—"，与报警文本一致。"}, {"basis": "转义\\"与未转义"引号"}], "actions": ["补做零点校准"]}')
+    with pytest.raises(json.JSONDecodeError):
+        json.loads(raw)
+
+    _feed_single_tool_call(adapter, name="jiangsu_submit_smart_event_judgment", arguments=raw)
+    events = adapter.finish()
+
+    tool_use = [
+        event for event in events
+        if event.get("type") == "content_block_start"
+        and event["data"]["block"].get("type") == "tool_use"
+    ]
+    assert tool_use, "抢救成功必须产出 tool_use 块"
+    parsed = tool_use[0]["data"]["block"]["input"]
+    assert parsed["alarm"] == '告警与数据：AQI记"—"一致，无缺报。'
+    assert parsed["checks"][0]["basis"] == '均为"—"，与报警文本一致。'
+    assert parsed["checks"][1]["basis"] == '转义"与未转义"引号'
+    assert parsed["actions"] == ["补做零点校准"]
+
+
+def test_inner_quote_salvage_gives_up_when_structure_is_truly_broken():
+    """引号后面紧跟英文逗号的串内引号分不清收尾，抢救不出合法 JSON 就照常报错。"""
+    from app.services.chat_completions_adapter import _parse_arguments
+
+    with pytest.raises(ToolCallArgumentsError):
+        _parse_arguments('{"basis": "他说"好",然后离开", "name": "核验"}', tool_name="x")
 
 
 def test_stream_adapter_keeps_escaped_newlines_untouched():

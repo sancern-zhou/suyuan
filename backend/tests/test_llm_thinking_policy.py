@@ -145,6 +145,51 @@ def test_scnet_request_thinking_follows_policy(monkeypatch):
         reset_request_tier(tier_token)
 
 
+def test_scnet_chat_completions_deepseek_follows_policy(monkeypatch):
+    """SCNET 网关的 chat_completions 路径（生产 SCNET_API_MODE=chat_completions）同样按挡位开关思考。"""
+    from config.settings import settings
+    from app.services.llm_service import LLMService
+
+    def build() -> dict:
+        service = LLMService.__new__(LLMService)
+        service.provider = "scnet"
+        service.model = "DeepSeek-V4.1-Flash"
+        service.api_mode = "chat_completions"
+        return service._build_chat_completions_payload(
+            messages=[{"role": "user", "content": "x"}],
+            tools=None,
+            max_tokens=1000,
+            temperature=0.3,
+            system=None,
+            stream=False,
+        )
+
+    monkeypatch.setattr(settings, "scnet_disable_thinking", True)
+    tier_token = set_request_tier("flash")
+    try:
+        assert build()["enable_thinking"] is False
+    finally:
+        reset_request_tier(tier_token)
+    tier_token = set_request_tier("pro")
+    try:
+        assert "enable_thinking" not in build()
+    finally:
+        reset_request_tier(tier_token)
+    caller_token = set_agent_caller_tier("subagent")
+    tier_token = set_request_tier("auto")
+    try:
+        assert build()["enable_thinking"] is False
+    finally:
+        reset_agent_caller_tier(caller_token)
+        reset_request_tier(tier_token)
+    monkeypatch.setattr(settings, "scnet_disable_thinking", False)
+    tier_token = set_request_tier("flash")
+    try:
+        assert "enable_thinking" not in build()
+    finally:
+        reset_request_tier(tier_token)
+
+
 def test_go_provider_payload_follows_policy(monkeypatch):
     from config.settings import settings
     from app.services.llm_service import LLMService

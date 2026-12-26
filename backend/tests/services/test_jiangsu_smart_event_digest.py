@@ -784,8 +784,8 @@ def test_station_alarm_digest_lists_filtered_diagnostics_including_non_environme
         ]}}],
     }
     text = _text_of(package, "alarm_digest")
-    # 两条告警都离线索时刻（10-26 01:00）在 6 小时窗口之外：只给计数，带查询范围
-    assert "重发表堆积：12-20 19:00 共 1 次（已恢复）" in text and "站房温度：12-21 01:00 共 1 次（未恢复）" in text
+    # 两条告警都离线索时刻（10-26 01:00）在 6 小时窗口之外：列出时刻，带查询范围
+    assert "重发表堆积：12-20 19:00:00，共 1 次（已恢复）" in text and "站房温度：12-21 01:00:00，共 1 次（未恢复）" in text
     assert "查询范围 2026-12-20 02:00:00—2026-12-21 02:00:00" in text
 
 
@@ -1027,7 +1027,8 @@ def test_instrument_page_keeps_abnormal_facts_and_gate_alarms_move_to_digest():
     # 5 天里每天同一时刻的一条告警 + 跨度检查一次：31 条记录去重为 6 次
     assert "去重为 6 次告警" in merged
     assert "跨度检查：不合格，相对误差超警告限（严重的）：12-21 07:04:09（未恢复）" in merged
-    assert "其他监测设备离线：12-15 08:14—12-19 08:14 共 5 次（均未恢复）" in merged
+    assert ("其他监测设备离线：12-15 08:14:27、12-16 08:14:27、12-17 08:14:27、12-18 08:14:27、12-19 08:14:27，"
+            "共 5 次（均未恢复）") in merged
     assert merged.count("其他监测设备离线") == 1
 
 
@@ -1169,7 +1170,7 @@ def test_alarm_digest_merges_sources_and_hourly_rereports():
 
 
 def test_alarm_digest_lists_near_window_and_counts_the_rest():
-    """线索前后 6 小时内逐次列出；窗口外只给计数；此前发生、至今未恢复且末次检测落在窗口内的也算相关。"""
+    """线索前后 6 小时内逐次列出；窗口外列出时刻；此前发生、至今未恢复且末次检测落在窗口内的也算相关。"""
     package = sample_package()
     package["time_windows"]["event"] = {"start": "2026-12-25T17:00:00", "end": "2026-12-25T17:00:00"}
 
@@ -1192,9 +1193,9 @@ def test_alarm_digest_lists_near_window_and_counts_the_rest():
     assert "PM10污染物浓度值突变（严重的）：12-25 17:03:14（恢复 17:08:19）" in text
     assert "设备【PM10】离线（严重的）：12-25 11:00:00（恢复 11:30:00）" in text
     assert "【网络异常】数值：数据传输通讯失败（严重的）：12-25 05:00:00（未恢复；末次检测 17:30:00）" in text
-    # 窗口外只给计数：02:00 的两次温度告警（跨日）并成一行，不写各自的恢复时间
-    assert "## 该时段之外另有 2 次告警，只给计数" in text
-    assert "站房温度：12-25 02:00—12-26 02:00 共 2 次（均已恢复）" in text
+    # 窗口外告警列出时刻：02:00 的两次温度告警（跨日）并成一行，不写各自的恢复时间
+    assert "## 该时段之外另有 2 次告警（不解释本次线索，仅列出时刻；原文见来源文件）" in text
+    assert "站房温度：12-25 02:00:00、12-26 02:00:00，共 2 次（均已恢复）" in text
     assert "02:10:00" not in text
 
 

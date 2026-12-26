@@ -297,6 +297,50 @@ def _salvage_control_chars(raw: str) -> str | None:
     return salvaged
 
 
+def _closes_string(text: str, start: int) -> bool:
+    """引号后面（跳过空白）紧跟结构字符或文本结束，才是字符串的收尾引号。"""
+    index = start
+    while index < len(text) and text[index] in " \t\r\n":
+        index += 1
+    return index >= len(text) or text[index] in ":,}]"
+
+
+def _salvage_inner_quotes(raw: str) -> str | None:
+    """字符串字面量内未转义的双引号抢救（顺带把串内裸控制字符换成空格）。
+
+    模型在中文自由文本里直接写英文引号（如 ``记"—"一致``）时整段参数不再是
+    合法 JSON（2026-12-26 江苏智能事件研判因此丢过一份已写完的结论）。串内引号
+    只有在后面紧跟结构字符或文本结束时才是收尾引号，其余按内容转义；抢救后仍
+    不是合法 JSON 就返回 None，走原报错路径。
+    """
+    out: list[str] = []
+    in_string = escaped = False
+    for index, char in enumerate(raw):
+        if not in_string:
+            in_string = char == '"'
+            out.append(char)
+            continue
+        if escaped:
+            escaped = False
+        elif char == "\\":
+            escaped = True
+        elif char == '"':
+            if _closes_string(raw, index + 1):
+                in_string = False
+            else:
+                out.append('\\"')
+                continue
+        elif char < " ":
+            char = " "
+        out.append(char)
+    salvaged = "".join(out)
+    try:
+        json.loads(salvaged)
+    except json.JSONDecodeError:
+        return None
+    return salvaged
+
+
 def _parse_arguments(
     raw: Any,
     *,
@@ -312,7 +356,7 @@ def _parse_arguments(
     try:
         parsed = json.loads(text)
     except json.JSONDecodeError as exc:
-        salvaged = _salvage_control_chars(text)
+        salvaged = _salvage_control_chars(text) or _salvage_inner_quotes(text)
         if salvaged is None:
             raise ToolCallArgumentsError(
                 raw,
