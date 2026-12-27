@@ -2,16 +2,24 @@
 
 对应方案 5.3：按主要验证目标分层，专家定层，不能靠关键词；稀有层过采样；覆盖作废、
 撤回和冲突表单；样本不足时记录缺口。本模块不读数据库：调用方把候选行（已脱敏的 ID 与
-专家标注）传进来，输出分层结果与冻结清单。抽签使用固定种子，同一输入得到同一留出集。
+专家标注）传进来，输出分层结果与冻结清单。
 
-专家标注字段 ``target`` 取值见 :class:`ValidationTarget`；``confirmed_normal`` 表示现场确认
-设备正常，它与「真实污染」分别标注（方案 5.3：前者不自动证明后者）。
+三条硬约束：
+
+- **唯一性**：``row_id`` 全局唯一；``order_id`` 只能属于一个 ``event_id``；同一 ``order_id``
+  的各行 ``target`` 必须一致（一单多行不能被标成互相矛盾的层）。违反即抛错，不静默覆盖。
+- **事件级来源隔离**：分组单位是 ``event_id``（智能事件及其关联的全部工单）。同一事件的
+  所有工单、所有行只落一侧。``excluded_source_ids`` 给出归纳时必须整体排除的事件与工单。
+- **完整内容版本冻结**：``digest`` 覆盖全部候选的全部字段、种子与计划表。任何标注、顺序
+  无关的内容变化都会改变 digest；输入书写顺序不改变 digest。
+
+抽签顺序由 ``sha256(seed|row_id)`` 决定，与输入顺序无关。
 """
 from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from enum import StrEnum
 from typing import Any
 
@@ -42,25 +50,61 @@ PLANNED: dict[str, int] = {
 _REAL_LAYER = (ValidationTarget.REAL_POLLUTION, ValidationTarget.SITE_NORMAL)
 
 
+class HoldoutError(ValueError):
+    """候选集合违反硬约束。"""
+
+
 @dataclass(frozen=True, slots=True)
 class Candidate:
-    """一行候选。``row_id`` 是去标识的稳定行号；``order_id`` 用于按工单整体分组。"""
+    """一行候选。``row_id`` 是去标识的稳定行号。
+
+    ``event_id`` 是隔离单位：一个智能事件及其关联的全部工单。``order_id`` 是其中一张工单。
+    一单多行时各行 ``target`` 必须一致。
+    """
 
     row_id: str
     order_id: str
+    event_id: str
     target: ValidationTarget
     multi_version: bool = False     # 该工单的 FaultProcess 有多个不同文本的版本（冲突/退回重提）
     revoked_order: bool = False     # 工单已作废/撤回
     extra_labels: tuple[str, ...] = ()
 
+    def __post_init__(self) -> None:
+        # 直接传字符串也统一成枚举；写错的层名当场报错，不能悄悄生成一个计划表里没有的层。
+        try:
+            target = ValidationTarget(self.target)
+        except ValueError as exc:
+            raise HoldoutError(f"未知的验证目标 {self.target!r}") from exc
+        object.__setattr__(self, "target", target)
+
+    def content(self) -> dict[str, Any]:
+        """参与内容摘要的全部字段（书写顺序无关：extra_labels 排序）。"""
+        return {
+            "row_id": self.row_id, "order_id": self.order_id, "event_id": self.event_id,
+            "target": str(self.target), "multi_version": self.multi_version,
+            "revoked_order": self.revoked_order, "extra_labels": sorted(self.extra_labels),
+        }
+
 
 @dataclass(frozen=True, slots=True)
 class Stratum:
     target: str
-    planned: int
-    available: int
-    selected: tuple[str, ...]
-    short_by: int                   # 负数或 0 表示满足；正数表示缺口
+    planned: int                   # 计划抽的工单数
+    available: int                 # 该层可抽的工单数（与 planned 同单位；一单多行只算一单）
+    selected: tuple[str, ...]      # 抽中的工单的代表行
+    short_by: int                  # 0 表示满足；正数表示缺口
+
+
+@dataclass(frozen=True, slots=True)
+class Exclusion:
+    """归纳时必须整体排除的来源：留出集里的全部事件与工单。"""
+
+    event_ids: tuple[str, ...] = field(default_factory=tuple)
+    order_ids: tuple[str, ...] = field(default_factory=tuple)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"event_ids": list(self.event_ids), "order_ids": list(self.order_ids)}
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,14 +115,18 @@ class Split:
     train: tuple[Candidate, ...]
     strata: tuple[Stratum, ...]
     seed: str
-    digest: str
+    content_digest: str             # 输入全部候选的内容版本
+    split_digest: str               # 划分结果的内容版本（含 content_digest）
+    exclusion: Exclusion = field(default_factory=Exclusion)
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "seed": self.seed,
-            "digest": self.digest,
+            "content_digest": self.content_digest,
+            "split_digest": self.split_digest,
+            "exclusion": self.exclusion.to_dict(),
             "strata": [asdict(s) for s in self.strata],
-            "holdout": [asdict(c) for c in self.holdout],
+            "holdout": [c.content() for c in self.holdout],
             "train_count": len(self.train),
             "holdout_count": len(self.holdout),
         }
@@ -92,44 +140,108 @@ def _draw_key(seed: str, row_id: str) -> str:
     return hashlib.sha256(f"{seed}|{row_id}".encode("utf-8")).hexdigest()
 
 
-def split(candidates: tuple[Candidate, ...], *, seed: str, ratios: dict[str, float] | None = None) -> Split:
+def content_digest(candidates: tuple[Candidate, ...], *, seed: str) -> str:
+    """输入内容版本：全部候选的全部字段 + 种子 + 计划表，与书写顺序无关。"""
+    payload = {
+        "seed": seed,
+        "planned": {str(k): v for k, v in sorted(PLANNED.items(), key=lambda kv: str(kv[0]))},
+        "candidates": sorted((c.content() for c in candidates), key=lambda c: c["row_id"]),
+    }
+    return hashlib.sha256(
+        json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+
+def validate_candidates(candidates: tuple[Candidate, ...]) -> None:
+    """唯一性与一致性校验。违反即抛 :class:`HoldoutError`。"""
+    seen_rows: dict[str, Candidate] = {}
+    order_event: dict[str, str] = {}
+    order_target: dict[str, ValidationTarget] = {}
+    for cand in candidates:
+        if not cand.row_id or not cand.order_id or not cand.event_id:
+            raise HoldoutError(f"候选 {cand.row_id!r} 缺少 row_id / order_id / event_id")
+        if cand.row_id in seen_rows:
+            raise HoldoutError(f"row_id 重复：{cand.row_id}")
+        seen_rows[cand.row_id] = cand
+        if cand.order_id in order_event and order_event[cand.order_id] != cand.event_id:
+            raise HoldoutError(
+                f"工单 {cand.order_id} 被归到两个事件：{order_event[cand.order_id]} 与 {cand.event_id}"
+            )
+        order_event[cand.order_id] = cand.event_id
+        if cand.order_id in order_target and order_target[cand.order_id] != cand.target:
+            raise HoldoutError(
+                f"工单 {cand.order_id} 的多行被标成不同的验证目标："
+                f"{order_target[cand.order_id]} 与 {cand.target}"
+            )
+        order_target[cand.order_id] = cand.target
+
+
+def split(
+    candidates: tuple[Candidate, ...], *, seed: str, ratios: dict[str, float] | None = None
+) -> Split:
     """按层抽样。``ratios`` 可对稀有层过采样（默认每层按计划例数抽，不足则全取）。
 
-    抽签顺序由 ``sha256(seed|row_id)`` 决定，与输入顺序无关。同一工单（``order_id``）的行
-    只会整体落在一侧；多版本工单优先选入留出集以覆盖冲突表单。
+    抽签顺序由 ``sha256(seed|row_id)`` 决定，与输入顺序无关。同一事件（``event_id``）的全部行
+    只会整体落在一侧；多版本工单与已撤回工单优先选入留出集以覆盖冲突表单。
     """
+    validate_candidates(candidates)
+    digest = content_digest(candidates, seed=seed)
     by_layer: dict[str, list[Candidate]] = {}
     for cand in candidates:
         by_layer.setdefault(_layer_of(cand.target), []).append(cand)
+    uncovered = set(by_layer) - set(PLANNED)
+    if uncovered:
+        # 计划表漏了某个层：该层候选会被静默跳过，既抽不到也不出现在任何层的记录里。
+        raise HoldoutError(f"候选落在计划表没有的层：{sorted(uncovered)}")
 
     chosen: dict[str, Candidate] = {}
     strata: list[Stratum] = []
+    held_orders: set[str] = set()
     for layer, planned in PLANNED.items():
         pool = sorted(by_layer.get(layer, ()), key=lambda c: (_draw_key(seed, c.row_id), c.row_id))
-        # 多版本与已撤回的候选排前面：方案要求留出集覆盖这两类。
-        pool.sort(key=lambda c: (not c.multi_version and not c.revoked_order,))
+        pool.sort(key=lambda c: (not c.multi_version and not c.revoked_order))
         target_n = planned if ratios is None else max(1, round(planned * ratios.get(layer, 1.0)))
         taken: list[str] = []
         for cand in pool:
             if len(taken) >= target_n:
                 break
-            if cand.order_id in {c.order_id for c in chosen.values()}:
-                continue
+            if cand.order_id in held_orders:
+                continue  # 同一工单的行只计一次
+            held_orders.add(cand.order_id)
             chosen[cand.row_id] = cand
             taken.append(cand.row_id)
-        strata.append(Stratum(layer, target_n, len(pool), tuple(taken), max(0, target_n - len(taken))))
+        strata.append(Stratum(
+            layer, target_n, len({c.order_id for c in pool}), tuple(taken), max(0, target_n - len(taken)),
+        ))
 
-    holdout = tuple(chosen.values())
-    holdout_orders = {c.order_id for c in holdout}
-    train = tuple(c for c in candidates if c.order_id not in holdout_orders and c.row_id not in chosen)
-    payload = json.dumps(
-        {"seed": seed, "holdout": sorted(c.row_id for c in holdout), "train": sorted(c.row_id for c in train)},
-        ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+    # 事件级隔离：留出集触及的全部事件，其所有行都进留出集（不能留在训练侧）。
+    held_events = {c.event_id for c in chosen.values()}
+    holdout = tuple(c for c in candidates if c.event_id in held_events)
+    train = tuple(c for c in candidates if c.event_id not in held_events)
+
+    def sort_key(c: Candidate) -> tuple[str, ...]:
+        return (c.event_id, c.order_id, c.row_id)
+
+    holdout = tuple(sorted(holdout, key=sort_key))
+    train = tuple(sorted(train, key=sort_key))
+    exclusion = Exclusion(
+        event_ids=tuple(sorted(held_events)),
+        order_ids=tuple(sorted({c.order_id for c in holdout})),
     )
-    digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
-    return Split(holdout=holdout, train=train, strata=tuple(strata), seed=seed, digest=digest)
+    split_payload = {
+        "content_digest": digest,
+        "holdout": [c.content() for c in holdout],
+        "strata": [asdict(s) for s in strata],
+    }
+    split_digest = hashlib.sha256(
+        json.dumps(split_payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    return Split(
+        holdout=holdout, train=train, strata=tuple(strata), seed=seed,
+        content_digest=digest, split_digest=split_digest, exclusion=exclusion,
+    )
 
 
-def excluded_order_ids(holdout: Split) -> set[str]:
-    """训练/归纳时必须排除的工单 ID：留出集里的全部工单。来源隔离由调用方据此执行。"""
-    return {c.order_id for c in holdout.holdout}
+def excluded_source_ids(holdout: Split) -> Exclusion:
+    """归纳时必须整体排除的事件与工单（来源隔离由调用方据此执行）。"""
+    return holdout.exclusion

@@ -87,8 +87,9 @@ class Node:
 class Condition:
     """关系的适用条件。全部字段为空表示通用路径。
 
-    条件只做「已知则必须命中」的核对：已知冲突 → 关系不适用；必需条件未知 → 关系只能
-    作为通用路径出现，并在结果里列出缺口。条件不参与排序打分，只影响是否适用与具体程度。
+    条件是三态的（见 retrieve.match）：已知冲突 → 关系不适用；必需条件未知 → 关系**不命中**，
+    只记录缺口；已知且命中 → 适用。无条件的通用关系在任何输入下都适用。条件不参与排序打分，
+    只影响是否适用与具体程度。
 
     ``factors`` 是可接受因子的集合（如颗粒物知识同时适用于 PM10 与 PM2.5）。因子之间没有
     隐含的层级关系：PM10 专属的知识必须显式写 ``["PM10"]``，不能只写一个类别名让调用方去猜。
@@ -120,16 +121,37 @@ class Condition:
         return data
 
 
+class SourceKind(StrEnum):
+    """来源类型。生产检索只接受专家撰写或经审核的工单批次；合成数据只用于开发与测试。"""
+
+    EXPERT_AUTHORED = "expert_authored"   # 专家撰写，带审核记录号
+    WORK_ORDER_BATCH = "work_order_batch"  # 从工单批次归纳，经专家审核发布
+    SYNTHETIC = "synthetic"                # 合成样例，禁止进入生产
+
+
+class ReleaseStatus(StrEnum):
+    """版本级发布状态。与关系级 ReviewStatus 独立：关系发布不等于版本发布。"""
+
+    DRAFT = "draft"          # 编辑中，不能用于生产
+    PUBLISHED = "published"  # 已审核发布，可用于生产
+    RETIRED = "retired"      # 已下线，被新版本替代；历史快照仍可引用
+
+
 @dataclass(frozen=True, slots=True)
 class SourceRef:
     """来源引用。原始记录留在 data registry，这里只放可追溯的键，不放工单原文。"""
 
-    kind: str                 # expert_authored / work_order_batch / synthetic
+    kind: SourceKind
     ref: str                  # 批次号或审核记录号
     cutoff: str               # 来源截止时间（ISO 日期）
 
+    def __post_init__(self) -> None:
+        # 调用方可能直接传字符串；在这里统一成枚举，未知取值当场报错，
+        # 不让「既不是专家撰写也不是工单批次」的来源混过生产闸门。
+        object.__setattr__(self, "kind", SourceKind(self.kind))
+
     def to_dict(self) -> dict[str, Any]:
-        return {"kind": self.kind, "ref": self.ref, "cutoff": self.cutoff}
+        return {"kind": str(self.kind), "ref": self.ref, "cutoff": self.cutoff}
 
 
 @dataclass(frozen=True, slots=True)
@@ -164,18 +186,24 @@ class Edge:
 
 @dataclass(frozen=True, slots=True)
 class GraphVersion:
-    """不可变版本：版本号、内容摘要、发布时间、来源截止时间、审核记录。"""
+    """不可变版本：版本号、发布状态、内容摘要、发布时间、来源截止时间、审核记录。"""
 
     version: str
+    release_status: ReleaseStatus = ReleaseStatus.DRAFT
     content_digest: str = ""
     published_at: str = ""
     source_cutoff: str = ""
     review_ref: str = ""
     supersedes: str | None = None
 
+    @property
+    def released(self) -> bool:
+        return self.release_status == ReleaseStatus.PUBLISHED
+
     def to_dict(self) -> dict[str, Any]:
         return {
-            "version": self.version, "content_digest": self.content_digest,
+            "version": self.version, "release_status": str(self.release_status),
+            "content_digest": self.content_digest,
             "published_at": self.published_at, "source_cutoff": self.source_cutoff,
             "review_ref": self.review_ref, "supersedes": self.supersedes,
         }
@@ -230,7 +258,7 @@ def edge_from_dict(data: dict[str, Any]) -> Edge:
             factors=tuple(factors or ()), device_models=tuple(models or ()), scope=data.get("scope"),
             accompanies=tuple(data.get("accompanies") or ()), excludes=tuple(data.get("excludes") or ()),
         ),
-        source_ref=SourceRef(kind=str(ref["kind"]), ref=str(ref["ref"]), cutoff=str(ref["cutoff"])) if ref else None,
+        source_ref=SourceRef(kind=ref["kind"], ref=str(ref["ref"]), cutoff=str(ref["cutoff"])) if ref else None,
         status=ReviewStatus(data.get("status") or ReviewStatus.DRAFT),
         note=str(data.get("note") or ""),
     )
@@ -242,6 +270,7 @@ def graph_from_dict(data: dict[str, Any]) -> Graph:
     graph = Graph(
         version=GraphVersion(
             version=str(version.get("version") or ""),
+            release_status=ReleaseStatus(version.get("release_status") or ReleaseStatus.DRAFT),
             content_digest="",
             published_at=str(version.get("published_at") or ""),
             source_cutoff=str(version.get("source_cutoff") or ""),
@@ -260,7 +289,15 @@ def graph_from_dict(data: dict[str, Any]) -> Graph:
 
 
 def graph_to_dict(graph: Graph) -> dict[str, Any]:
-    """导出为可序列化字典，并把计算出的内容摘要写回版本信息。"""
+    """导出为可序列化字典。
+
+    草稿版本把当前计算出的内容摘要写回；已发布或已下线的版本保留声明的摘要不动——
+    版本一旦发布，内容摘要就是它的身份，导出不能悄悄改写它，也不能没有它。
+    """
     from dataclasses import replace
 
-    return replace(graph, version=replace(graph.version, content_digest=graph.content_digest())).to_dict()
+    if graph.version.release_status == ReleaseStatus.DRAFT:
+        graph = replace(graph, version=replace(graph.version, content_digest=graph.content_digest()))
+    elif graph.version.content_digest != graph.content_digest():
+        raise ValueError("已发布版本的内容与声明的 content_digest 不一致（或未声明）")
+    return graph.to_dict()

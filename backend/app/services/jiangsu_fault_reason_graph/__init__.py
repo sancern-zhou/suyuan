@@ -6,16 +6,21 @@
 
 子模块 ``validate`` / ``retrieve`` / ``model`` 与导出函数不同名，``from pkg import validate``
 拿到的是模块，``validate_graph`` / ``retrieve_guidance`` 才是函数。
+
+生产用途的索引必须显式传 ``purpose=Purpose.PRODUCTION``：它拒绝合成来源、未发布版本和
+缺审核记录的版本。默认的 ``Purpose.TEST`` 只做结构校验，供开发与测试使用。
 """
 from __future__ import annotations
 
 from app.services.jiangsu_fault_reason_graph.holdout import (
     PLANNED,
     Candidate,
+    Exclusion,
+    HoldoutError,
     Split,
     Stratum,
     ValidationTarget,
-    excluded_order_ids,
+    excluded_source_ids,
     split,
 )
 from app.services.jiangsu_fault_reason_graph.model import (
@@ -25,8 +30,10 @@ from app.services.jiangsu_fault_reason_graph.model import (
     GraphVersion,
     Node,
     NodeKind,
+    ReleaseStatus,
     RelationKind,
     ReviewStatus,
+    SourceKind,
     SourceRef,
     VALID_ENDPOINTS,
     edge_from_dict,
@@ -38,7 +45,10 @@ from app.services.jiangsu_fault_reason_graph.retrieve import (
     ClueGroup,
     Guidance,
     Index,
+    IndexReleaseError,
     Path,
+    Purpose,
+    Verdict,
     build_index,
     failed,
     match,
@@ -57,26 +67,33 @@ __all__ = [
     "ClueGroup",
     "Condition",
     "Edge",
+    "Exclusion",
     "Graph",
     "GraphVersion",
     "Guidance",
+    "HoldoutError",
     "Index",
+    "IndexReleaseError",
     "Issue",
     "IssueCode",
     "Node",
     "NodeKind",
     "Path",
+    "Purpose",
     "RelationKind",
+    "ReleaseStatus",
     "ReviewStatus",
+    "SourceKind",
+    "SourceRef",
     "Split",
     "Stratum",
-    "SourceRef",
     "VALID_ENDPOINTS",
     "ValidationTarget",
+    "Verdict",
     "build_index",
     "blocking_issues",
     "edge_from_dict",
-    "excluded_order_ids",
+    "excluded_source_ids",
     "failed",
     "graph_from_dict",
     "graph_to_dict",

@@ -16,6 +16,7 @@ from app.services.jiangsu_fault_reason_graph.model import (
     NodeKind,
     RelationKind,
     ReviewStatus,
+    SourceKind,
 )
 
 
@@ -30,6 +31,7 @@ class IssueCode(StrEnum):
     EMPTY_NAME = "empty_name"
     UNKNOWN_PHENOMENON_IN_CONDITION = "unknown_phenomenon_in_condition"
     REVOKED_WITHOUT_REPLACEMENT = "revoked_without_replacement"  # warning：撤回后同一起终点没有替代关系
+    SYNTHETIC_SOURCE = "synthetic_source"          # warning：合成来源，不得用于生产
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,7 +49,12 @@ class Issue:
 _WARNING_CODES = frozenset({
     IssueCode.REVOKED_WITHOUT_REPLACEMENT,
     IssueCode.UNPUBLISHED_IN_PATH,
+    IssueCode.SYNTHETIC_SOURCE,
 })
+
+
+def _has_source(edge: Edge) -> bool:
+    return edge.source_ref is not None and bool(edge.source_ref.ref.strip())
 
 
 def validate_graph(graph: Graph) -> list[Issue]:
@@ -101,9 +108,15 @@ def validate_graph(graph: Graph) -> list[Issue]:
                     f"关系 {edge.id} 的适用条件引用了非现象节点：{ref}", edge_id=edge.id,
                 ))
 
-        if edge.status == ReviewStatus.PUBLISHED and edge.source_ref is None:
+        if edge.status == ReviewStatus.PUBLISHED and not _has_source(edge):
             issues.append(Issue(
-                IssueCode.MISSING_SOURCE, f"已发布的关系 {edge.id} 缺少来源引用", edge_id=edge.id,
+                IssueCode.MISSING_SOURCE, f"已发布的关系 {edge.id} 缺少来源引用（或引用号为空）", edge_id=edge.id,
+            ))
+        elif edge.status in (ReviewStatus.PUBLISHED, ReviewStatus.APPROVED) and edge.source_ref.kind == SourceKind.SYNTHETIC:
+            # 审核通过或已发布的关系不应来自合成数据；撤回的保留追溯，不再提示。
+            issues.append(Issue(
+                IssueCode.SYNTHETIC_SOURCE,
+                f"关系 {edge.id} 的来源是合成数据，只可用于开发与测试，不得进入生产", edge_id=edge.id,
             ))
 
     # 已发布路径的完整性：从现象沿 MAY_EXPLAIN 出发，后续每一跳都必须是已发布关系。
