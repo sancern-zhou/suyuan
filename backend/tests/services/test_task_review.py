@@ -297,6 +297,31 @@ async def test_historical_feedback_is_consumed_without_overwriting_new_result(tm
     assert len(storage.read_cases()) == 1
 
 
+@pytest.mark.asyncio
+async def test_feedback_of_task_without_history_learning_is_closed_as_skipped(monkeypatch):
+    """任务关闭历史学习或已删除时反馈不会被消费：记成终态，不再占着待学习窗口。"""
+    from app.services import task_review_learning
+
+    class Storage:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def get(self, task_id):
+            return SimpleNamespace(task_id=task_id, history_learning=SimpleNamespace(enabled=False))
+
+    monkeypatch.setattr('app.scheduled_tasks.storage.TaskStorage', Storage)
+    record = service.submit_review(payload(), source())
+    record = service.decide_review(record['review_id'], human(record), {})
+    assert record['human_feedback']['status'] == 'pending'
+    await task_review_learning.consume_pending_feedback()
+    latest = service.load_review(record['review_id'])
+    assert latest['human_feedback']['status'] == 'skipped'
+    assert latest['human_feedback']['reason'] == 'history_learning_disabled'
+    closed = dict(latest['human_feedback'])
+    await task_review_learning.consume_pending_feedback()
+    assert service.load_review(record['review_id'])['human_feedback'] == closed
+
+
 def test_single_timestamp_impact_is_valid_but_reversed_range_is_rejected():
     impact = dict(pollutant='SO2', decision='keep', basis='单小时记录', start='2026-09-10T01:00:00+08:00', end='2026-09-10T01:00:00+08:00')
     assert service.DataImpact.model_validate(impact).start == service.DataImpact.model_validate(impact).end

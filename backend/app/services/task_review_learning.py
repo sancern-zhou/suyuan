@@ -50,18 +50,33 @@ async def consume_feedback(review_id, task, storage=None, feedback_id=None):
         await _consume_feedback(review_id, task, storage, feedback_id)
 
 
-async def _consume_feedback(review_id, task, storage=None, feedback_id=None):
+def _persist_feedback(review_id, feedback):
+    """把反馈的最新状态写回持有它的那一版审核记录（当前记录，或 history 里的旧版）。"""
     from app.services.task_review import load_review, review_lock
     from app.services.task_review import save_review as persist
 
+    with review_lock(review_id):
+        latest = load_review(review_id)
+        for candidate in [latest, *latest.get('history', [])]:
+            if (candidate.get('human_feedback') or {}).get('feedback_id') == feedback['feedback_id']:
+                candidate['human_feedback'] = feedback
+                persist(latest)
+                break
+
+
+def _close_feedback(review_id, feedback, reason):
+    """不会被消费的反馈记成终态：任务已删除，或任务关闭了历史学习。"""
+    feedback.update(status='skipped', reason=reason, completed_at=datetime.now().astimezone().isoformat())
+    feedback.pop('error', None)
+    feedback.pop('retry_after', None)
+    _persist_feedback(review_id, feedback)
+
+
+async def _consume_feedback(review_id, task, storage=None, feedback_id=None):
+    from app.services.task_review import load_review
+
     def save_review(value):
-        with review_lock(review_id):
-            latest = load_review(review_id)
-            for candidate in [latest, *latest.get('history', [])]:
-                if (candidate.get('human_feedback') or {}).get('feedback_id') == value['human_feedback']['feedback_id']:
-                    candidate['human_feedback'] = value['human_feedback']
-                    persist(latest)
-                    break
+        _persist_feedback(review_id, value['human_feedback'])
 
     storage = storage or TaskCaseStorage(task.task_id)
     # 全部 DB/文件操作经 to_thread 下放，避免阻塞 worker 事件循环（run_db 是阻塞等待）。
@@ -158,6 +173,11 @@ async def consume_pending_feedback():
                 tasks[task_id] = await asyncio.to_thread(storage.get, task_id)
             task = tasks[task_id]
             if task is None or not task.history_learning.enabled:
+                # 这条反馈不会被消费。不记成终态它就一直占着待学习窗口（按更新时间升序
+                # 只取最早 200 条），攒够了会把其他任务的反馈挤出窗口。
+                await asyncio.to_thread(
+                    _close_feedback, review['review_id'], feedback,
+                    'task_missing' if task is None else 'history_learning_disabled')
                 continue
             await consume_feedback(review['review_id'], task, feedback_id=feedback['feedback_id'])
             processed += 1
