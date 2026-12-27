@@ -9,7 +9,7 @@ from app.scheduled_tasks.service import EventDispatchResult
 from app.scheduled_tasks.storage.event_claim_storage import EventClaimStorage
 from app.services.jiangsu_smart_event import JiangsuSmartEventService, normalize_alarm_event, _event_fingerprint
 from app.services.jiangsu_smart_event_automation import (
-    JiangsuSmartEventAutomation, _PROCESS_BOOT_ID, evidence_signature,
+    JiangsuSmartEventAutomation, _PROCESS_BOOT_ID, auto_dispatch_eligible, evidence_signature,
     parse_time, update_task_priority,
 )
 
@@ -441,6 +441,56 @@ async def test_watermark_skips_card_creation_for_history_events(setup):
     assert service.list_tasks() == []
 
 
+def test_watermark_lets_buckets_created_after_restart_through():
+    """重启后才建桶的告警不算历史：只放宽从未研判、且告警仍落在回扫窗口内的新桶。"""
+    watermark = datetime.fromisoformat('2026-12-27T01:35:00+08:00')
+
+    def bucket(**fields):
+        # 告警 01:00 发生、01:35 重启、02:01 整点扫描才建桶
+        return {'event_id': 'alarm:1', 'event_status': '未研判', 'event_start_time': '2026-12-27T01:00:00+08:00',
+                'created_at': '2026-12-27T02:01:00+08:00', **fields}
+
+    assert auto_dispatch_eligible(bucket(), watermark) is True
+    # 回扫窗口之外的补录仍是历史；窗口取配置
+    assert auto_dispatch_eligible(bucket(event_start_time='2026-12-25T01:00:00+08:00'), watermark) is False
+    assert auto_dispatch_eligible(bucket(event_start_time='2026-12-26T22:00:00+08:00'), watermark,
+                                  lookback_hours=2) is False
+    # 已研判的桶不走这条放宽，仍按同日增量的口径
+    judged = bucket(ai_judgment={'final_response': '已有结论', 'execution_id': 'e'})
+    assert auto_dispatch_eligible(judged, watermark) is False
+    # 重启前就存在的桶、没有建桶时间的桶：口径不变
+    assert auto_dispatch_eligible(bucket(created_at='2026-12-27T01:00:00+08:00'), watermark) is False
+    assert auto_dispatch_eligible({'event_id': 'alarm:1', 'event_start_time': '2026-12-27T01:00:00+08:00'},
+                                  watermark) is False
+    assert auto_dispatch_eligible(bucket(), None) is True
+
+
+def test_watermark_lets_new_alarms_on_unjudged_buckets_through():
+    """重启前就在、尚未研判的事件在重启后才并入新的平台告警：仍是在办事件（2026-12-27 溧水党校 alarm:193484）。"""
+    watermark = datetime.fromisoformat('2026-12-27T13:38:03+08:00')
+
+    def bucket(alarms, **fields):
+        return {'event_id': 'alarm:193484', 'event_status': '未研判',
+                'event_start_time': '2026-12-27T00:00:00+08:00', 'created_at': '2026-12-27T01:00:29+08:00',
+                'clue_tags': [{'tag_id': f'alarm:{number}:alarm', 'tag_source': '子站报警',
+                               'tag_name': '仪器状态超上下限报警', 'tag_start_time': f'2026-12-27T{hour:02d}:00:00+08:00'}
+                              for number, hour in alarms], **fields}
+
+    # 只有重启前一小时以外的告警：仍是历史存量
+    assert auto_dispatch_eligible(bucket([(193484, 0), (193532, 5)]), watermark) is False
+    # 重启前 13:00 的告警到重启后的扫描才并入：在办
+    assert auto_dispatch_eligible(bucket([(193484, 0), (193604, 13)]), watermark) is True
+    # 晚于水位线的告警自然也算
+    assert auto_dispatch_eligible(bucket([(193484, 0), (193700, 14)]), watermark) is True
+    # 质控等派生线索不算平台告警
+    qc = {'tag_id': 'alarm:qc-x:alarm', 'tag_source': '质控检查', 'tag_name': '质控不合格',
+          'tag_start_time': '2026-12-27T14:00:00+08:00'}
+    assert auto_dispatch_eligible(bucket([(193484, 0)], clue_tags=[qc]), watermark) is False
+    # 已研判的事件不走这条，仍按同日增量的口径
+    judged = bucket([(193484, 0), (193604, 13)], ai_judgment={'final_response': '已有结论', 'execution_id': 'e'})
+    assert auto_dispatch_eligible(judged, watermark) is False
+
+
 @pytest.mark.asyncio
 async def test_watermark_still_dispatches_human_feedback_cards(setup):
     """历史事件的人工反馈/审核退回增量卡不受水位线限制。"""
@@ -573,6 +623,38 @@ async def test_worker_restart_still_blocks_never_attempted_history_cards(setup):
     assert scheduler.events == []
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize('alarm_push', [False, True])
+async def test_worker_restart_still_judges_alarms_scanned_in_after_restart(setup, alarm_push):
+    """重启前发生、重启后才被整点扫描建出的新桶照常建卡研判（2026-12-27 江宁九龙湖 alarm:193491）。
+
+    告警通知开启后建卡推迟到派发前的告警判定，两种口径都要能建出卡。
+    """
+    service, _, scheduler = setup
+    if alarm_push:
+        service.save_config({'alarm_push_enabled': True})
+    now = datetime.now().astimezone()
+    alarm = now - timedelta(hours=4)
+    store = service._load_store()
+    # 重启把水位线拨到告警之后；整点扫描随后才建桶
+    store.setdefault('automation', {}).update({'ai_auto_start_at': (now - timedelta(hours=3)).isoformat(),
+                                               'ai_auto_task_enabled': True, 'ai_auto_boot_id': _PROCESS_BOOT_ID})
+    service._save_store(store)
+    service._upsert_events([normalize_alarm_event({'id': 1, 'code': 'A',
+        'alarmtime': alarm.strftime('%Y-%m-%d %H:%M:%S'), 'ddRuleType': '仪器报警'})])
+    store = service._load_store()
+    await service._collect_event_evidence(store, store['events'])
+    if alarm_push:
+        store = service._load_store()
+        store['alarm_push_state'] = {'alarm_notifications': {
+            'alarm:1:alarm': {'status': 'pending', 'at': alarm.isoformat(), 'wait_from': now.isoformat()}}}
+        service._save_store(store)
+    result = await JiangsuSmartEventAutomation(service).dispatch_queue(now=now)
+    assert result['stock_blocked'] == 0
+    assert [event.event_id for event in scheduler.events] == ['alarm:1']
+    assert [card['status'] for card in service.list_tasks()] == ['执行中']
+
+
 
 @pytest.mark.asyncio
 async def test_alarm_notice_maintenance_and_repeat(monkeypatch, tmp_path):
@@ -683,6 +765,76 @@ async def test_alarm_notice_maintenance_and_repeat(monkeypatch, tmp_path):
     assert not (await n.notify(Service(), now + timedelta(hours=1), cfg))["outcomes"]
     assert len(queue.list_pending_messages(root=tmp_path)) == 2
     assert "event_status" not in event
+
+
+@pytest.mark.asyncio
+async def test_late_judgment_follows_up_fallback_push(monkeypatch, tmp_path):
+    """告警先按兜底口径处理（发过原文、质控线因无研判被过滤），研判随后才完成：补发一次结论。"""
+    from app.services import jiangsu_smart_event_notifications as n
+
+    now = datetime.now().astimezone().replace(minute=0, second=0, microsecond=0)
+    tags = [
+        {"tag_id": "7", "tag_source": "子站报警", "tag_category": "报警", "tag_name": n.INSTRUMENT,
+         "tag_display_text": f"报警：{n.INSTRUMENT}（SO2-采样流量的值为7）", "tag_start_time": now.isoformat()},
+        {"tag_id": "q", "tag_source": "子站报警", "tag_category": "报警", "tag_name": n.QC_RULE_LABEL,
+         "tag_display_text": "报警：质控不合格（O3 跨度检查）", "tag_start_time": now.isoformat()},
+    ]
+    event = {"event_id": "ev", "site_id": "A", "clue_tags": tags, "judged_clue_ids": ["7", "q"],
+             "ai_judgment": {"final_response": "结论", "completed_at": now.isoformat()},
+             "ai_structured_judgment": {"work_order_content": "SO2 采样泵故障，小时数据不受影响。"},
+             "ai_data_impact": "无数据影响", "ai_suggested_level": "P2"}
+    history = {"7": {"status": "queued", "judgment": "unavailable", "at": now.isoformat(), "message_id": "wx-old"},
+               "q": {"status": "filtered", "reason": "qc_judgment_unavailable", "at": now.isoformat()}}
+    store = {"events": [event], "tasks": [], "alarm_push_state": {"alarm_notifications": history}}
+
+    class Service:
+        async def aload_store(self):
+            return store
+
+        async def asave_store(self, value):
+            assert value is store
+
+    async def resolve(site):
+        return {"ok": True, "group_name": "测试组"}
+
+    monkeypatch.setattr(n.dispatch_routing, "resolve_station_group", resolve)
+    queue = n.wechat_push_queue
+    enqueue = queue.enqueue_wechat_message
+    monkeypatch.setattr(queue, "enqueue_wechat_message", lambda *a, **kw: enqueue(*a, **kw, root=tmp_path))
+    cfg = {"alarm_push_enabled": True, "rescan_lookback_hours": 24}
+
+    # 质控线没到 P1/有数据影响的门槛：改记口径、不补发；仪器线补发结论并在消息里注明
+    result = await n.notify(Service(), now, cfg)
+    assert len(result["outcomes"]) == 1 and result["outcomes"][0]["judgment"] == "success"
+    assert result["outcomes"][0]["count"] == 1
+    assert history["q"]["status"] == "filtered" and history["q"]["reason"] == "qc_not_p1_or_impact"
+    message, = queue.list_pending_messages(root=tmp_path)
+    assert message["text"].splitlines() == [
+        "【智能事件告警】A", f"{now:%m-%d %H:%M} · 本次合并 1 条 · 研判结论（补充前条告警原文）",
+        "SO2 采样泵故障，小时数据不受影响。"]
+    assert history["7"]["status"] == "queued" and history["7"]["judgment"] == "success"
+    assert history["7"]["follow_up"] == "sent" and history["7"]["reason"] is None
+    # 补发过的不再重复
+    assert not (await n.notify(Service(), now, cfg))["outcomes"]
+
+    # 原文已发过的质控线未达门槛：保留那条消息的记账，只记一笔，之后不再重试
+    history["q"] = {"status": "queued", "judgment": "unavailable", "at": now.isoformat(), "message_id": "wx-q"}
+    assert not (await n.notify(Service(), now, cfg))["outcomes"]
+    assert history["q"]["status"] == "queued" and history["q"]["message_id"] == "wx-q"
+    assert history["q"]["follow_up"] == "qc_not_p1_or_impact"
+    assert not (await n.notify(Service(), now, cfg))["outcomes"]
+
+    # 当时被过滤、研判结论是 P1：质控线连同补发
+    event["ai_suggested_level"] = "P1"
+    history["q"] = {"status": "filtered", "reason": "qc_judgment_unavailable", "at": now.isoformat()}
+    result = await n.notify(Service(), now, cfg)
+    assert result["outcomes"][0]["judgment"] == "success" and result["outcomes"][0]["count"] == 1
+    assert history["q"]["judgment"] == "success"
+
+    # 研判不是回扫窗口内完成的（存量）：不回填
+    event["ai_judgment"] = {"final_response": "结论", "completed_at": (now - timedelta(days=2)).isoformat()}
+    history["7"] = {"status": "queued", "judgment": "unavailable", "at": now.isoformat(), "message_id": "wx-old"}
+    assert not (await n.notify(Service(), now, cfg))["outcomes"]
 
 
 def test_alarm_push_falls_back_when_judgment_fails_or_stalls():

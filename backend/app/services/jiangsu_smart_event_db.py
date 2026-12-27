@@ -215,8 +215,13 @@ async def save_store_async(store) -> dict:
                         set_={key: stmt.excluded[key] for key in update_keys},
                     )
                     await session.execute(stmt)
-            for chunk_start in range(0, len(tasks), 200):
-                chunk = [_task_row_values(item) for item in tasks[chunk_start:chunk_start + 200]]
+            # 未改动的卡不回写（与文件模式同语义）：整表覆盖会把别的写入方刚落库的状态换回本次
+            # 加载时的旧快照。2026-12-27 人工重判的卡在执行中被每分钟回扫回写成「待执行」，提交全部被拒。
+            # 事件在加载后会补审核状态，无法与快照比对，仍整表写入并靠 updated_at 冲突检查兜底。
+            pending_tasks = tasks if base is None else [
+                item for item in tasks if base_tasks.get(str(item["task_id"])) != item]
+            for chunk_start in range(0, len(pending_tasks), 200):
+                chunk = [_task_row_values(item) for item in pending_tasks[chunk_start:chunk_start + 200]]
                 stmt = pg_insert(SmartEventTaskDB).values(chunk)
                 stmt = stmt.on_conflict_do_update(
                     index_elements=["task_id"],

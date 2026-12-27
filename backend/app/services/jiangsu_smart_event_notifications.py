@@ -232,7 +232,27 @@ def readiness(event, cards, entries, now):
     return "failed" if any(card.get("status") == "执行失败" for card in cards) else "unavailable"
 
 
-async def _enqueue(event, tags, service=None, mode="success"):
+def _follow_up_entries(history, tags_by_id, event) -> dict:
+    """已按兜底口径处理过、如今已被研判覆盖的告警：补发一次结论。
+
+    兜底口径指发过告警原文（``judgment`` 为 failed / unavailable / timeout），或质控线
+    因当时无研判被过滤。``notify`` 只看待推送条目，这些终态条目在研判晚到
+    （人工重判、重试成功）后原本不会再触发推送。
+    """
+    judged = {str(x) for x in event.get("judged_clue_ids") or []}
+    delta = event.get("pending_delta") if isinstance(event.get("pending_delta"), dict) else {}
+    undigested = {str(x) for x in delta.get("clue_ids") or []}
+    entries = {}
+    for tag_id in tags_by_id:
+        entry = history.get(tag_id) or {}
+        fallback = ((entry.get("status") == "queued" and entry.get("judgment") in FALLBACK_FLAGS)
+                    or (entry.get("status") == "filtered" and entry.get("reason") == "qc_judgment_unavailable"))
+        if fallback and "follow_up" not in entry and tag_id in judged and tag_id not in undigested:
+            entries[tag_id] = entry
+    return entries
+
+
+async def _enqueue(event, tags, service=None, mode="success", follow_up=False):
     route = await dispatch_routing.resolve_station_group(str(event.get("site_id") or ""))
     if not route.get("ok"):
         return {"status": "skipped", "reason": route.get("reason")}
@@ -243,7 +263,9 @@ async def _enqueue(event, tags, service=None, mode="success"):
     tags = sorted(tags, key=lambda tag: parse_time(tag.get("tag_start_time")) or datetime.min.replace(tzinfo=timezone.utc))
     fallback = alarm_digest(tags)
     lines = [f"【智能事件告警】{event.get('site_name') or event.get('site_id')}",
-             f"{display_time(tags[-1].get('tag_start_time'))} · 本次合并 {len(tags)} 条"]
+             f"{display_time(tags[-1].get('tag_start_time'))} · 本次合并 {len(tags)} 条"
+             # 补发结论时前一条已是告警原文，注明一下免得群里以为是重复消息
+             + (" · 研判结论（补充前条告警原文）" if follow_up else "")]
     if mode == "success":
         lines.append(message_body(event, fallback))
     else:
@@ -276,6 +298,8 @@ async def notify(service, now, config):
 
     由已有单写 tick 锁串行执行；一个事件一轮研判发一条，合并该轮覆盖的待推送告警。
     质控不合格类线索另设推送门槛：仅研判为 P1 或确认有数据影响才推送。
+    研判晚到时（人工重判、重试成功），已按兜底口径处理过的告警补发一次结论
+    （见 :func:`_follow_up_entries`），只认回扫窗口内完成的研判，上线时不回填存量。
     """
     from app.services.jiangsu_smart_event import _is_archived
 
@@ -301,36 +325,67 @@ async def notify(service, now, config):
             str(tag_id): history[str(tag_id)] for tag_id in tags_by_id
             if (history.get(str(tag_id)) or {}).get("status") == PENDING
         }
-        if not entries:
+        # 晚到的研判覆盖了已按兜底口径处理过的告警：补发一次结论
+        completed = parse_time((event.get("ai_judgment") or {}).get("completed_at"))
+        late = (_follow_up_entries(history, tags_by_id, event)
+                if completed and now - completed <= timedelta(hours=config.get("rescan_lookback_hours", 24)) else {})
+        if not entries and not late:
             continue
-        mode = readiness(event, cards_by_event.get(event.get("event_id"), []), entries, now)
-        if mode is None:
-            continue
-        qc_allowed = mode == "success" and _qc_push_allowed(event)
-        for tag_id in list(entries):
-            tag = tags_by_id.get(tag_id) or {}
-            if tag.get("tag_name") != QC_RULE_LABEL or qc_allowed:
+        if entries:
+            mode = readiness(event, cards_by_event.get(event.get("event_id"), []), entries, now)
+            if mode is None:
                 continue
-            entry = entries.pop(tag_id)
-            entry.update({
-                "status": "filtered",
-                "reason": "qc_not_p1_or_impact" if mode == "success" else "qc_judgment_unavailable",
-                "filtered_at": now.isoformat(),
-            })
-            filtered += 1
-            changed = True
-        if not entries:
-            continue
-        tags = [tag for tag in alarm_tags(event) if str(tag["tag_id"]) in entries]
-        try:
-            result = await _enqueue(event, tags, service=service, mode=mode)
-        except Exception as exc:
-            result = {"status": "failed", "reason": type(exc).__name__}
-        outcomes.append({"event_id": event["event_id"], **result})
-        if result["status"] == "queued":
-            for entry in entries.values():
-                entry.update(result)
-            changed = True
+            qc_allowed = mode == "success" and _qc_push_allowed(event)
+            for tag_id in list(entries):
+                tag = tags_by_id.get(tag_id) or {}
+                if tag.get("tag_name") != QC_RULE_LABEL or qc_allowed:
+                    continue
+                entry = entries.pop(tag_id)
+                entry.update({
+                    "status": "filtered",
+                    "reason": "qc_not_p1_or_impact" if mode == "success" else "qc_judgment_unavailable",
+                    "filtered_at": now.isoformat(),
+                })
+                filtered += 1
+                changed = True
+            if entries:
+                tags = [tag for tag in alarm_tags(event) if str(tag["tag_id"]) in entries]
+                try:
+                    result = await _enqueue(event, tags, service=service, mode=mode)
+                except Exception as exc:
+                    result = {"status": "failed", "reason": type(exc).__name__}
+                outcomes.append({"event_id": event["event_id"], **result})
+                if result["status"] == "queued":
+                    for entry in entries.values():
+                        entry.update(result)
+                    changed = True
+        if late:
+            qc_allowed = _qc_push_allowed(event)
+            for tag_id in list(late):
+                tag = tags_by_id.get(tag_id) or {}
+                if tag.get("tag_name") != QC_RULE_LABEL or qc_allowed:
+                    continue
+                entry = late.pop(tag_id)
+                # 原文已发过的只记一笔、保留那条消息的记账；当时被过滤的改记到现有口径
+                if entry.get("status") == "queued":
+                    entry["follow_up"] = "qc_not_p1_or_impact"
+                else:
+                    entry["reason"] = "qc_not_p1_or_impact"
+                entry["filtered_at"] = now.isoformat()
+                filtered += 1
+                changed = True
+            if late:
+                tags = [tag for tag in alarm_tags(event) if str(tag["tag_id"]) in late]
+                try:
+                    result = await _enqueue(event, tags, service=service, mode="success", follow_up=True)
+                except Exception as exc:
+                    result = {"status": "failed", "reason": type(exc).__name__}
+                outcomes.append({"event_id": event["event_id"], **result})
+                if result["status"] == "queued":
+                    for entry in late.values():
+                        # 记账指向新消息，同时标明这条原文此前已按兜底口径发过
+                        entry.update(result, reason=None, follow_up="sent")
+                    changed = True
     if changed:
         await _persist(service, store, state)
     payload = {"status": "partial" if any(x["status"] != "queued" for x in outcomes) else "success",

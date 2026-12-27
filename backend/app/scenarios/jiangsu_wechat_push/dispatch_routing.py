@@ -37,6 +37,7 @@ DESCRIPTION_DISPLAY_LIMIT = 200
 DEFAULT_PUSH_CONFIG: dict[str, Any] = {
     "enabled": False,
     "unit_groups": {},
+    "station_units": {},
 }
 
 
@@ -46,7 +47,12 @@ def push_config_path(root: Path | None = None) -> Path:
 
 
 def load_push_config(root: Path | None = None) -> dict[str, Any]:
-    """读取单位→群名映射配置；缺文件视为未启用（缺省不推送，不兜底）。"""
+    """读取单位→群名映射配置；缺文件视为未启用（缺省不推送，不兜底）。
+
+    ``station_units`` 是按站点写死的运维单位，用于平台班组关系对个别站点挂了
+    多个单位的情形（如 3048A、3002A 同时挂在隆力德和武汉天虹班组下），
+    以历史故障工单的实际派发单位为准；没写的站点仍走 ODS 解析。
+    """
     path = push_config_path(root)
     try:
         stored = json.loads(path.read_text(encoding="utf-8"))
@@ -70,6 +76,15 @@ def load_push_config(root: Path | None = None) -> dict[str, Any]:
             if group_name:
                 groups[name] = group_name
     config["unit_groups"] = groups
+    station_units = stored.get("station_units")
+    overrides: dict[str, str] = {}
+    if isinstance(station_units, dict):
+        for station_code, unit_name in station_units.items():
+            station = str(station_code or "").strip()
+            unit = str(unit_name or "").strip()
+            if station and unit:
+                overrides[station] = unit
+    config["station_units"] = overrides
     return config
 
 
@@ -98,7 +113,8 @@ async def resolve_station_group(
     if not station:
         return {"ok": False, "reason": "site_id_missing"}
 
-    unit_names = await _query_station_units(station, pg_dsn=pg_dsn)
+    unit_names = [config["station_units"][station]] if station in config["station_units"] else (
+        await _query_station_units(station, pg_dsn=pg_dsn))
     if not unit_names:
         return {"ok": False, "reason": "operation_unit_not_found"}
     if len(unit_names) > 1:

@@ -27,6 +27,7 @@ def test_load_push_config_missing_file_is_disabled(tmp_path):
     config = routing.load_push_config(tmp_path)
     assert config["enabled"] is False
     assert config["unit_groups"] == {}
+    assert config["station_units"] == {}
 
 
 def test_load_push_config_parses_entries(tmp_path, push_config):
@@ -38,6 +39,7 @@ def test_load_push_config_parses_entries(tmp_path, push_config):
             "空单位": {"group_name": "  "},
             "": {"group_name": "无名单位群"},
         },
+        "station_units": {" 3048A ": " 隆力德 ", "3002A": "隆力德", "": "隆力德", "3003A": "  "},
     })
     config = routing.load_push_config(tmp_path)
     assert config["enabled"] is True
@@ -45,6 +47,7 @@ def test_load_push_config_parses_entries(tmp_path, push_config):
         "江苏苏力": "江苏苏力运维群",
         "武汉天虹": "武汉天虹运维群",
     }
+    assert config["station_units"] == {"3048A": "隆力德", "3002A": "隆力德"}
 
 
 def _run(coro):
@@ -87,6 +90,33 @@ def test_resolve_unit_ambiguous(tmp_path, push_config, monkeypatch):
     result = _run(routing.resolve_station_group("320382004", root=tmp_path))
     assert result["ok"] is False
     assert result["reason"] == "operation_unit_ambiguous"
+
+
+def test_resolve_station_override_beats_ambiguous_ods(tmp_path, push_config, monkeypatch):
+    """平台把同一站点挂在多个单位班组下时，按历史工单派发单位写死的站点归属优先；没写死的照旧报歧义。"""
+    push_config({
+        "enabled": True,
+        "unit_groups": {"隆力德": {"group_name": "隆力德运维群"}, "武汉天虹": {"group_name": "武汉天虹运维群"}},
+        "station_units": {"3048A": "隆力德"},
+    })
+    _patch_units(monkeypatch, ["武汉天虹", "隆力德"])
+    assert _run(routing.resolve_station_group("3048A", root=tmp_path)) == {
+        "ok": True,
+        "unit_name": "隆力德",
+        "group_name": "隆力德运维群",
+    }
+    unresolved = _run(routing.resolve_station_group("3002A", root=tmp_path))
+    assert unresolved["ok"] is False
+    assert unresolved["reason"] == "operation_unit_ambiguous"
+
+
+def test_resolve_station_override_still_needs_group(tmp_path, push_config, monkeypatch):
+    push_config({"enabled": True, "unit_groups": {"隆力德": {"group_name": "群"}},
+                 "station_units": {"3048A": "武汉天虹"}})
+    _patch_units(monkeypatch, ["隆力德"])
+    result = _run(routing.resolve_station_group("3048A", root=tmp_path))
+    assert result["ok"] is False
+    assert result["reason"] == "wechat_group_not_configured"
 
 
 def test_resolve_group_not_configured(tmp_path, push_config, monkeypatch):

@@ -1022,7 +1022,8 @@ class JiangsuSmartEventService:
         （反馈/审核退回/手动重判）不经过此守卫。
         """
         watermark = automation_parse_time((store.get("automation") or {}).get("ai_auto_start_at"))
-        return auto_dispatch_eligible(bucket, watermark)
+        return auto_dispatch_eligible(
+            bucket, watermark, lookback_hours=self.load_config().get("rescan_lookback_hours", 24))
 
     def _alarm_gate_active(self) -> bool:
         """告警通知开启：告警先判定（静默/重复/待推送）再决定是否触发研判。"""

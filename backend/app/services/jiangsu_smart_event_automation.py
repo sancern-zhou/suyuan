@@ -122,19 +122,41 @@ def incremental_ready_at(event: dict, card: dict, config: dict):
     return ready
 
 
-def auto_dispatch_eligible(event: dict, watermark) -> bool:
+def auto_dispatch_eligible(event: dict, watermark, *, lookback_hours: float = 24) -> bool:
     """历史首判只走人工。同一业务日已研判事件在启动后收到的新线索可继续增量。
 
     以事件发生时间（``event_start_time``，缺失回退 ``created_at``）对比水位
     线；两者都无法判定时按历史处理（宁缺勿滥）。这样任务（重）启动后的
     回扫即使把更早的告警补录成新事件桶，也不会被自动研判。人工增量卡由
     调用方用 :func:`is_human_review_continuation` 豁免。
+
+    例外是启动之后才建出的新桶：告警每小时回扫一次，重启前发生的告警要到
+    下一个整点才建桶，启动时它还不存在，不算历史存量，否则每次重启都会把
+    这一小时的新告警永久搁置（2026-12-27 江宁九龙湖 alarm:193491）。只放宽
+    从未研判的桶，且告警须落在建桶时的回扫窗口内，更早的补录仍按历史处理。
+    同理，重启前就在、尚未研判的桶在重启后收到新的平台告警，也仍是在办事件
+    （2026-12-27 溧水党校 alarm:193484：13:00 告警在 13:38 重启后并入，原文推送了却永不建卡）。
+    这里的告警时刻与水位线各留一个扫描周期的余量：告警每小时回扫一次，重启前
+    一小时内发生的告警要到重启后的那次扫描才并入，对系统而言它就是重启后才知道的新告警。
     """
     if watermark is None:
         return True
     occurred = parse_time(event.get("event_start_time")) or parse_time(event.get("created_at"))
     if not occurred or occurred >= watermark:
         return bool(occurred)
+    from app.services.jiangsu_smart_event import JiangsuSmartEventService
+
+    if not JiangsuSmartEventService._bucket_judged(event):
+        created = parse_time(event.get("created_at"))
+        # 回扫窗口加一个扫描周期的余量：窗口按整点对齐，建桶又发生在扫描开始之后。
+        if (created and created >= watermark
+                and created - occurred <= timedelta(hours=float(lookback_hours or 24) + 1)):
+            return True
+        from app.services.jiangsu_smart_event_notifications import alarm_tags
+
+        latest = max((parse_time(tag.get("tag_start_time")) for tag in alarm_tags(event)), default=None)
+        if latest and latest >= watermark - timedelta(hours=1):
+            return True
     delta = event.get("pending_delta") or {}
     updated = parse_time(delta.get("updated_at"))
     if not delta.get("clue_ids") or not updated or updated < watermark:
@@ -336,13 +358,15 @@ class JiangsuSmartEventAutomation:
         不建自动卡、不派发（见 notifications.AlarmGate）；人工建的卡不受影响。
         任务（重）启动时把自动研判水位线拨到当前时刻（见
         :meth:`_refresh_auto_watermark`）：水位线之前发生的事件一律视为历史，
-        不自动建卡/派卡（人工增量卡除外），返回值以 ``stock_blocked`` 上报拦截量。
+        不自动建卡/派卡（人工增量卡除外），返回值以 ``stock_blocked`` 上报拦截量；
+        启动之后才建出的新桶不在此列（见 :func:`auto_dispatch_eligible`）。
         """
         from app.services.jiangsu_smart_event import SMART_EVENT_TASK_ID, _is_archived
         from app.services.jiangsu_smart_event_notifications import AlarmGate
         from app.scheduled_tasks import get_scheduled_task_service
         service = self.service
         config = service.load_config()
+        lookback = config.get("rescan_lookback_hours", 24)
         auto_enabled = bool(config["auto_ai_enabled"]) and not human_only
         task_service = self.task_service or get_scheduled_task_service()
         task = task_service.get_task(SMART_EVENT_TASK_ID)
@@ -366,7 +390,7 @@ class JiangsuSmartEventAutomation:
             for event in events.values():
                 if _is_archived(event):
                     continue
-                if not auto_dispatch_eligible(event, auto_watermark):
+                if not auto_dispatch_eligible(event, auto_watermark, lookback_hours=lookback):
                     continue
                 if gate is not None:
                     gate.normalize(event)
@@ -399,12 +423,14 @@ class JiangsuSmartEventAutomation:
                             and not is_human_review_continuation(card)
                             and not is_retry_resume(card, now=now,
                                                     lookback_hours=config.get("rescan_lookback_hours", 24))
-                            and not auto_dispatch_eligible(events[card["event_id"]], auto_watermark))
+                            and not auto_dispatch_eligible(events[card["event_id"]], auto_watermark,
+                                                           lookback_hours=lookback))
         pending = [card for card in cards if _auto_pending(card)
                    and (auto_watermark is None or is_human_review_continuation(card)
                         or is_retry_resume(card, now=now,
                                            lookback_hours=config.get("rescan_lookback_hours", 24))
-                        or auto_dispatch_eligible(events[card["event_id"]], auto_watermark))]
+                        or auto_dispatch_eligible(events[card["event_id"]], auto_watermark,
+                                                  lookback_hours=lookback))]
         if gate is not None:
             # 建卡时还没判定的告警（通知开启前的存量卡）若已全部抑制，这张自动卡不再执行。
             dropped = [card for card in pending
