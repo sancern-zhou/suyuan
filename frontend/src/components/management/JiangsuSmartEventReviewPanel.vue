@@ -17,20 +17,39 @@
               <dt>{{ field.label }}</dt><dd>{{ field.value }}</dd>
             </div>
           </dl>
-          <template v-if="Object.keys(event.app_fault_orders || {}).length">
-            <h5 class="sep-heading">同站同日故障单</h5>
-            <p class="sep-draft-note">按建单日期关联，故障原因和数据影响需结合表单核实。</p>
-            <article v-for="order in event.app_fault_orders" :key="order.workingOrderCode">
-              <strong>{{ order.workingOrderCode }} · {{ order.orderStatusStr || order.orderStatus }}</strong>
-              <p>{{ order.orderTitle }} · {{ timeText(order.createTime) }}<template v-if="order.creator"> · 建单人 {{ order.creator }}</template></p>
-              <p v-if="order.orderContent" class="sep-order-content">工单内容：{{ order.orderContent }}</p>
-              <p v-if="order.error">表单更新失败，请在运维平台核对</p>
-              <p v-else-if="order.orderStatus === 'Invalid'">已作废</p>
-              <p v-else-if="!order.forms?.length" class="sep-order-pending">已建单，尚无已提交的故障处理表单</p>
-              <template v-else>
-                <p v-for="(form, index) in order.forms" :key="index">
-                  {{ form.operator }} {{ form.processed_at }}<template v-if="formDetail(form)"> · {{ formDetail(form) }}</template> · {{ form.remark || '未填处理说明' }}
-                </p>
+          <!-- 关联故障工单：运维在平台自建的故障单。有回查落盘的完整视图时按故障审核页同版式完整展示，
+               这时不再显示下面的待派发工单（运维已在处置，避免再派一张）；没有视图时退回摘要 -->
+          <template v-if="appFaultOrders.length">
+            <h5 class="sep-heading">关联故障工单</h5>
+            <p class="sep-draft-note">运维人员在运维平台自建的故障单，按同站同建单日关联，非本系统派发；故障原因和数据影响需结合工单内容核实。</p>
+            <article v-for="order in appFaultOrders" :key="order.workingOrderCode" class="sep-app-order" :data-order-code="order.workingOrderCode">
+              <button
+                type="button"
+                class="sep-app-order-head"
+                :aria-expanded="!collapsedOrders.has(order.workingOrderCode)"
+                @click="toggleOrder(order.workingOrderCode)"
+              >
+                <strong>{{ order.workingOrderCode }} · {{ order.orderStatusStr || order.orderStatus }}</strong>
+                <span>{{ collapsedOrders.has(order.workingOrderCode) ? '展开' : '收起' }}</span>
+              </button>
+              <template v-if="!collapsedOrders.has(order.workingOrderCode)">
+                <JiangsuFaultWorkOrderFullView
+                  v-if="order.view"
+                  :data="order.view.data"
+                  :attachments="appAttachments[order.workingOrderCode] || []"
+                  :site-name="event.site_name"
+                  @preview="previewUrl = $event"
+                />
+                <template v-else>
+                  <p>{{ order.orderTitle }} · {{ timeText(order.createTime) }}<template v-if="order.creator"> · 建单人 {{ order.creator }}</template></p>
+                  <p v-if="order.orderContent" class="sep-order-content">工单内容：{{ order.orderContent }}</p>
+                  <p v-if="!order.forms?.length" class="sep-order-pending">已建单，尚无已提交的故障处理表单</p>
+                  <p v-for="(form, index) in order.forms || []" :key="index">
+                    {{ form.operator }} {{ form.processed_at }}<template v-if="formDetail(form)"> · {{ formDetail(form) }}</template> · {{ form.remark || '未填处理说明' }}
+                  </p>
+                </template>
+                <p v-if="order.error" class="sep-order-pending">工单更新失败，完整内容请在运维平台核对</p>
+                <p v-else-if="order.view_error" class="sep-order-pending">完整工单获取失败，以上为摘要；请在运维平台核对</p>
               </template>
             </article>
           </template>
@@ -91,13 +110,31 @@
         />
       </div>
     </div>
+    <!-- 关联故障单附件放大预览：竖长的截图放宽后上下滚动（与工单审核页同款） -->
+    <div v-if="previewUrl" class="sep-image-mask" @click.self="previewUrl = null">
+      <div class="sep-preview-scroll" :class="{ 'is-tall': previewTall }" @click.self="previewUrl = null">
+        <img
+          class="sep-preview-image"
+          :src="previewUrl"
+          alt="附件预览"
+          @load="measurePreview($event.currentTarget)"
+          @click="previewUrl = null"
+        >
+      </div>
+      <button type="button" class="sep-preview-close" aria-label="关闭预览" @click="previewUrl = null">✕</button>
+    </div>
   </section>
 </template>
 
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import WidthResizer from '@/components/reactAnalysis/WidthResizer.vue'
-import { getJiangsuSmartEventWorkbench } from '@/services/jiangsuSmartEventsApi.js'
+import {
+  fetchJiangsuSmartEventAppFaultOrderAttachmentUrl,
+  getJiangsuSmartEventWorkbench,
+} from '@/services/jiangsuSmartEventsApi.js'
+import { attachmentItems } from '@/services/jiangsuFaultWorkOrderView.js'
+import JiangsuFaultWorkOrderFullView from './JiangsuFaultWorkOrderFullView.vue'
 import JiangsuSmartEventTimeline from './JiangsuSmartEventTimeline.vue'
 import { fmtDayClock, toTime } from './jiangsuWorkOrderTimeline.js'
 import { createPaneWidthPreference } from './jiangsuWorkbenchPaneWidth.js'
@@ -142,12 +179,90 @@ const statusClass = computed(() => ({
 const humanDecisionLabel = computed(() => ({ confirm: '确认归档', reject: '退回重研' }[humanDecision.value?.action] || humanDecision.value?.action || '-'))
 const urgencyLabel = value => ({ Normal: '一般', Middle: '中等', Urgent: '紧急' }[value] || value || '-')
 const draft = computed(() => event.value.dispatch_draft || {})
+// 关联故障单：未作废的单在处置中，这时不再展示待派发工单；全部作废后恢复
+const appFaultOrders = computed(() => Object.values(event.value.app_fault_orders || {})
+  .filter(order => order && order.workingOrderCode))
+const hasActiveFaultOrder = computed(() => appFaultOrders.value.some(order => order.orderStatus !== 'Invalid'))
 const showDraft = computed(() => props.item?.row?.actions?.dispatch !== false && statusLabel.value !== '已归档'
-  && Boolean(draft.value.title || draft.value.description))
+  && !hasActiveFaultOrder.value && Boolean(draft.value.title || draft.value.description))
 // 故障处理表单的处理方式：远程处理或现场维修/返厂维修/换回原机等（与工单审核面板同口径）
 const formDetail = form => {
   const method = Number(form?.remote) ? '远程处理' : String(form?.process_type_label || '').trim()
   return [method, form?.change_device ? `更换设备 ${form.change_device}` : ''].filter(Boolean).join(' / ')
+}
+
+// 关联故障单的完整内容可能很长（日志表几十行）：单号可点折叠，默认展开
+const collapsedOrders = ref(new Set())
+function toggleOrder(code) {
+  const next = new Set(collapsedOrders.value)
+  if (next.has(code)) next.delete(code)
+  else next.add(code)
+  collapsedOrders.value = next
+}
+
+// 关联故障单的附件：回查时已下载到本机，经附件接口取成对象地址。附件集合没变（队列刷新、
+// 详情静默重载）时不重复取；切换事件与卸载时释放对象地址。
+const appAttachmentUrls = ref({})
+const appAttachmentFailures = ref({})
+let appAttachmentSeq = 0
+let appAttachmentSignature = ''
+const appAttachments = computed(() => Object.fromEntries(appFaultOrders.value.map(order => [
+  order.workingOrderCode,
+  attachmentItems(order.view?.data?.attachments, {
+    urls: appAttachmentUrls.value[order.workingOrderCode] || {},
+    failures: new Set(appAttachmentFailures.value[order.workingOrderCode] || []),
+  }),
+])))
+function releaseAppAttachments() {
+  ++appAttachmentSeq
+  appAttachmentSignature = ''
+  Object.values(appAttachmentUrls.value).forEach(urls => Object.values(urls).forEach(url => URL.revokeObjectURL(url)))
+  appAttachmentUrls.value = {}
+  appAttachmentFailures.value = {}
+  previewUrl.value = null
+  previewTall.value = false
+}
+async function loadAppAttachments() {
+  const orders = appFaultOrders.value.filter(order => order.view?.data?.attachments?.length)
+  const signature = orders.map(order => `${order.workingOrderCode}:${
+    order.view.data.attachments.map(item => `${item.fileName}|${item.size_bytes}|${item.download_status}`).join(',')}`).join(';')
+  if (signature === appAttachmentSignature) return
+  releaseAppAttachments()
+  appAttachmentSignature = signature
+  const seq = appAttachmentSeq
+  const eventId = props.eventId
+  const urls = {}
+  const failed = {}
+  await Promise.all(orders.map(async order => {
+    const code = order.workingOrderCode
+    await Promise.all(order.view.data.attachments.map(async (attachment, index) => {
+      if (attachment?.download_status !== 'success') return
+      try {
+        urls[code] = urls[code] || {}
+        urls[code][index] = await fetchJiangsuSmartEventAppFaultOrderAttachmentUrl(eventId, code, index)
+      } catch {
+        // 单个附件取不到不阻断展示：卡片上标"加载失败"
+        failed[code] = failed[code] || new Set()
+        failed[code].add(index)
+      }
+    }))
+  }))
+  if (seq !== appAttachmentSeq) {
+    Object.values(urls).forEach(items => Object.values(items).forEach(url => URL.revokeObjectURL(url)))
+    return
+  }
+  appAttachmentUrls.value = urls
+  appAttachmentFailures.value = Object.fromEntries(Object.entries(failed).map(([code, indexes]) => [code, [...indexes]]))
+}
+
+// 附件放大预览：竖长的截图（手机工作汇报、文档扫描）缩到一屏后看不清，改为放宽后上下滚动
+const previewUrl = ref(null)
+const previewTall = ref(false)
+// 缩略图已解码过同一张图时，大图的 load 会在监听挂上之前触发：挂载时直接量一次
+function measurePreview(image) {
+  if (image?.complete && image.naturalWidth) {
+    previewTall.value = image.naturalHeight > image.naturalWidth * 1.25
+  }
 }
 
 const eventFacts = computed(() => [
@@ -184,6 +299,8 @@ async function load({ quiet = false } = {}) {
     const payload = await getJiangsuSmartEventWorkbench(props.eventId)
     if (seq !== loadSeq) return
     detail.value = payload
+    // 关联故障单的附件在详情之后单独取，不拖慢事件本身的展示
+    void loadAppAttachments()
   } catch (cause) {
     if (seq !== loadSeq) return
     error.value = cause?.message || '事件详情加载失败'
@@ -219,6 +336,7 @@ function resetPaneWidth() {
 }
 
 onMounted(() => { void load() })
+onBeforeUnmount(releaseAppAttachments)
 // 队列刷新（行状态、审核版本、更新时间变化）或动作后重新取详情，右栏时序图随版本重建；
 // 待派发工单草稿被智能体修改后也需重新读取左侧工单信息。
 watch(() => [
@@ -230,6 +348,8 @@ watch(() => [
   JSON.stringify(props.item?.row?.dispatch_draft || null),
 ], ([eventId], [previous]) => {
   if (eventId !== previous) {
+    releaseAppAttachments()
+    collapsedOrders.value = new Set()
     detail.value = null
     void load()
     return
@@ -306,6 +426,53 @@ watch(() => [
 .sep-draft-note { margin: 8px 0 0; color: var(--text-3); font-size: 11px; line-height: 17px; }
 .sep-order-content { margin: 4px 0 0; color: var(--text-2); font-size: 12px; line-height: 18px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .sep-order-pending { color: #ad6800; }
+/* 关联故障工单：单号行是折叠开关，完整视图（与故障审核页共用组件）接在下面 */
+.sep-app-order { margin-top: 12px; padding-top: 12px; border-top: 1px dashed var(--border-2); }
+.sep-app-order:first-of-type { margin-top: 0; padding-top: 0; border-top: 0; }
+.sep-app-order-head {
+  display: flex;
+  width: 100%;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-1);
+  font: inherit;
+  font-size: 12px;
+  line-height: 18px;
+  text-align: left;
+  cursor: pointer;
+}
+.sep-app-order-head span { flex: none; color: var(--color-primary); font-size: 11px; }
+.sep-app-order p { margin: 4px 0 0; color: var(--text-1); font-size: 12px; line-height: 18px; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* 附件放大预览：与工单审核页同款，竖长图放宽后上下滚动 */
+.sep-image-mask {
+  position: fixed;
+  z-index: calc(var(--z-modal) + 1);
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  background: rgba(0, 0, 0, .55);
+}
+.sep-preview-scroll { display: grid; flex: 1; min-height: 0; place-items: center; overflow: auto; }
+.sep-preview-scroll.is-tall { place-items: start center; padding: 16px 0 40px; }
+.sep-preview-scroll.is-tall .sep-preview-image { width: min(92vw, 1040px); max-height: none; }
+.sep-preview-image { max-width: min(92vw, 1200px); max-height: 86vh; border-radius: 8px; box-shadow: var(--shadow-3); cursor: zoom-out; }
+.sep-preview-close {
+  position: fixed;
+  top: 16px;
+  right: 20px;
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: 50%;
+  background: #fff;
+  color: var(--text-1);
+  font-size: 14px;
+  cursor: pointer;
+}
 .sep-operations { margin: 0 0 0 6px; padding: 0; list-style: none; }
 .sep-operations li { position: relative; padding: 0 0 14px 16px; border-left: 1px solid var(--border-2); font-size: 12px; }
 .sep-operations li:last-child { border-color: transparent; padding-bottom: 0; }

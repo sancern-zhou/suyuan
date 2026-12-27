@@ -14,6 +14,7 @@ from __future__ import annotations
 from datetime import date, datetime, time, timedelta
 from typing import Any, Mapping
 
+from app.services.jiangsu_smart_event_app_orders import FORM_LABEL, FORM_SOURCE, active_fault_orders
 from app.tools.jiangsu.alarm_order_types import (
     ALARM_ORDER_TYPE_LABELS,
     LEGACY_ORDER_TYPE_LABELS,
@@ -325,7 +326,8 @@ def workbench_event_fields(event: dict[str, Any], review: dict[str, Any] | None 
         "platform_order_type_label": platform_order_type_label(order_type) if order_type else "",
         "dispatch_draft": draft,
         "dispatch_draft_updated_at": event.get("dispatch_draft_updated_at") if draft else None,
-        "dispatch_allowed": draft is not None,
+        # 已关联运维自建的故障单时不需要本系统派单。
+        "dispatch_allowed": draft is not None and not active_fault_orders(event),
     }
 
 
@@ -336,6 +338,8 @@ def _flow_record_view(record: dict[str, Any]) -> dict[str, Any]:
     label = FLOW_ACTION_LABELS.get(action, action or "事件操作")
     if action == "event_feedback" and details.get("source") == "platform_sync":
         label = "平台工单反馈"
+    elif action == "event_feedback" and details.get("source") == FORM_SOURCE:
+        label = FORM_LABEL
     actor = record.get("actor") if isinstance(record.get("actor"), dict) else {}
     item: dict[str, Any] = {
         "action": action,
@@ -397,7 +401,7 @@ def work_order_view(event: dict[str, Any], review: dict[str, Any] | None = None,
         }
     editable = bool(
         not dispatched and not archived and event.get("event_status") in DISPATCH_STATUSES
-        and fields["dispatch_draft"] is not None
+        and fields["dispatch_draft"] is not None and fields["dispatch_allowed"]
     )
     return {
         "dispatched": dispatched,
@@ -423,7 +427,8 @@ def project_workbench_event(event: dict[str, Any], review: dict[str, Any] | None
     human = (review or {}).get("human_decision") or {}
     updated_at = (review or {}).get("updated_at") or event.get("updated_at")
     # 增量研判进行中不提供归档：当前审核版本即将被替换。
-    # 派单不看审核版本，只按派单接口的状态准入（待复核 / 待归档 / 已反馈）且事件类型属于三类可派单类型。
+    # 派单不看审核版本，只按派单接口的状态准入（待复核 / 待归档 / 已反馈）且事件类型属于三类可派单类型；
+    # 已关联未作废的运维故障单时不给派单入口（dispatch_order 同口径拒绝）。
     current = state == "awaiting_review"
     draft = dispatch_draft(event, review, suggested_assignee=suggested_assignee)
     return {
@@ -462,7 +467,7 @@ def project_workbench_event(event: dict[str, Any], review: dict[str, Any] | None
         "clue_count": event.get("clue_count"),
         "archived": state == "archived",
         "actions": {
-            "dispatch": status in DISPATCH_STATUSES and draft is not None,
+            "dispatch": status in DISPATCH_STATUSES and draft is not None and not active_fault_orders(event),
             "archive": current and bool(review) and review_status in ARCHIVE_REVIEW_STATUSES,
         },
         "updated_at": updated_at,

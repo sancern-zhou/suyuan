@@ -31,9 +31,17 @@ export async function listJiangsuSmartEventWorkbench(params = {}) {
   return parse(await authFetch(`${BASE}/workbench${queryString(params)}`))
 }
 
-// 工作台详情：事件、当前审核记录与派单预填一次给齐
+// 工作台详情：事件、当前审核记录与派单预填一次给齐；关联故障单带完整视图（app_fault_orders[*].view）
 export async function getJiangsuSmartEventWorkbench(eventId) {
   return parse(await authFetch(`${BASE}/${encodeURIComponent(eventId)}/workbench`))
+}
+
+// 关联故障单的附件文件（回查时已下载到本机）：按 blob 取成对象地址，缩略图与放大预览用
+export async function fetchJiangsuSmartEventAppFaultOrderAttachmentUrl(eventId, code, index) {
+  const response = await authFetch(
+    `${BASE}/${encodeURIComponent(eventId)}/app-fault-orders/${encodeURIComponent(code)}/attachments/${index}`)
+  if (!response.ok) throw new Error('附件获取失败')
+  return URL.createObjectURL(await response.blob())
 }
 
 export async function getJiangsuSmartEvent(eventId, params = {}) {

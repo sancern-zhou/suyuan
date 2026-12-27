@@ -1,13 +1,43 @@
-"""只读关联同站同建单日的运维故障单，和智能事件主动派发的工单分开。"""
+"""只读关联同站同建单日的运维故障单，和智能事件主动派发的工单分开。
+
+关联本身不写业务状态。故障处理节点提交了现场处理表单，才把它记成事件的现场反馈
+（案例的现场结论，并排一轮增量研判）；工单作废则让已记的结论失效。
+
+回查时按故障审核页同一路径再取一份完整详单（处置过程、故障设备、附件），按单落成
+视图文件供工作台左栏完整展示；视图不进事件行。
+"""
 from __future__ import annotations
 
 import asyncio
+import json
+import re
 from datetime import timedelta
+from pathlib import Path
+from uuid import uuid4
+
+import structlog
 
 from app.services.jiangsu_smart_event_automation import parse_time
+from app.utils.path_config import get_data_registry, is_path_within, resolve_agent_path
+
+logger = structlog.get_logger(__name__)
 
 # 与工单审核面板 STEP_PROCESS_TYPE_LABELS 同源：故障处理节点的处理方式。
 PROCESS_TYPE_LABELS = {1: "现场维修", 2: "返厂维修", 3: "换回原机", 4: "其他"}
+# 现场处理表单回流后，事件操作记录 event_feedback 的 details.source 与展示名。
+FORM_SOURCE = "app_fault_order"
+FORM_LABEL = "故障工单处理反馈"
+# 在办单的回查间隔：填报后最多这么久进入左栏完整视图并触发增量研判。
+# 已完成/已作废的单仍按天复查（见 refresh）。
+APP_ORDER_REFRESH_INTERVAL = timedelta(minutes=10)
+# 完整视图的落盘目录（DATA_REGISTRY_DIR 下），一单一个文件。
+VIEW_DIR_NAME = "jiangsu_smart_event_app_orders"
+# 只留在服务端的附件字段：本机路径与平台文件路径不出接口，文件只经附件接口取。
+_ATTACHMENT_SERVER_KEYS = ("local_path", "filePath")
+_ATTACHMENT_DOWNLOADED_KEYS = ("download_status", "local_path", "content_type", "size_bytes", "sha256")
+# 关联字段里不属于「工单本身」的内部状态，不进视图的 order。
+_LINK_INTERNAL_KEYS = frozenset({"forms", "error", "view_error", "view_at", "checked_at", "closed_at", "match"})
+_FINISHED_STATES = ("Finish", "Invalid")
 
 
 def _process_type_label(value):
@@ -22,6 +52,18 @@ def is_fault_order(row) -> bool:
     return isinstance(row, dict) and row.get("orderType") == "Fault"
 
 
+def active_fault_orders(event) -> dict[str, dict]:
+    """未作废的关联故障单。
+
+    有关联单时运维已经在处置，不再需要本系统派单：左栏收起待派发工单、队列不给派单
+    入口、派单接口拒绝。工单作废后恢复；已派单的事件照旧展示派单信息。
+    """
+    return {
+        code: order for code, order in (event.get("app_fault_orders") or {}).items()
+        if isinstance(order, dict) and order.get("orderStatus") != "Invalid"
+    }
+
+
 def order_link(row, day):
     code = str(row.get("workingOrderCode") or "").strip()
     station = str(row.get("stationCodeStr") or row.get("stationCode") or "").strip()
@@ -30,8 +72,8 @@ def order_link(row, day):
             or created.astimezone().date().isoformat() != day):
         return None
     return {key: row[key] for key in (
-        "workingOrderCode", "orderTitle", "orderContent", "orderCreateType", "orderCreateTypeStr",
-        "deviceId", "deviceInfo", "createTime", "orderStatus", "orderStatusStr"
+        "workingOrderCode", "uniqueCode", "orderTitle", "orderContent", "orderCreateType",
+        "orderCreateTypeStr", "deviceId", "deviceInfo", "createTime", "orderStatus", "orderStatusStr"
     ) if key in row} | {"workingOrderCode": code, "stationCode": station, "match": "station_day"}
 
 
@@ -56,6 +98,53 @@ def submitted_forms(detail):
     return result
 
 
+def _text(value) -> str:
+    return str(value or "").strip()
+
+
+def _rounds(forms, *, with_time: bool = False) -> list[list[str]]:
+    """各次已提交处理的结构化内容。
+
+    有处理方式或处理说明才算现场结论，只有流程状态、远程或换机时间的不算。操作人与
+    附件不进案例，也不进反馈正文。
+    """
+    rounds = []
+    for form in forms or []:
+        if not isinstance(form, dict) or not (form.get("process_type_label") or _text(form.get("remark"))):
+            continue
+        parts = []
+        if with_time and _text(form.get("processed_at")):
+            parts.append(f"处理时间：{_text(form.get('processed_at'))}")
+        if form.get("process_type_label"):
+            parts.append(f"处理方式：{form['process_type_label']}")
+        if form.get("remote") in (1, True, "1", "true"):
+            parts.append("远程处理：是")
+        if _text(form.get("change_time")):
+            parts.append(f"换机时间：{_text(form.get('change_time'))}")
+        if _text(form.get("remark")):
+            parts.append(f"处理说明：{_text(form.get('remark'))}")
+        rounds.append(parts)
+    return rounds
+
+
+def _render(rounds: list[list[str]]) -> str:
+    if len(rounds) == 1:
+        return "；".join(rounds[0])
+    return "。".join(f"第{index}次处理：{'；'.join(parts)}" for index, parts in enumerate(rounds, 1))
+
+
+def form_conclusion(forms) -> str:
+    """已提交的处理表单 → 案例的现场结论；没有处理方式也没有处理说明时为空串。"""
+    rounds = _rounds(forms)
+    return _render(rounds) if rounds else ""
+
+
+def form_feedback(code: str, forms) -> str:
+    """增量研判与处置记录看的反馈正文：比现场结论多带每次处理的时间。"""
+    return "\n".join([f"故障工单 {code}（同站同日关联的 APP 故障单）已提交现场处理表单。",
+                      _render(_rounds(forms, with_time=True))])
+
+
 async def read_detail(code):
     from app.tools.jiangsu.fault_diagnosis import _JiangsuAuthenticatedApi
 
@@ -70,22 +159,208 @@ async def read_detail(code):
     return detail
 
 
+# ---- 完整视图：与故障审核页左栏同一份数据形态，按单落盘 ----
+
+def _safe_view_name(code: str) -> str:
+    return re.sub(r"[^0-9A-Za-z_-]+", "_", str(code or "")).strip("_") or "fault-order"
+
+
+def view_path(code: str) -> Path:
+    return (get_data_registry() / VIEW_DIR_NAME).resolve() / f"{_safe_view_name(code)}.json"
+
+
+def load_view(code: str) -> dict | None:
+    """上一次回查落盘的完整视图；没有或读不出返回 None（前端退回摘要）。"""
+    try:
+        value = json.loads(view_path(code).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(value, dict) or not isinstance(value.get("data"), dict):
+        return None
+    return value
+
+
+def public_view(view: dict | None) -> dict | None:
+    """接口用的视图：附件去掉本机路径与平台文件路径，文件只经附件接口取。"""
+    if not view:
+        return None
+    data = dict(view["data"])
+    data["attachments"] = [
+        {key: item[key] for key in item if key not in _ATTACHMENT_SERVER_KEYS}
+        for item in view["data"].get("attachments") or [] if isinstance(item, dict)
+    ]
+    return {"built_at": view.get("built_at"), "data": data}
+
+
+def _write_view(code: str, view: dict) -> None:
+    path = view_path(code)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
+    try:
+        temporary.write_text(json.dumps(view, ensure_ascii=False), encoding="utf-8")
+        temporary.replace(path)
+    finally:
+        if temporary.exists():
+            temporary.unlink()
+
+
+def _attachment_identity(attachment: dict) -> tuple[str, str, str]:
+    return (str(attachment.get("id") or ""), str(attachment.get("filePath") or ""),
+            str(attachment.get("fileName") or ""))
+
+
+def _reuse_attachments(attachments: list[dict], previous: list[dict], output_dir: Path) -> int:
+    """上一轮已下载且文件还在的附件直接沿用，其余留给本轮下载。返回沿用的个数。"""
+    before = {
+        _attachment_identity(item): item for item in previous
+        if isinstance(item, dict) and item.get("download_status") == "success" and item.get("local_path")
+    }
+    reused = 0
+    for attachment in attachments:
+        old = before.get(_attachment_identity(attachment))
+        if old is None:
+            continue
+        path = resolve_agent_path(old["local_path"])
+        try:
+            intact = path.is_file() and path.stat().st_size == old.get("size_bytes")
+        except OSError:
+            intact = False
+        if not intact or not is_path_within(path, [output_dir]):
+            continue
+        attachment.update({key: old[key] for key in _ATTACHMENT_DOWNLOADED_KEYS if key in old})
+        attachment.pop("download_error", None)
+        reused += 1
+    return reused
+
+
+async def build_view(code: str, link: dict, *, now) -> tuple[dict, bool, str]:
+    """按故障审核页同一路径取详单（清单定位 → 详单 → 附件）并落盘。
+
+    返回 ``(视图, 内容是否较上一版变化, uniqueCode)``。取不到详单时抛异常，由调用方记
+    ``view_error``，不影响处理表单的对账。数据形态与工单审核页 ``work_order`` 来源一致：
+    ``order``（清单字段）+ ``wo/details/workFlowInfo/faultDevice/changeDevice/attachments``。
+    附件落在与工单审核同一个目录，已下载且未变的不再下载。
+    """
+    from app.tools.jiangsu import fault_diagnosis
+
+    unique_code = str(link.get("uniqueCode") or "").strip()
+    if not unique_code:
+        # 关联时没留下 uniqueCode 的老单：按单号回查一次清单，之后沿用。
+        listed = await fault_diagnosis.JiangsuReviewEvidenceTool()._resolve_review_order(code)
+        unique_code = str((listed or {}).get("uniqueCode") or "").strip()
+        if not unique_code:
+            raise ValueError("故障单缺少 uniqueCode")
+    api = fault_diagnosis._JiangsuAuthenticatedApi(source="ops")
+    payload = await api.get(fault_diagnosis.JiangsuFaultWorkOrdersTool._PATH, [
+        ("uniqueCode", unique_code), ("take", "20"),
+    ])
+    items = payload.get("result") or []
+    matches = [
+        entry for entry in items if isinstance(entry, dict)
+        and fault_diagnosis._detail_working_order_code(entry).casefold() == code.casefold()
+    ] if isinstance(items, list) else []
+    if not matches:
+        raise ValueError("未取到故障单详单")
+    detail, _projection = fault_diagnosis._compact_fault_order_detail(matches[0])
+    previous = load_view(code)
+    attachments = detail.get("attachments") or []
+    if attachments:
+        output_dir = fault_diagnosis._fault_attachment_output_dir(None, code)
+        _reuse_attachments(attachments, (previous or {}).get("data", {}).get("attachments") or [], output_dir)
+        pending = [item for item in attachments if item.get("download_status") != "success"]
+        if pending:
+            await fault_diagnosis._download_fault_order_attachments(
+                api=api, attachments=pending, raw_resource_path=None, order_code=code,
+                tool_name="jiangsu_smart_event_app_orders")
+    order = {key: value for key, value in link.items() if key not in _LINK_INTERNAL_KEYS}
+    order["uniqueCode"] = unique_code
+    view = {"built_at": now.isoformat(), "data": {"order": order, **detail}}
+    changed = not previous or previous["data"] != view["data"]
+    if changed:
+        await asyncio.to_thread(_write_view, code, view)
+    return view, changed, unique_code
+
+
+def attachment_file(code: str, index: int) -> tuple[Path | None, dict | None]:
+    """视图里第 index 个附件的本机文件，供附件接口读取；不在本单附件目录内的不返回。"""
+    view = load_view(code)
+    attachments = ((view or {}).get("data") or {}).get("attachments") or []
+    if not 0 <= index < len(attachments):
+        return None, None
+    item = attachments[index]
+    if not isinstance(item, dict) or item.get("download_status") != "success" or not item.get("local_path"):
+        return None, item
+    path = resolve_agent_path(item["local_path"])
+    from app.tools.jiangsu.fault_diagnosis import _fault_attachment_output_dir
+
+    if not is_path_within(path, [_fault_attachment_output_dir(None, code)]) or not path.is_file():
+        return None, item
+    return path, item
+
+
+def reconcile(service, event: dict, code: str) -> str | None:
+    """把一张关联故障单的最新状态对到事件上，返回本次动作。
+
+    ``form``：已提交的处理表单记成了现场反馈并排队增量研判；``voided``：工单作废，
+    已记的现场结论失效；``None``：无需处理（已归档、尚无研判、有研判在执行、
+    没有实质处置内容或结论未变）。这一轮由填报触发，不对应任何待推送告警，不发群消息。
+    """
+    from app.services.jiangsu_smart_event import _is_archived
+    from app.services.jiangsu_smart_event_cases import platform_order_states
+
+    if _is_archived(event):
+        return None  # 已归档的事件不再接受回流，以归档时的有效结论为准
+    link = (event.get("app_fault_orders") or {}).get(code) or {}
+    if link.get("orderStatus") == "Invalid":
+        state = platform_order_states(event).get(code.casefold())
+        if state and state["state"] == "finished":
+            service.record_platform_order_sync(
+                event["event_id"], work_order_code=code, order_status="Invalid",
+                actor={"user_id": "system", "username": "app-orders"})
+            return "voided"
+        return None
+    forms = link.get("forms") or []
+    conclusion = form_conclusion(forms)
+    if conclusion and service.record_fault_order_form(
+            event["event_id"], work_order_code=code,
+            feedback=form_feedback(code, forms), field_conclusion=conclusion)[1]:
+        return "form"
+    return None
+
+
 async def refresh(service, now, *, limit=30):
-    """每轮扫描后按工单号更新，跨日跟进。未完成或查询失败的单据优先于定期复查。"""
+    """每轮 tick 按工单号更新，跨日跟进。在办单按 APP_ORDER_REFRESH_INTERVAL、已完成或
+    作废的单按天复查；未完成或查询失败的单据优先于定期复查。
+
+    回填后逐个事件对账现场处理表单：每次都对，不只在表单变化时对——表单可能先于
+    首次研判、或在上一轮研判执行期间到达，那时不记，等事件具备条件后的下一次回查补上。
+    同一轮顺带刷新左栏用的完整视图：视图取不到只记 ``view_error``，不影响表单对账。
+    """
     snapshot = await service.aload_store()
+    links: dict[str, dict] = {}
     due = {}
     for event in snapshot.get("events", []):
         for code, order in (event.get("app_fault_orders") or {}).items():
+            links.setdefault(code, order)
             last = parse_time(order.get("checked_at"))
-            if last and now - last < timedelta(hours=1):
+            finished = order.get("orderStatus") in _FINISHED_STATES
+            interval = timedelta(hours=1) if finished else APP_ORDER_REFRESH_INTERVAL
+            # 完整视图上线前关联的单还没尝试过取视图：不等到下一个间隔，下一轮就补上，
+            # 否则已完结的单要等到下一次按天复查才有完整内容。取过（成功或失败）之后按常规间隔。
+            unviewed = not order.get("view_at") and not order.get("view_error")
+            closed = parse_time(order.get("closed_at"))
+            settled = finished and last and not order.get("error")
+            if settled and closed and now - closed > timedelta(days=7):
                 continue
-            if order.get("orderStatus") in ("Finish", "Invalid") and last and not order.get("error"):
-                finished = parse_time(order.get("closed_at"))
-                if finished and (now - finished > timedelta(days=7) or now - last < timedelta(days=1)):
-                    continue
+            if last and not unviewed and now - last < interval:
+                continue
+            if settled and closed and not unviewed and now - last < timedelta(days=1):
+                continue
             due.setdefault(code, []).append((event["event_id"], last))
 
     async def update(code):
+        """返回 (关联字段的补丁, 视图内容是否变化)。"""
+        link = links[code]
         try:
             detail = await asyncio.wait_for(read_detail(code), timeout=30)
             wo = detail["wo"]
@@ -98,28 +373,55 @@ async def refresh(service, now, *, limit=30):
             if wo.get("orderStatus") and not wo.get("orderStatusStr"):
                 patch["orderStatusStr"] = {"Finish": "已完成", "Invalid": "已作废", "Doing": "处理中",
                                           "Wait": "待处理"}.get(wo["orderStatus"], wo["orderStatus"])
-            return patch
         except Exception as exc:
-            return {"error": type(exc).__name__}
+            return {"error": type(exc).__name__}, False
+        patch["view_error"] = None
+        view_changed = False
+        try:
+            view, view_changed, unique_code = await asyncio.wait_for(
+                build_view(code, link, now=now), timeout=120)
+        except Exception as exc:
+            patch["view_error"] = type(exc).__name__
+        else:
+            patch["view_at"] = view["built_at"]
+            if not link.get("uniqueCode"):
+                patch["uniqueCode"] = unique_code
+        return patch, view_changed
 
     codes = sorted(due, key=lambda c: min(t.timestamp() if t else 0 for _, t in due[c]))[:limit]
-    failed = 0
+    failed = view_failed = 0
+    recorded = voided = 0
     for code in codes:
-        patch = await update(code)
+        patch, view_changed = await update(code)
         failed += int(bool(patch["error"]))
+        view_failed += int(bool(patch.get("view_error")))
         store = await service.aload_store(event_ids={eid for eid, _ in due[code]})
+        # 视图每次回查都会重新打时间戳，不算内容变化：只有表单、状态或视图内容变了才更新事件时间。
+        compared = {key: value for key, value in patch.items() if key != "view_at"}
+        linked = []
         for event in store.get("events", []):
             link = (event.get("app_fault_orders") or {}).get(code)
             if link is None:
                 continue
-            previous = {k: link.get(k) for k in patch}
+            previous = {key: link.get(key) for key in compared}
             link.update(patch, checked_at=now.isoformat())
-            if link.get("orderStatus") in ("Finish", "Invalid"):
+            if link.get("orderStatus") in _FINISHED_STATES:
                 link.setdefault("closed_at", now.isoformat())
             else:
                 link.pop("closed_at", None)
-            if previous != patch:
+            if previous != compared or view_changed:
                 event["updated_at"] = now.isoformat()
+            linked.append(event)
         if store.get("events"):
             await service.asave_store(store)
-    return {"checked": len(codes), "failed": failed, "remaining": len(due) - len(codes)}
+        if patch["error"]:
+            continue
+        for event in linked:
+            # 服务层的记录要读写事件库，放到线程里，不占 worker 事件循环。
+            action = await asyncio.to_thread(reconcile, service, event, code)
+            recorded += action == "form"
+            voided += action == "voided"
+    if recorded or voided:
+        logger.info("smart_event_app_order_feedback", form_feedback=recorded, voided=voided)
+    return {"checked": len(codes), "failed": failed, "remaining": len(due) - len(codes),
+            "form_feedback": recorded, "voided": voided, "view_failed": view_failed}

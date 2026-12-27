@@ -316,15 +316,15 @@ class JiangsuSmartEventAutomation:
                 results["alarm_push"] = {"status": "failed", "error": str(exc)}
                 results["status"] = "partial"
         # 先处理本轮告警，避免慢速表单读取延迟群通知。
-        if "compliance_sync" in results:
-            try:
-                from app.services.jiangsu_smart_event_app_orders import refresh
-                results["app_orders"] = await refresh(service, now)
-                if results["app_orders"]["failed"]:
-                    results["status"] = "partial"
-            except Exception as exc:
-                results["app_orders"] = {"status": "failed", "error": type(exc).__name__}
+        # 关联故障单每轮都看：在办单按自己的间隔跟进（见 APP_ORDER_REFRESH_INTERVAL），不随告警回扫节拍。
+        try:
+            from app.services.jiangsu_smart_event_app_orders import refresh
+            results["app_orders"] = await refresh(service, now)
+            if results["app_orders"]["failed"]:
                 results["status"] = "partial"
+        except Exception as exc:
+            results["app_orders"] = {"status": "failed", "error": type(exc).__name__}
+            results["status"] = "partial"
         return results
 
     async def dispatch_queue(self, *, now, human_only: bool = False):

@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 import pytest
 from fastapi import HTTPException
@@ -115,6 +116,99 @@ async def test_smart_event_workbench_detail_returns_current_review_and_dispatch_
     with pytest.raises(HTTPException) as not_found:
         await routes.get_smart_event_workbench("e404", user=None)
     assert not_found.value.status_code == 404
+
+
+async def test_workbench_detail_attaches_app_fault_order_views_without_server_paths(monkeypatch, tmp_path):
+    """关联故障单带完整视图；附件只留元数据，本机路径与平台文件路径不出接口；没有视图的单为 None。"""
+    from app.api import jiangsu_smart_event_routes as routes
+    from app.services import jiangsu_smart_event_app_orders as orders
+
+    event = {"event_id": "e1", "event_status": "待反馈", "app_fault_orders": {
+        "FA1": {"workingOrderCode": "FA1", "orderStatus": "Doing"}, "FA2": {"workingOrderCode": "FA2"}}}
+    monkeypatch.setattr(orders, "get_data_registry", lambda: tmp_path)
+    orders.view_path("FA1").parent.mkdir(parents=True, exist_ok=True)
+    orders.view_path("FA1").write_text(json.dumps({"built_at": "2026-12-27T09:00:00+08:00", "data": {
+        "order": {"workingOrderCode": "FA1", "orderTitle": "CO 零点漂移"},
+        "wo": {"workingOrderCode": "FA1"}, "details": [{"processStatus": "已处理"}],
+        "attachments": [{"fileName": "现场.jpg", "filePath": "/NewFiles/x/a1.jpg", "download_status": "success",
+                         "local_path": "backend/data/x.jpg", "content_type": "image/jpeg", "size_bytes": 10}],
+    }}, ensure_ascii=False), encoding="utf-8")
+
+    class FakeService:
+        async def get_event(self, event_id, **query):
+            assert event_id == "e1"
+            return dict(event)
+
+        async def alarm_push_state(self):
+            return {}
+
+    monkeypatch.setattr(routes, "JiangsuSmartEventService", FakeService)
+    monkeypatch.setattr(routes, "load_reviews", lambda ids, *, columns=None: {})
+    response = await routes.get_smart_event_workbench("e1", user=None)
+    linked = json.loads(response.body)["event"]["app_fault_orders"]
+    assert linked["FA1"]["view"]["built_at"] == "2026-12-27T09:00:00+08:00"
+    assert linked["FA1"]["view"]["data"]["order"]["orderTitle"] == "CO 零点漂移"
+    assert linked["FA1"]["view"]["data"]["attachments"] == [
+        {"fileName": "现场.jpg", "download_status": "success", "content_type": "image/jpeg", "size_bytes": 10}]
+    assert linked["FA2"]["view"] is None
+    body = response.body.decode("utf-8")
+    assert "local_path" not in body and "NewFiles" not in body and "x.jpg" not in body
+
+
+async def test_app_fault_order_attachment_route_serves_only_linked_order_files(monkeypatch, tmp_path):
+    """附件接口只认本事件关联的单，文件必须在该单的附件目录内且已下载成功。"""
+    from app.api import jiangsu_smart_event_routes as routes
+    from app.services import jiangsu_smart_event_app_orders as orders
+    from app.services.jiangsu_smart_event import JiangsuSmartEventService
+
+    registry = tmp_path
+    order_dir = registry / "work_order_review_attachments" / "FA1"
+    order_dir.mkdir(parents=True)
+    target = order_dir / "abc-现场.jpg"
+    target.write_bytes(b"jpeg-bytes")
+    outside = registry / "outside.jpg"
+    outside.write_bytes(b"x")
+    monkeypatch.setattr(orders, "get_data_registry", lambda: registry)
+    monkeypatch.setattr("app.tools.jiangsu.fault_diagnosis.get_data_registry", lambda: registry)
+    orders.view_path("FA1").parent.mkdir(parents=True, exist_ok=True)
+    orders.view_path("FA1").write_text(json.dumps({"built_at": "t", "data": {"attachments": [
+        {"fileName": "现场.jpg", "download_status": "success", "local_path": str(target),
+         "content_type": "image/jpeg", "size_bytes": 10},
+        {"fileName": "未下载.jpg", "download_status": "failed"},
+        {"fileName": "越界.jpg", "download_status": "success", "local_path": str(outside)},
+    ]}}, ensure_ascii=False), encoding="utf-8")
+    event = {"event_id": "e1", "app_fault_orders": {"FA1": {"workingOrderCode": "FA1"}}}
+
+    class FakeService:
+        async def aload_store(self, *, event_ids=None):
+            assert event_ids == {"e1"}
+            return {"events": [dict(event)]}
+
+        _stored_event = staticmethod(JiangsuSmartEventService._stored_event)
+
+    monkeypatch.setattr(routes, "JiangsuSmartEventService", FakeService)
+    served = await routes.get_smart_event_app_fault_order_attachment("e1", "FA1", 0, user=None)
+    assert Path(served.path) == target and served.media_type == "image/jpeg"
+    assert served.headers["x-content-type-options"] == "nosniff"
+    # 未下载成功、文件不在该单附件目录内：都是 404「不可用」；越界序号：404「不存在」
+    # 未下载成功、文件不在该单附件目录内：都是 404「不可用」；越界序号：404「不存在」
+    for index, detail in ((1, "attachment_not_available"), (2, "attachment_not_available"), (3, "attachment_not_found"),
+                          (-1, "attachment_not_found")):
+        with pytest.raises(HTTPException) as rejected:
+            await routes.get_smart_event_app_fault_order_attachment("e1", "FA1", index, user=None)
+        assert (rejected.value.status_code, rejected.value.detail) == (404, detail)
+    with pytest.raises(HTTPException) as unlinked:
+        await routes.get_smart_event_app_fault_order_attachment("e1", "FA9", 0, user=None)
+    assert (unlinked.value.status_code, unlinked.value.detail) == (404, "app_fault_order_not_found")
+
+    class MissingService(FakeService):
+        async def aload_store(self, *, event_ids=None):
+            return {"events": []}
+
+    monkeypatch.setattr(routes, "JiangsuSmartEventService", MissingService)
+    with pytest.raises(HTTPException) as missing:
+        await routes.get_smart_event_app_fault_order_attachment("e404", "FA1", 0, user=None)
+    assert missing.value.status_code == 404
 
 
 def test_smart_event_router_exposes_human_closure_routes():

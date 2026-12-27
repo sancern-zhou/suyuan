@@ -22,9 +22,13 @@ from app.scheduled_tasks.business_memory import (
     register_business_case_source,
 )
 from app.scheduled_tasks.business_memory.eligibility import REASON_NO_OWNERSHIP, REASON_NOT_QUALIFIED
+from app.services.jiangsu_smart_event_app_orders import FORM_SOURCE
 
 JIANGSU_SMART_EVENT_CASE_SOURCE = "jiangsu_smart_event"
 JIANGSU_SMART_EVENT_TASK_ID = "jiangsu_smart_event_ai_judgment"
+# 记录了现场结论的反馈来源：平台告警工单完结回流、关联故障单的现场处理表单。
+# 审核退回也写 event_feedback，但它是人工对研判的意见，不是现场的处置结论。
+FIELD_FEEDBACK_SOURCES = frozenset({"platform_sync", FORM_SOURCE})
 # 工作卡声称属于本任务、但没有研判结果佐证：旧库加载时曾统一补写过卡上的任务标识。
 REASON_OWNERSHIP_UNVERIFIED = "ownership_unverified"
 
@@ -47,8 +51,9 @@ def _records(event):
 def platform_order_states(event) -> dict[str, dict]:
     """按操作记录先后重放每张平台工单的当前状态。
 
-    ``finished``：已完结，``conclusion`` 是当时平台详单里的现场结论（没有结构化结论
-    时为空）；``voided``：平台作废；``open``：完结后又回到流转中（如退回重做）。
+    ``finished``：已完结（平台告警工单完结回流，或关联故障单提交了现场处理表单），
+    ``conclusion`` 是当时记录里的现场结论（没有结构化结论时为空）；``voided``：平台作废；
+    ``open``：完结后又回到流转中（如退回重做）。
     操作记录只追加不改写，所以某条结论现在是否还有效只能由全部记录重放得出。
     """
     orders: dict[str, dict] = {}
@@ -61,7 +66,7 @@ def platform_order_states(event) -> dict[str, dict]:
         key = code.casefold()
         old = orders.get(key, {})
         action = record.get("action")
-        if action == "event_feedback" and details.get("source") == "platform_sync":
+        if action == "event_feedback" and details.get("source") in FIELD_FEEDBACK_SOURCES:
             status = "Finish"
         elif action in {"platform_order_sync", "case_order_recheck"}:
             status = details.get("order_status")

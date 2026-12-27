@@ -2158,6 +2158,28 @@ def test_unjudged_event_cannot_dispatch_and_pending_order_cannot_duplicate(tmp_p
     assert service._load_store()['events'][0]['event_status'] == '待反馈'
 
 
+def test_linked_app_fault_order_blocks_dispatch_until_voided(tmp_path):
+    """运维已自建故障单时后端拒绝再派单（给出可读原因）；工单作废后恢复。"""
+    service = JiangsuSmartEventService(FakeAlarmTool(), data_root=tmp_path)
+    service._upsert_events([normalize_alarm_event({'id': 1, 'code': 'A', 'alarmtime': '2026-09-09 08:00:00'})])
+    service.apply_task_execution('alarm:1', build_jiangsu_smart_event_task(), _finished_execution('初步结论'))
+
+    def link(status):
+        store = service._load_store()
+        store['events'][0]['app_fault_orders'] = {'FA1': {'workingOrderCode': 'FA1', 'orderStatus': status}}
+        service._save_store(store)
+
+    link('Doing')
+    with pytest.raises(ValueError, match='已关联运维故障单') as rejected:
+        service.dispatch_order('alarm:1', title='再派一张')
+    assert 'dispatch_not_allowed' not in str(rejected.value)
+    assert service._load_store()['events'][0]['event_status'] == '待复核'
+    assert not [op for op in service._load_store()['events'][0].get('operation_records') or []
+                if op.get('action') == 'dispatch_order']
+    link('Invalid')
+    assert service.dispatch_order('alarm:1', title='工单作废后可派')['event_status'] == '待反馈'
+
+
 @pytest.mark.asyncio
 async def test_archive_blocks_late_ai_writeback_and_rescan_of_merged_alarm(tmp_path):
     from app.services.task_review import decide_review, list_reviews

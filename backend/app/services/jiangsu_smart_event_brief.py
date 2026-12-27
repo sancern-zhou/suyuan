@@ -11,6 +11,7 @@ import re
 from typing import Any
 
 from app.services import jiangsu_smart_event_judgment as rules
+from app.services.jiangsu_smart_event_app_orders import FORM_LABEL, FORM_SOURCE
 from app.services.jiangsu_smart_event_digest import instrument_series_summary
 
 NARRATIVE_KEY = re.compile(r"^event_(onset|recovered|alarm|cause|impact)(?:@(.+))?$")
@@ -389,6 +390,8 @@ def render_round_brief(*, reason: Any, previous: dict | None, ledger: list[dict]
             label = "审核退回意见"
         elif feedback.get("source") == "platform_sync":
             label = "平台工单反馈"
+        elif feedback.get("source") == FORM_SOURCE:
+            label = FORM_LABEL
         else:
             label = "现场反馈"
         lines.append(f"- {label}{actor}（{_clock(feedback.get('submitted_at'))}）：{feedback.get('feedback')}")

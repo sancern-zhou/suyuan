@@ -37,6 +37,17 @@ from app.services.jiangsu_smart_event_workbench import (
 )
 
 
+def test_fault_order_form_feedback_gets_its_own_flow_label():
+    """关联故障单的处理表单反馈在处置记录里有自己的名称，不与平台工单反馈混淆。"""
+    from app.services.jiangsu_smart_event_workbench import _flow_record_view
+
+    view = _flow_record_view({"action": "event_feedback", "summary": "收到故障工单处理反馈：更换采样泵",
+                              "details": {"source": "app_fault_order", "feedback": "更换采样泵",
+                                          "work_order_code": "FA-FORM"}})
+    assert view["action_label"] == "故障工单处理反馈" and view["work_order_code"] == "FA-FORM"
+    assert view["feedback"] == "更换采样泵"
+
+
 def test_states_for_stage_matches_workbench_stage_vocabulary():
     assert STAGE_ORDER == ("review", "blocked", "working", "queued", "done")
     assert set(STAGE_BY_STATE) == {
@@ -354,6 +365,35 @@ def test_work_order_view_reads_left_panel_work_order_flow_and_pending_draft():
         "ai_event_type": "合规运维核查", "operation_records": [],
     }, None)
     assert other_pending["pending_dispatch"] is None and other_pending["pending_dispatch_editable"] is False
+
+
+def test_linked_app_fault_order_closes_the_dispatch_entry_until_voided():
+    """关联到运维自建的故障单：队列不给派单、左栏收起待派发工单；作废后恢复；已派单照旧。"""
+    from app.services.jiangsu_smart_event_workbench import (
+        project_workbench_event, work_order_view, workbench_event_fields,
+    )
+
+    linked = {
+        "event_id": "EVT-1", "event_status": "待复核", "site_name": "丙站",
+        "ai_event_type": "疑似仪器故障",
+        "app_fault_orders": {"FA1": {"workingOrderCode": "FA1", "orderStatus": "Doing"}},
+    }
+    review = {"review_id": "r1", "status": "pending_review", "version": 1}
+    row = project_workbench_event(linked, review)
+    assert row["actions"] == {"dispatch": False, "archive": True} and row["app_fault_order_count"] == 1
+    view = work_order_view(linked, review)
+    assert view["pending_dispatch"] is None and view["pending_dispatch_editable"] is False
+    assert workbench_event_fields(linked, review)["dispatch_allowed"] is False
+
+    voided = dict(linked, app_fault_orders={"FA1": {"workingOrderCode": "FA1", "orderStatus": "Invalid"}})
+    assert project_workbench_event(voided, review)["actions"]["dispatch"] is True
+    assert work_order_view(voided, review)["pending_dispatch"] is not None
+    assert workbench_event_fields(voided, review)["dispatch_allowed"] is True
+
+    dispatched = dict(linked, event_status="待反馈", platform_order_code="WO-9")
+    dispatched_view = work_order_view(dispatched, None)
+    assert dispatched_view["dispatched"] is True and dispatched_view["platform_order_code"] == "WO-9"
+    assert project_workbench_event(dispatched, review)["actions"] == {"dispatch": False, "archive": True}
 
 
 def test_detail_review_columns_exclude_history_and_submission():

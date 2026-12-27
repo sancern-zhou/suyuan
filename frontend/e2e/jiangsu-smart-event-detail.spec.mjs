@@ -95,15 +95,21 @@ const itemOf = overrides => ({
   ...overrides,
 })
 
+// 1×1 透明 PNG：视频抓拍与关联故障单附件的接口替身共用
+const PNG_PIXEL = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/lD2w0QAAAABJRU5ErkJggg==', 'base64')
+
 async function mountDetail(page, { event = baseEvent, review = reviewOf, item = itemOf() } = {}) {
   const details = []
+  const attachments = []
   await page.route('**/api/**', route => {
     const pathname = new URL(route.request().url()).pathname
     if (pathname.includes('/src/api/')) return route.continue()
-    if (pathname.endsWith('/video-image')) return route.fulfill({
-      contentType: 'image/png',
-      body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/lD2w0QAAAABJRU5ErkJggg==', 'base64'),
-    })
+    if (pathname.endsWith('/video-image')) return route.fulfill({ contentType: 'image/png', body: PNG_PIXEL })
+    // 关联故障单的附件文件：只认已下载成功的附件序号
+    if (/\/app-fault-orders\/[^/]+\/attachments\/\d+$/.test(pathname)) {
+      attachments.push(pathname)
+      return route.fulfill({ contentType: 'image/png', body: PNG_PIXEL })
+    }
     if (!pathname.endsWith('/workbench')) return route.fulfill({ json: {} })
     details.push(pathname)
     return route.fulfill({ json: { event, review, platform_order_types: [
@@ -120,7 +126,7 @@ async function mountDetail(page, { event = baseEvent, review = reviewOf, item = 
       + `<script type="module" src="/e2e/jiangsuSmartEventHarness.js"></script>`,
   }))
   await page.goto('/__smart_event_detail__')
-  return { details }
+  return { details, attachments }
 }
 
 test('详情两栏：左栏事件档案、右栏事件带与目标污染物曲线', async ({ page }, testInfo) => {
@@ -545,6 +551,79 @@ test('已派单事件：左栏显示平台工单信息与流转记录，不再�
   await expect(pane.locator('.sep-operations li').first()).toContainText('平台告警工单已创建')
   await expect(pane.getByText('平台工单流转：现场核查', { exact: true })).toHaveCount(1)
   await expect(page.locator('.sep-tab-meta')).toContainText('待反馈')
+})
+
+test('关联故障工单：左栏按故障审核页版式完整展示该工单，不再显示待派发工单', async ({ page }) => {
+  const code = 'FA2612260001'
+  const linked = {
+    ...baseEvent,
+    app_fault_orders: {
+      [code]: {
+        workingOrderCode: code, orderStatus: 'Doing', orderStatusStr: '处理中', orderTitle: '靖江站 PM2.5 采样流量低',
+        forms: [{ step: 's2', remark: '更换采样泵膜片，流量恢复 0.5L/min。', processed_at: '2026-12-04 10:40:00', process_type_label: '现场维修' }],
+        // 回查落盘的完整视图：与工单审核页 work_order 来源同构
+        view: { built_at: '2026-12-27T09:00:00+08:00', data: {
+          order: { workingOrderCode: code, currentPointFormCode: 'FaultReview' },
+          wo: {
+            workingOrderCode: code, orderTypeStr: '故障工单', province: '江苏省', city: '泰州市', stationName: '靖江监测站',
+            createTime: '2026-12-04T09:40:00', createUserName: '运维甲', orderTitle: '靖江站 PM2.5 采样流量低',
+            orderContent: 'PM2.5 采样流量低于 0.3L/min。', orderStatusStr: '处理中',
+          },
+          workFlowInfo: { stepList: [
+            { guid: 's1', taskName: '创建工单', formCode: 'CreateOrder' },
+            { guid: 's2', taskName: '故障处理', formCode: 'FaultProcess' },
+            { guid: 's3', taskName: '工单审核', formCode: 'FaultReview' },
+            { guid: 's4', taskName: '工单审批', formCode: 'FaultApprove' },
+          ] },
+          faultDevice: { deviceTypeName: '自动监测设备', deviceBrand: '聚光科技', deviceCode: 'XH-AQM-07' },
+          details: [
+            { processStep: 'FaultProcess', processStepName: '现场维修', processUserName: '运维乙', faultProcessType: 1,
+              processSdtTime: '2026-12-04T10:10:00+08:00', processEdtTime: '2026-12-04T10:40:00+08:00',
+              processTimeStr: '2026-12-04T10:40:00+08:00', submitRemark: '更换采样泵膜片，流量恢复 0.5L/min。',
+              isSubmit: true, processStatus: true },
+          ],
+          attachments: [
+            { fileName: '现场.jpg', typeCode: 'FaultProcess', download_status: 'success', content_type: 'image/jpeg', size_bytes: 2048 },
+            { fileName: '回执.pdf', typeCode: 'FaultProcess', download_status: 'failed' },
+          ],
+        } },
+      },
+    },
+  }
+  const { attachments } = await mountDetail(page, { event: linked })
+  const pane = page.getByRole('complementary', { name: '事件档案' })
+  await expect(pane.getByRole('heading', { name: '关联故障工单' })).toBeVisible()
+  await expect(pane).toContainText('运维人员在运维平台自建的故障单，按同站同建单日关联，非本系统派发')
+  const order = pane.locator(`.sep-app-order[data-order-code="${code}"]`)
+  await expect(order.locator('.sep-app-order-head')).toContainText(`${code} · 处理中`)
+  // 与故障审核页左栏同一版式：步骤条 → 工单类型 → 工单信息 → 故障设备 → 步骤处理 → 日志表
+  await expect(order.getByRole('list', { name: '工单步骤' }).locator('.wor-wo-step-title'))
+    .toHaveText(['创建工单', '故障处理', '工单审核', '工单审批'])
+  await expect(order.locator('.wor-wo-maintitle')).toHaveText('故障工单')
+  await expect(order.locator('.wor-order-fact').filter({ hasText: '工单号' })).toContainText(code)
+  await expect(order.locator('.wor-order-fact').filter({ hasText: '站点' })).toContainText('江苏省 - 泰州市 - 靖江监测站')
+  await expect(order.locator('.wor-order-fact').filter({ hasText: '工单内容' })).toContainText('PM2.5 采样流量低于 0.3L/min。')
+  await expect(order.locator('.wor-order-fact').filter({ hasText: '建单人' })).toContainText('运维甲')
+  await expect(order).toContainText('XH-AQM-07')
+  await expect(order.locator('.wor-wo-heading')).toContainText(['工单信息', '故障设备', '故障处理', '日志表'])
+  await expect(order.locator('.wor-order-fact').filter({ hasText: '处理方式' })).toContainText('现场维修')
+  await expect(order.locator('.wor-order-fact').filter({ hasText: '处理说明' })).toContainText('更换采样泵膜片，流量恢复 0.5L/min。')
+  await expect(order.locator('.wor-wo-table')).toContainText('现场维修')
+  // 附件：已下载的经附件接口取成缩略图，下载失败的标出来；只请求下载成功的那个
+  await expect(order.locator('.attachment-thumb img')).toHaveCount(1)
+  await expect(order).toContainText('回执.pdf（下载失败）')
+  // authFetch 统一加 /api/suyuan 前缀：只请求下载成功的那个附件
+  expect(attachments.map(path => path.slice(path.indexOf('/jiangsu/smart-events/'))))
+    .toEqual([`/jiangsu/smart-events/EVT-2/app-fault-orders/${code}/attachments/0`])
+  // 运维已在处置：不再显示待派发工单，也不与旧摘要重复
+  await expect(pane).not.toContainText('待派发工单')
+  await expect(pane).not.toContainText('靖江监测站智能事件处置工单')
+  await expect(pane).not.toContainText('同站同日故障单')
+  // 单号可折叠完整内容
+  await order.locator('.sep-app-order-head').click()
+  await expect(order.locator('.wor-wo')).toHaveCount(0)
+  await expect(order.locator('.sep-app-order-head')).toContainText('展开')
+  await expect(pane).not.toContainText('待派发工单')
 })
 
 test('曲线开关联动：其余指标与同区对比按需展开、收起', async ({ page }) => {

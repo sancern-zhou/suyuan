@@ -12,7 +12,8 @@
 
 | 场景 | 数据来源与展示规则 |
 | --- | --- |
-| 未派单 | 显示站点、时段、类型和数据影响。仅当最终事件类型对应平台三类告警工单（设备故障类、疑似雾炮喷淋、疑似人员进入采样区干扰操作）、允许派单、未归档且 `dispatch_draft` 有标题或内容时显示预填草稿；其他事件类型不生成待派发工单。 |
+| 未派单 | 显示站点、时段、类型和数据影响。仅当最终事件类型对应平台三类告警工单（设备故障类、疑似雾炮喷淋、疑似人员进入采样区干扰操作）、允许派单、未归档、没有未作废的关联故障单且 `dispatch_draft` 有标题或内容时显示预填草稿；其他事件类型不生成待派发工单。 |
+| 关联故障单 | `event.app_fault_orders` 有未作废的单时，运维已在处置，不再显示待派发工单。左栏列出「关联故障工单」并注明非本系统派发；带 `view`（回查落盘的完整视图）的单用 `JiangsuFaultWorkOrderFullView.vue` 完整展示——与故障审核页左栏同一组件、同一版式（步骤条 → 工单类型 → 工单信息 → 故障设备 → 步骤处理与附件 → 日志表），派生逻辑在 `services/jiangsuFaultWorkOrderView.js`。没有 `view` 时退回摘要（标题、内容、已提交的处理表单）。附件文件经 `GET /api/jiangsu/smart-events/{event_id}/app-fault-orders/{code}/attachments/{index}` 取，视图里不带本机路径。单号可折叠。 |
 | 已派单 | 有 `platform_order_code` 或 `dispatch_order` 记录即进入已派单视图。平台号未回写时显示「回查中」。派单时间、人员取记录时间和操作人，标题、内容、指派人员等取派单快照 `details`。历史缺失字段不从新草稿补写。 |
 | 平台回执 | `operation_records` 按时间正序展示。首条派单记录已用于派单信息，后续 `platform_dispatch` 和 `platform_order_sync` 在流转列表各显示一次。 |
 | 反馈 | `event_feedback` 中 `details.source=platform_sync` 标为平台工单反馈，其余（存量人工反馈、审核退回反馈）为事件反馈。读取 `details.feedback`，缺失时展示记录摘要。`details.attachments` 仅展示文件名。平台工单完结时现从 `AlarmOrder/GetWorkingOrderInfo` 详单解析现场填报与审核字段写入 `details.feedback` 并回传附件文件名；详单读取失败保留待重试，不落通用完成文案。 |

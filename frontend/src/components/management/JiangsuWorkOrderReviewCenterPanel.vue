@@ -124,86 +124,15 @@
         <aside v-if="hosted" class="wor-order-pane" aria-label="原始工单" :data-order-code="entry.working_order_code" :style="orderPaneStyle">
           <div class="wor-order-scroll">
             <!-- 版式与运维平台故障工单详情页（FaultOrder.vue）一致：步骤条 → 工单类型 → 工单信息 →
-                 故障设备 → 步骤处理（故障处理/运维单位复核）→ 日志表；工单标题只在"工单信息"里出现一次 -->
-            <ol v-if="woSteps.length" class="wor-wo-step" aria-label="工单步骤">
-              <li v-for="(step, index) in woSteps" :key="index" class="wor-wo-step-item" :class="{ 'is-done': step.statusKey !== 'pending' }">
-                <div class="wor-wo-step-inner">
-                  <span class="wor-wo-step-icon" :class="`is-icon${step.icon}`" aria-hidden="true"></span>
-                  <span class="wor-wo-step-title">{{ step.name }}</span>
-                  <span v-if="step.user" class="wor-wo-step-sub">{{ step.user }}</span>
-                  <span v-if="step.time" class="wor-wo-step-sub is-date">{{ shortStepDate(step.time) }}</span>
-                  <span v-else-if="step.statusText === '进行中'" class="wor-wo-step-sub is-doing">{{ step.statusText }}</span>
-                </div>
-              </li>
-            </ol>
-            <p v-if="woInfoType" class="wor-wo-maintitle">{{ woInfoType }}</p>
-            <template v-if="woInfoFacts.length">
-              <h5 class="wor-wo-heading">工单信息</h5>
-              <dl class="wor-order-facts is-rows">
-                <div v-for="field in woInfoFacts" :key="field.key" class="wor-order-fact">
-                  <dt>{{ field.label }}</dt>
-                  <dd>{{ field.value }}</dd>
-                </div>
-              </dl>
-            </template>
-            <!-- 故障设备：平台详情页只展示设备类型/品牌/编号/型号四项，故障现象取工单补充内容 -->
-            <template v-if="woFaultDeviceFacts.length || woSymptomFact">
-              <h5 class="wor-wo-heading">故障设备</h5>
-              <dl class="wor-order-facts is-rows">
-                <div v-for="field in woFaultDeviceFacts" :key="field.key" class="wor-order-fact">
-                  <dt>{{ field.label }}</dt>
-                  <dd>{{ field.value }}</dd>
-                </div>
-                <div v-if="woSymptomFact" class="wor-order-fact">
-                  <dt>{{ woSymptomFact.label }}</dt>
-                  <dd>{{ woSymptomFact.value }}</dd>
-                </div>
-              </dl>
-            </template>
-            <!-- 步骤处理：平台 FaultStepList 的只读版——故障处理看 是否作废/远程处理/处理方式/处理说明，
-                 运维单位审核/审批看 是否通过/审核说明，处理人/时间在提交后展示，附件按步骤挂 -->
-            <template v-for="section in woStepSections" :key="section.key">
-              <h5 class="wor-wo-heading">{{ section.title }}</h5>
-              <dl v-if="section.rows.length" class="wor-order-facts is-rows">
-                <div v-for="field in section.rows" :key="field.key" class="wor-order-fact">
-                  <dt>{{ field.label }}</dt>
-                  <dd>{{ field.value }}</dd>
-                </div>
-              </dl>
-              <JiangsuWorkOrderAttachments v-if="section.attachments.length" :attachments="section.attachments" @preview="previewUrl = $event" />
-            </template>
-            <!-- 日志表：平台 OrderLogs 的 8 列只读表格；窄栏放不下时横向滑动 -->
-            <template v-if="woLogs.length">
-              <h5 class="wor-wo-heading">日志表</h5>
-              <div class="wor-wo-table-wrap">
-                <table class="wor-wo-table">
-                  <thead>
-                    <tr>
-                      <th>序号</th>
-                      <th>步骤</th>
-                      <th>处理人</th>
-                      <th>开始时间</th>
-                      <th>结束时间</th>
-                      <th>说明</th>
-                      <th>处理状态</th>
-                      <th>超时信息</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr v-for="log in woLogs" :key="log.index">
-                      <td>{{ log.index }}</td>
-                      <td>{{ log.step }}</td>
-                      <td>{{ log.user }}</td>
-                      <td>{{ log.start ? factValue(log.start) : '' }}</td>
-                      <td>{{ log.end ? factValue(log.end) : '' }}</td>
-                      <td class="is-text">{{ log.remark }}</td>
-                      <td>{{ log.status }}</td>
-                      <td>{{ log.over }}</td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-            </template>
+                 故障设备 → 步骤处理（故障处理/运维单位复核）→ 日志表；工单标题只在"工单信息"里出现一次。
+                 展示组件与智能事件工作台的「关联故障工单」共用 -->
+            <JiangsuFaultWorkOrderFullView
+              :data="workOrderData"
+              :attachments="woAttachments"
+              :site-name="entry.site_name"
+              :title="entry.title"
+              @preview="previewUrl = $event"
+            />
             <p v-if="sourceCache.work_order?.status === 'failed' || sourceCache.work_order?.meta?.status === 'failed'" class="source-empty">原始工单获取失败，请重试。</p>
           </div>
         </aside>
@@ -945,16 +874,12 @@ import {
   columnLabel,
   operationActionLabel,
   sourceStatusLabel,
-  woDetailLabel,
-  WO_FIELD_ORDER,
-  WO_RAW_ENUM_KEYS,
-  woValueLabel,
   DEVICE_SECTION_LABELS,
-  DETAIL_TIME_KEYS,
-  DETAIL_USER_KEYS,
-  DETAIL_CONTENT_KEYS,
-  DETAIL_STEP_KEYS,
 } from '@/services/jiangsuWorkOrderReviewLabels.js'
+import {
+  attachmentItems, detailRows, orderFacts, scalarFacts, steps,
+} from '@/services/jiangsuFaultWorkOrderView.js'
+import JiangsuFaultWorkOrderFullView from './JiangsuFaultWorkOrderFullView.vue'
 import { WORKBENCH_CONTEXT } from '@/components/workbench/useWorkbench.js'
 
 const props = defineProps({
@@ -1681,293 +1606,23 @@ function measurePreview(image) {
   }
 }
 
-// 平台序列化残留（如 wo.stationCode = System.Collections.Generic.List`1[System.String]）不展示。
-const SERIALIZER_NOISE = /^System\./
-// 平台时间串统一成 "YYYY-MM-DD HH:mm:ss"（去掉 T 与毫秒），与平台页面显示一致。
-const ISO_TIME = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}(?::\d{2})?)(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?$/
-
-function factValue(value) {
-  if (typeof value === 'boolean') return value ? '是' : '否'
-  const text = String(value)
-  const time = text.match(ISO_TIME)
-  if (time) return `${time[1]} ${time[2].length === 5 ? `${time[2]}:00` : time[2]}`
-  return woValueLabel(text)
-}
-
-function scalarFacts(source, excludeKeys = []) {
-  if (!source || typeof source !== 'object') return []
-  return Object.entries(source)
-    .filter(([key, value]) => !excludeKeys.includes(key)
-      && value != null && value !== '' && ['string', 'number', 'boolean'].includes(typeof value)
-      // 有 *Str 中文字段时丢弃同名的枚举原值字段（orderType/orderStatus…）
-      && !(WO_RAW_ENUM_KEYS.has(key) && source[`${key}Str`] != null))
-    .map(([key, value]) => ({ key, label: woDetailLabel(key), value: factValue(value) }))
-    .filter(item => item.label && !SERIALIZER_NOISE.test(item.value))
-}
-
-// 流程节点：详单里的 currentPoint / prevPoint 是节点 GUID，按 workFlowInfo.stepList 的
-// guid→taskName 映射成平台页面显示的中文节点名。
-const workflowNodeNames = computed(() => Object.fromEntries(
-  (workOrderData.value.workFlowInfo?.stepList || [])
-    .filter(step => step?.guid)
-    .map(step => [String(step.guid), String(step.taskName || '').trim()])
-    .filter(([, name]) => name)))
-
-// 源平台详单结构：data.order（清单条目）+ data.wo（详单主表）；主表优先，清单补缺
-const woFacts = computed(() => {
-  const data = workOrderData.value
-  const merged = { ...(data.order || {}), ...(data.wo || {}) }
-  const nodes = workflowNodeNames.value
-  const currentPoint = merged.currentPointName || nodes[String(merged.currentPoint || '')] || ''
-  const prevPoint = nodes[String(merged.prevPoint || '')] || ''
-  const resolved = [
-    currentPoint ? { key: 'currentPointName', label: '当前节点', value: currentPoint } : null,
-    prevPoint ? { key: 'prevPoint', label: '上一节点', value: prevPoint } : null,
-  ].filter(Boolean)
-  return [...resolved, ...scalarFacts(merged, ['currentPoint', 'prevPoint', 'currentPointName', 'stationCode'])]
-    .sort((left, right) => {
-      const leftIndex = WO_FIELD_ORDER.indexOf(left.key)
-      const rightIndex = WO_FIELD_ORDER.indexOf(right.key)
-      if (leftIndex >= 0 || rightIndex >= 0) {
-        return (leftIndex < 0 ? WO_FIELD_ORDER.length : leftIndex)
-          - (rightIndex < 0 ? WO_FIELD_ORDER.length : rightIndex)
-      }
-      return left.label.localeCompare(right.label, 'zh-Hans')
-    })
-    .slice(0, 32)
-})
-
-// 运维平台详情页「工单信息」分区（FaultOrder.vue 同款行名与行序）：工单号/站点/建单时间/建单人/
-// 工单标题/工单内容/工单状态；平台详情页顶部的大标题（orderTypeStr）缩为居中小标题。
-const woMerged = computed(() => ({ ...workOrderData.value.order, ...workOrderData.value.wo }))
-const woInfoType = computed(() => {
-  const raw = woMerged.value.orderTypeStr || woMerged.value.orderType
-  if (raw == null || String(raw).trim() === '') return ''
-  const text = factValue(raw)
-  return SERIALIZER_NOISE.test(text) ? '' : text
-})
-const woInfoFacts = computed(() => {
-  const data = woMerged.value
-  const station = [data.province, data.city, data.stationName || data.siteName]
-    .map(part => String(part ?? '').trim()).filter(Boolean)
-  const rows = [
-    { key: 'workingOrderCode', label: '工单号', value: data.workingOrderCode },
-    { key: 'station', label: '站点', value: [...new Set(station)].join(' - ') || entry.value.site_name || '' },
-    { key: 'createTime', label: '建单时间', value: data.createTime },
-    { key: 'createUserName', label: '建单人', value: data.createUserName },
-    { key: 'orderTitle', label: '工单标题', value: data.orderTitle || entry.value.title },
-    { key: 'orderContent', label: '工单内容', value: data.orderContent },
-    { key: 'orderStatus', label: '工单状态', value: data.orderStatusStr || data.orderStatus || data.statusStr },
-  ]
-  return rows
-    .filter(row => row.value != null && String(row.value).trim() !== '')
-    .map(row => ({ ...row, value: factValue(row.value) }))
-    .filter(row => !SERIALIZER_NOISE.test(row.value))
-})
-
-// 故障现象行照运维平台放在「故障设备」分区末尾（本项目标签表把 otherContent 登记为"补充内容"，此处按平台行名显示）
-const woSymptomFact = computed(() => {
-  const value = woMerged.value.otherContent
-  if (value == null || String(value).trim() === '') return null
-  const text = factValue(value)
-  return SERIALIZER_NOISE.test(text) ? null : { key: 'otherContent', label: '故障现象', value: text }
-})
+// 源平台详单结构：data.order（清单条目）+ data.wo（详单主表）；主表优先，清单补缺。
+// 字段取值与左栏版式的派生逻辑在 jiangsuFaultWorkOrderView.js（与智能事件工作台共用）
+const woFacts = computed(() => orderFacts(workOrderData.value))
 
 const deviceSections = computed(() => Object.entries(DEVICE_SECTION_LABELS)
   .map(([key, label]) => ({ key, label, entries: scalarFacts(workOrderData.value[key]).slice(0, 12) }))
   .filter(section => section.entries.length))
 
-// 故障设备行照平台详情页固定四项；更换设备放回「故障处理」步骤内（平台 FaultStepList 同款）
-const FAULT_DEVICE_FIELDS = [
-  ['deviceTypeName', '设备类型'],
-  ['deviceBrand', '设备品牌'],
-  ['deviceCode', '设备编号'],
-  ['deviceModel', '设备型号'],
-]
-const woFaultDeviceFacts = computed(() => {
-  const device = workOrderData.value.faultDevice
-  if (!device || typeof device !== 'object') return []
-  return FAULT_DEVICE_FIELDS
-    .filter(([key]) => device[key] != null && String(device[key]).trim() !== '')
-    .map(([key, label]) => ({ key, label, value: factValue(device[key]) }))
-    .filter(item => !SERIALIZER_NOISE.test(item.value))
-})
+// 流程节点进度按 details 里的 processStep 是否已处理判断，当前节点取 order.currentPointFormCode
+const woSteps = computed(() => steps(workOrderData.value))
 
-// 流程节点：stepList 是工作流定义（status/ createTime 都是模板信息，不能当进度与时间用），
-// 进度按 details 里的 processStep 是否已处理判断，当前节点取 order.currentPointFormCode。
-// 步骤条按运维平台详情页展示：图标按 formCode 选（work-icon1~4 与平台同源），处理人/时间取 details。
-const STEP_ICON_BY_FORM = { CreateOrder: 1, FaultProcess: 2, FaultReview: 3, FaultApprove: 4 }
-const woSteps = computed(() => {
-  const data = workOrderData.value
-  const steps = data.workFlowInfo?.stepList || []
-  const currentNodeCode = String(data.order?.currentPointFormCode || data.wo?.currentPointFormCode || '').trim()
-  const processedAt = new Map()
-  const processedBy = new Map()
-  ;(data.details || []).forEach(row => {
-    const code = String(row?.processStep || '').trim()
-    if (!code) return
-    const time = row.processTimeStr || row.processEdtTime || row.processSdtTime || ''
-    if (!processedAt.has(code) || String(time) > String(processedAt.get(code))) {
-      processedAt.set(code, time)
-      processedBy.set(code, String(row.processUserName || row.handlerName || row.userName || '').trim())
-    }
-  })
-  return steps
-    .map((step, index) => {
-      const code = String(step?.formCode || '').trim()
-      const done = processedAt.has(code)
-      const active = !done && code && code === currentNodeCode
-      return {
-        name: String(step?.taskName || step?.name || '').trim(),
-        icon: STEP_ICON_BY_FORM[code] || Math.min(index + 1, 4),
-        user: processedBy.get(code) || '',
-        statusText: done ? '已完成' : (active ? '进行中' : '待处理'),
-        statusKey: done ? 'ok' : (active ? 'info' : 'pending'),
-        time: done ? processedAt.get(code) : '',
-      }
-    })
-    .filter(step => step.name)
-})
-
-const woDetails = computed(() => (workOrderData.value.details || [])
-  .map(row => {
-    if (!row || typeof row !== 'object') return null
-    const pick = keys => keys.map(key => row[key]).find(value => value != null && value !== '') || ''
-    return {
-      time: pick(DETAIL_TIME_KEYS),
-      user: pick(DETAIL_USER_KEYS),
-      content: pick(DETAIL_CONTENT_KEYS),
-      step: pick(DETAIL_STEP_KEYS),
-    }
-  })
-  .filter(item => item && (item.content || item.time || item.user || item.step)))
+const woDetails = computed(() => detailRows(workOrderData.value))
 const filingDetails = computed(() => woDetails.value.filter(item => item.content))
 
-const woAttachments = computed(() => (workOrderData.value.attachments || [])
-  .map((attachment, index) => {
-    const name = String(attachment?.fileName || `附件 ${index + 1}`)
-    const type = String(attachment?.content_type || '')
-    // 平台把图片附件的类型写成 application/jpg 这类非 image/ 值，图片与否主要看扩展名
-    const isImage = type.startsWith('image/')
-      || /\.(png|jpe?g|jfif|gif|bmp|webp)$/i.test(name)
-    return {
-      index,
-      name,
-      type,
-      // 平台附件自带 functionCode/typeCode（FaultProcess/FaultReview/FaultApprove），按步骤挂附件表用
-      typeCode: String(attachment?.typeCode || attachment?.type_code || ''),
-      status: attachmentFailures.value.has(index) ? 'load_failed' : (attachment?.download_status || 'pending'),
-      isImage,
-      size: attachment?.size_bytes || 0,
-      url: attachmentUrls.value[index] || null,
-    }
-  }))
-
-// 平台更换设备下拉的选中项：证据包只保留设备对象，展示类型/品牌/编号里可得的部分
-const changeDeviceText = computed(() => {
-  const device = workOrderData.value.changeDevice
-  if (device == null) return ''
-  if (typeof device !== 'object') return factValue(device)
-  return [device.deviceTypeName, device.deviceBrand, device.deviceCode]
-    .map(part => String(part ?? '').trim()).filter(Boolean).join(' / ')
-})
-
-// 步骤处理章节（平台 FaultStepList）：证据包里 stepList 通常只有任务定义、没有 orderDetailDto
-//（灌南单实测全为空），所以以工单流转记录 details 为主还原每个步骤的提交内容，stepList 的
-// orderDetailDto 存在时只补充 details 没有的字段（处理方式、远程处理、更换时间等）。
-// 故障处理看处理说明，审核/审批看是否通过与审核说明（平台对灌南单未回审核意见文本），
-// 处理人/时间取该步骤记录，附件按步骤码挂（attachment.typeCode = details[].processStep）。
-const STEP_PROCESS_TYPE_LABELS = { 1: '现场维修', 2: '返厂维修', 3: '换回原机', 4: '其他' }
-const woStepSections = computed(() => {
-  const details = workOrderData.value.details || []
-  const detailOf = code => details.find(row => row && code && String(row.processStep || '') === code)
-  const sections = []
-  const usedRows = new Set()
-  const build = (title, formCode, row, dto) => {
-    const rows = []
-    const push = (label, value) => {
-      if (value == null || String(value).trim() === '') return
-      rows.push({ key: `${formCode || 'step'}-${rows.length}`, label, value: factValue(value) })
-    }
-    const fault = dto?.faultDto && typeof dto.faultDto === 'object' ? dto.faultDto : {}
-    if (formCode === 'FaultProcess') {
-      if (row?.isCancel != null || dto?.isCancel != null) {
-        push('是否作废', (row?.isCancel ?? dto?.isCancel) ? '是' : '否')
-      }
-      if (fault.isRemote != null) push('远程处理', Number(fault.isRemote) ? '是' : '否')
-      const processType = dto?.faultProcessType ?? row?.faultProcessType
-      const processTypeNumber = processType == null ? null : Number(processType)
-      if (!Number(fault.isRemote) && processTypeNumber != null) {
-        push('处理方式', STEP_PROCESS_TYPE_LABELS[processTypeNumber] || processType)
-      }
-      // 更换时间/更换设备照平台只在返厂维修(2)/换回原机(3)时出现；
-      // 证据包缺处理方式时按是否有更换记录兜底，避免已发生的更换信息丢失
-      const replacement = !Number(fault.isRemote) && (
-        processTypeNumber === 2 || processTypeNumber === 3
-        || (processTypeNumber == null && Boolean(changeDeviceText.value || fault.changeTime)))
-      if (replacement) {
-        push('更换时间', fault.changeTime)
-        push('更换设备', changeDeviceText.value)
-      }
-      push('处理说明', row?.submitRemark || dto?.submitRemark || row?.processContent)
-    } else if (formCode === 'FaultReview' || formCode === 'FaultApprove') {
-      if (row?.isSubmit || dto?.isSubmit) {
-        push('是否通过', (row?.processStatus ?? dto?.processStatus) ? '通过' : '不通过')
-      }
-      push('审核说明', row?.submitRemark || dto?.submitRemark)
-    }
-    // 平台 FaultStepList 对其他步骤不渲染表单字段，只显示下面的处理人/处理时间
-    const submit = row?.isSubmit ? row : (dto?.isSubmit ? dto : null)
-    if (submit) {
-      push('处理人', submit.processUserName)
-      push('处理时间', submit.processTimeStr || submit.processEdtTime)
-    }
-    const attachments = formCode
-      ? woAttachments.value.filter(item => item.typeCode && item.typeCode === formCode)
-      : []
-    if (!rows.length && !attachments.length) return
-    sections.push({ key: String(row?.id || formCode || `step-${sections.length}`), title, rows, attachments })
-  }
-  // 先按平台步骤顺序；details 里有、stepList 里没有的步骤随后补上，不丢流转记录
-  for (const step of (workOrderData.value.workFlowInfo?.stepList || [])) {
-    const formCode = String(step?.formCode || '')
-    if (!formCode || formCode === 'CreateOrder') continue
-    const dto = step?.orderDetailDto && typeof step.orderDetailDto === 'object' ? step.orderDetailDto : null
-    const row = detailOf(formCode)
-    if (!row && !dto) continue
-    if (row) usedRows.add(row)
-    build(String(dto?.processStepName || step.taskName || row?.processStepName || '').trim() || formCode, formCode, row, dto)
-  }
-  for (const row of details) {
-    if (!row || usedRows.has(row)) continue
-    const formCode = String(row.processStep || '')
-    const title = String(row.processStepName || '').trim()
-    if (!title || formCode === 'CreateOrder') continue
-    build(title, formCode, row, null)
-  }
-  return sections
-})
-
-// 日志表（平台 OrderLogs）：details 行完整字段——序号/步骤/处理人/开始时间/结束时间/说明/处理状态/超时信息
-const woLogs = computed(() => (workOrderData.value.details || [])
-  .map((row, index) => {
-    if (!row || typeof row !== 'object') return null
-    const pick = keys => keys.map(key => row[key]).find(value => value != null && value !== '') || ''
-    const log = {
-      index: index + 1,
-      step: pick(DETAIL_STEP_KEYS),
-      user: pick(DETAIL_USER_KEYS),
-      start: pick(['processSdtTime', 'sdtTime', 'createTime']),
-      end: pick(['processEdtTime', 'edtTime']),
-      remark: pick(DETAIL_CONTENT_KEYS),
-      // 与平台 OrderLogs 一致：已提交的行按 processStatus 显示通过/不通过
-      status: row.isSubmit ? (row.processStatus ? '通过' : '不通过') : '',
-      over: pick(['overRemark']),
-    }
-    if (!log.step && !log.user && !log.remark && !log.start && !log.end) return null
-    return log
-  })
-  .filter(Boolean))
+const woAttachments = computed(() => attachmentItems(workOrderData.value.attachments, {
+  urls: attachmentUrls.value, failures: attachmentFailures.value,
+}))
 
 let attachmentLoadSeq = 0
 function releaseAttachmentUrls() {
@@ -2023,13 +1678,6 @@ function pad(value) {
 function shortTime(value) {
   const text = String(value || '')
   return text.length >= 16 ? text.slice(5, 16) : text
-}
-
-// 步骤条日期用短格式（MM-DD HH:mm），完整时间在处理过程里有
-function shortStepDate(value) {
-  const parsed = new Date(value)
-  if (!Number.isFinite(parsed.getTime())) return String(value)
-  return `${pad(parsed.getMonth() + 1)}-${pad(parsed.getDate())} ${pad(parsed.getHours())}:${pad(parsed.getMinutes())}`
 }
 
 function formatTime(value) {
@@ -2436,155 +2084,6 @@ if (!hosted && !selectedCode.value) loadOrders()
   border-radius: 10px;
   background: var(--bg-container);
 }
-.wor-order-facts { margin: 0; }
-.wor-order-facts dt {
-  margin-top: 8px;
-  color: var(--text-3);
-  font-size: 12px;
-}
-.wor-order-facts dd {
-  margin: 2px 0 0;
-  font-size: 12px;
-  line-height: 19px;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-/* —— 运维平台故障工单详情版式（FaultOrder.vue 1000px 版适配 330px 窄栏）—— */
-/* 步骤条：平台 working-order-step 的节点圆标与连接线；已处理/进行中彩色，未处理灰显 */
-.wor-wo-step {
-  display: flex;
-  margin: 10px 0 0;
-  padding: 0;
-  list-style: none;
-  user-select: none;
-}
-.wor-wo-step-item {
-  position: relative;
-  display: flex;
-  flex: 1;
-  justify-content: center;
-  text-align: center;
-  opacity: 0.4;
-  filter: grayscale(100%);
-}
-.wor-wo-step-item.is-done { opacity: 1; filter: grayscale(0); }
-.wor-wo-step-item::before,
-.wor-wo-step-item::after {
-  content: '';
-  position: absolute;
-  top: 16px;
-  width: calc(50% - 33px);
-  height: 2px;
-  background-color: #3d95f2;
-}
-.wor-wo-step-item::before { left: 0; }
-.wor-wo-step-item::after { right: 0; }
-.wor-wo-step-item:first-child::before,
-.wor-wo-step-item:last-child::after { display: none; }
-.wor-wo-step-inner {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  width: 66px;
-}
-.wor-wo-step-icon {
-  width: 32px;
-  height: 32px;
-  border-radius: 50%;
-  background-color: #3d95f2;
-  background-size: cover;
-}
-.wor-wo-step-icon.is-icon1 { background-image: url('../../assets/workorder/work-icon1.png'); }
-.wor-wo-step-icon.is-icon2 { background-image: url('../../assets/workorder/work-icon2.png'); }
-.wor-wo-step-icon.is-icon3 { background-image: url('../../assets/workorder/work-icon3.png'); }
-.wor-wo-step-icon.is-icon4 { background-image: url('../../assets/workorder/work-icon4.png'); }
-.wor-wo-step-title {
-  margin-top: 2px;
-  font-size: 11px;
-  font-weight: bold;
-  line-height: 15px;
-  color: var(--text-1);
-  white-space: nowrap;
-}
-.wor-wo-step-sub {
-  max-width: 66px;
-  font-size: 10px;
-  line-height: 13px;
-  color: var(--text-2);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.wor-wo-step-sub.is-date { color: var(--text-3); }
-.wor-wo-step-sub.is-doing { color: #3d95f2; }
-/* 平台详情页顶部的大标题（工单类型）在窄栏缩为居中小标题 */
-.wor-wo-maintitle { margin: 8px 0 0; text-align: center; font-size: 13px; color: var(--text-2); }
-/* 分区标题：平台 working-order-title 的蓝色左竖条样式 */
-.wor-wo-heading {
-  height: 16px;
-  margin: 14px 0 8px;
-  padding-left: 12px;
-  font-size: 13px;
-  line-height: 16px;
-  font-weight: bold;
-  color: var(--text-1);
-  border-left: 5px solid #488fff;
-}
-/* 字段行：平台 working-order-content 的「标签两端对齐＋：」同行行式 */
-.wor-order-facts.is-rows { padding-left: 2px; }
-.wor-order-fact {
-  display: flex;
-  align-items: flex-start;
-  margin-top: 6px;
-  font-size: 12px;
-  line-height: 18px;
-}
-.wor-order-fact dt {
-  /* 64px 放得下 4 字标签＋全角冒号不折行；两端对齐是平台 order-text 的行式 */
-  flex: 0 0 64px;
-  margin-top: 0;
-  color: var(--text-2);
-  text-align: justify;
-  text-align-last: justify;
-}
-.wor-order-fact dt::after { content: '：'; }
-.wor-order-fact dd {
-  flex: 1;
-  min-width: 0;
-  margin: 0;
-  color: var(--text-1);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-/* 日志表：平台 working-order-table（表头 #e3effc、边框 #becad7）；窄栏放不下时横向滑动 */
-.wor-wo-table-wrap {
-  margin-top: 2px;
-  overflow-x: auto;
-}
-.wor-wo-table {
-  width: 100%;
-  min-width: 620px;
-  border-collapse: collapse;
-  font-size: 12px;
-  line-height: 18px;
-  color: var(--text-1);
-}
-.wor-wo-table th,
-.wor-wo-table td {
-  padding: 4px 6px;
-  border: 1px solid #becad7;
-  text-align: center;
-  vertical-align: top;
-}
-.wor-wo-table th {
-  background: #e3effc;
-  font-weight: bold;
-  white-space: nowrap;
-}
-/* 单元格不换行：列宽由内容撑开，超出部分交给外层横向滑条 */
-.wor-wo-table td { white-space: nowrap; }
-.wor-wo-table td.is-text { min-width: 120px; text-align: left; white-space: normal; word-break: break-all; }
 .is-workbench .detail-header { align-items: center; }
 .is-workbench .detail-heading {
   display: flex;

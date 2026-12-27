@@ -16,6 +16,12 @@ from structlog import get_logger
 from app.auth.dependencies import require_admin_user, require_current_user
 from app.auth.models import CurrentUser
 from app.services.jiangsu_smart_event import JiangsuSmartEventService, SmartEventUpstreamError
+from app.services.jiangsu_smart_event_app_orders import (
+    active_fault_orders,
+    attachment_file,
+    load_view,
+    public_view,
+)
 from app.services.jiangsu_smart_event_workbench import DEFAULT_ASSIGNEE, WORKBENCH_REVIEW_COLUMNS, workbench_event_fields
 from app.services.jiangsu_station_assignee import suggested_assignee_for
 from app.services.task_review import load_reviews
@@ -63,6 +69,20 @@ async def _attach_alarm_pushes(service: JiangsuSmartEventService, event: dict[st
 
     event.update(await asyncio.to_thread(
         push_view, event, state, wechat_push_queue.message_status, text_of))
+
+
+async def _attach_app_fault_order_views(event: dict[str, Any]) -> None:
+    """给每张关联故障单挂上回查落盘的完整视图（左栏完整展示用），只读。
+
+    视图按单落文件、不进事件行；附件只带元数据，文件经附件接口取。没有视图的单
+    ``view`` 为 None，前端退回摘要。
+    """
+    def view_of(code: str) -> dict[str, Any] | None:
+        return public_view(load_view(code))
+
+    for code, link in (event.get("app_fault_orders") or {}).items():
+        if isinstance(link, dict):
+            link["view"] = await asyncio.to_thread(view_of, code)
 
 
 def _video_image_rows(event: dict[str, Any] | None) -> list[dict[str, Any]]:
@@ -371,7 +391,8 @@ async def get_smart_event(
     )
     event["platform_order_type"] = order_type or None
     event["platform_order_type_label"] = platform_order_type_label(order_type) if order_type else ""
-    event["dispatch_allowed"] = dispatch_order_type_for_event(event) is not None
+    event["dispatch_allowed"] = (
+        dispatch_order_type_for_event(event) is not None and not active_fault_orders(event))
     return await asyncio.to_thread(
         _json, {"event": event, "platform_order_types": platform_order_type_catalog()}
     )
@@ -384,13 +405,15 @@ async def get_smart_event_workbench(
 ) -> Response:
     """智能事件工作台详情：事件、当前审核记录与派单预填一次给齐。
 
-    审核记录只带当前版本（``history`` 逐版带全量提交，不进工作台详情）。
+    审核记录只带当前版本（``history`` 逐版带全量提交，不进工作台详情）。关联故障单带
+    回查落盘的完整视图（``app_fault_orders[*].view``）。
     """
     service = JiangsuSmartEventService()
     event = await service.get_event(event_id)
     if event is None:
         raise HTTPException(status_code=404, detail="smart_event_not_found")
     await _attach_alarm_pushes(service, event)
+    await _attach_app_fault_order_views(event)
     review = None
     if event.get("review_id"):
         reviews = await asyncio.to_thread(
@@ -406,6 +429,38 @@ async def get_smart_event_workbench(
     )
     return await asyncio.to_thread(
         _json, {"event": event, "review": review, "platform_order_types": platform_order_type_catalog()}
+    )
+
+
+@router.get("/{event_id}/app-fault-orders/{code}/attachments/{index}")
+async def get_smart_event_app_fault_order_attachment(
+    event_id: str,
+    code: str,
+    index: int,
+    user: CurrentUser = Depends(require_current_user),
+) -> FileResponse:
+    """关联故障单的附件文件（源平台原图），与工单审核附件同一落盘目录；只读。
+
+    只认本事件关联的单，文件必须在该单的附件目录内；前端以 blob 方式渲染图片。
+    """
+    service = JiangsuSmartEventService()
+    store = await service.aload_store(event_ids={event_id})
+    event = service._stored_event(store, event_id)
+    if event is None:
+        raise HTTPException(status_code=404, detail="smart_event_not_found")
+    if not isinstance((event.get("app_fault_orders") or {}).get(code), dict):
+        raise HTTPException(status_code=404, detail="app_fault_order_not_found")
+    if index < 0:
+        raise HTTPException(status_code=404, detail="attachment_not_found")
+    path, item = await asyncio.to_thread(attachment_file, code, index)
+    if path is None:
+        raise HTTPException(
+            status_code=404, detail="attachment_not_available" if item else "attachment_not_found")
+    return FileResponse(
+        path,
+        media_type=str(item.get("content_type") or "application/octet-stream"),
+        filename=str(item.get("fileName") or path.name),
+        headers={"X-Content-Type-Options": "nosniff"},
     )
 
 

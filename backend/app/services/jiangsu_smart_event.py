@@ -39,6 +39,7 @@ from app.services.jiangsu_smart_event_automation import (
     schedule_retry,
     update_task_priority,
 )
+from app.services.jiangsu_smart_event_app_orders import FORM_LABEL, FORM_SOURCE, active_fault_orders
 from app.services.jiangsu_smart_event_store import SCHEMA as EVENT_STORE_SCHEMA
 from app.services.jiangsu_smart_event_store import EventStoreConflict
 from app.services.jiangsu_smart_event_store import JiangsuEventPackages
@@ -2490,6 +2491,12 @@ class JiangsuSmartEventService:
         self._ensure_not_archived(event)
         if event.get("event_status") not in {"待复核", "待归档", "已反馈"}:
             raise ValueError("smart_event_dispatch_not_allowed")
+        # 运维已经自建故障单在处置，不再由本系统派单；工单作废后恢复。已派单的事件不受影响。
+        dispatched = bool(event.get("platform_order_code")) or any(
+            isinstance(record, dict) and record.get("action") == "dispatch_order"
+            for record in event.get("operation_records") or [])
+        if active_fault_orders(event) and not dispatched:
+            raise ValueError("已关联运维故障单，无需再派单")
         if not dispatch_order_type_for_event(event):
             raise ValueError("smart_event_dispatch_type_not_allowed")
         order_title = str(title or "").strip()
@@ -2575,7 +2582,8 @@ class JiangsuSmartEventService:
         new_text = str(incoming.get("feedback") or "").strip()
         merged = {**existing, **incoming}
         if new_text and new_text != old_text:
-            labels = {"platform_sync": "平台工单反馈", "review_reject": "审核退回反馈"}
+            labels = {"platform_sync": "平台工单反馈", "review_reject": "审核退回反馈",
+                      FORM_SOURCE: FORM_LABEL}
             old_label = labels.get(existing.get("source"), "事件反馈")
             new_label = labels.get(incoming.get("source"), "事件反馈")
             merged["feedback"] = f"【{old_label}】{old_text}\n【{new_label}】{new_text}"
@@ -2630,9 +2638,13 @@ class JiangsuSmartEventService:
         event = self._stored_event(store, event_id)
         if event is None:
             raise KeyError(event_id)
-        if status_text == "Finish":
-            from app.services.jiangsu_smart_event_cases import platform_order_states
+        from app.services.jiangsu_smart_event_cases import platform_order_states
 
+        # 已记过完结或处理表单反馈的工单被作废：结论必须失效，不受事件当前状态限制
+        # （人工退回后事件回到待复核，工单仍可能在平台上被作废）。
+        voids_recorded = (status_text == "Invalid"
+                          and (platform_order_states(event).get(code.casefold()) or {}).get("state") == "finished")
+        if status_text == "Finish":
             current = platform_order_states(event).get(code.casefold())
             conclusion = str(field_conclusion or "").strip() or None
             if current and current["state"] == "finished" and current["conclusion"] == conclusion:
@@ -2650,7 +2662,7 @@ class JiangsuSmartEventService:
                 work_order_code=code,
             )[0]
         self._ensure_not_archived(event)
-        if event.get("event_status") not in {"待反馈", "已反馈"}:
+        if event.get("event_status") not in {"待反馈", "已反馈"} and not voids_recorded:
             return event
         label = "平台工单已作废" if status_text == "Invalid" else \
             f"平台工单流转：{node_name or status_text or '处理中'}"
@@ -2675,6 +2687,41 @@ class JiangsuSmartEventService:
         self._save_store(store)
         return event
 
+    def record_fault_order_form(
+        self, event_id: str, *, work_order_code: str, feedback: str, field_conclusion: str,
+    ) -> tuple[dict[str, Any], bool]:
+        """同站同日关联的 APP 故障单提交了现场处理表单：记为现场反馈并排队增量研判。
+
+        与平台告警工单完结回流共用一套记录与重放，``field_conclusion`` 就是案例的现场
+        结论；同一工单、同一结论不重复记录，追加或更正填报时追加一条取代旧结论。
+        以下情形不记并返回 ``(event, False)``，由后续回查再对账：事件尚无研判结论
+        （没有可增量的基准）、有研判正在执行、已归档（以归档时的有效结论为准）。
+        这一轮由填报触发，不对应任何待推送告警，不发群消息。
+        """
+        from app.services.jiangsu_smart_event_cases import platform_order_states
+
+        code = str(work_order_code or "").strip()
+        conclusion = str(field_conclusion or "").strip()
+        store = self._load_store(event_ids={event_id})
+        event = self._stored_event(store, event_id)
+        if event is None:
+            raise KeyError(event_id)
+        if not code or not conclusion or _is_archived(event) or not self._bucket_judged(event):
+            return event, False
+        cards = [item for item in store.get("tasks", [])
+                 if item.get("event_id") == event_id and item.get("task_type") == "ai_judgment"]
+        if any(item.get("status") == "执行中" for item in cards):
+            return event, False
+        current = platform_order_states(event).get(code.casefold())
+        if current and current["state"] == "finished" and current["conclusion"] == conclusion:
+            return event, False
+        recorded, _ = self._record_feedback(
+            event_id, feedback=feedback, source=FORM_SOURCE, work_order_code=code,
+            field_conclusion=conclusion,
+            actor={"user_id": "system", "username": "app-orders"},
+        )
+        return recorded, True
+
     @staticmethod
     def _sync_field_result(event: dict[str, Any]) -> bool:
         """按当前仍有效的现场结论回写 has_field_result；作废、撤回或退回重做后随之清掉。"""
@@ -2692,15 +2739,16 @@ class JiangsuSmartEventService:
     ) -> tuple[dict[str, Any], dict[str, Any] | None]:
         """落盘一次反馈并排队增量研判卡；不在当前进程派发，Web/Worker 均可调用。
 
-        反馈只来自平台工单完结回流（``platform_sync``）与审核退回（``review_reject``）；
-        人工不再直接提交事件反馈，核实结论写在归档的审核意见里。
+        反馈来自平台工单完结回流（``platform_sync``）、关联故障单的现场处理表单
+        （``app_fault_order``）与审核退回（``review_reject``）；人工不再直接提交事件反馈，
+        核实结论写在归档的审核意见里。
         """
         store = self._load_store(event_ids={event_id})
         event = self._stored_event(store, event_id)
         if event is None:
             raise KeyError(event_id)
         self._ensure_not_archived(event)
-        if event.get("event_status") not in {"待复核", "待反馈", "已反馈"}:
+        if event.get("event_status") not in {"待复核", "待反馈", "已反馈", "待归档"}:
             raise ValueError("smart_event_feedback_not_allowed")
         feedback_text = str(feedback or "").strip()
         if not feedback_text:
@@ -2710,9 +2758,10 @@ class JiangsuSmartEventService:
         summary_prefix = {
             "review_reject": "收到审核退回反馈",
             "platform_sync": "收到平台工单反馈",
+            FORM_SOURCE: f"收到{FORM_LABEL}",
         }[source]
         details: dict[str, Any] = {"feedback": feedback_text, "attachments": attachment_names, "source": source}
-        if source == "platform_sync" and field_conclusion.strip():
+        if source in {"platform_sync", FORM_SOURCE} and field_conclusion.strip():
             details["field_conclusion"] = field_conclusion.strip()
         if work_order_code:
             details["work_order_code"] = work_order_code
