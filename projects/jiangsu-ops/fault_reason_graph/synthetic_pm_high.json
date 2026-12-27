@@ -1,0 +1,309 @@
+{
+  "version": {
+    "version": "synthetic-0.1.0",
+    "content_digest": "",
+    "published_at": "",
+    "source_cutoff": "",
+    "review_ref": "",
+    "supersedes": null
+  },
+  "nodes": [
+    {
+      "id": "phenomenon.pm.high",
+      "kind": "phenomenon",
+      "name": "颗粒物高值",
+      "definition": "PM10 或 PM2.5 小时值突升、明显高于邻站或本站近期水平。",
+      "factor": "PM"
+    },
+    {
+      "id": "phenomenon.comm.alarm",
+      "kind": "phenomenon",
+      "name": "通信告警",
+      "definition": "数采网络、链路或通信状态告警。",
+      "factor": null,
+      "device_model": null
+    },
+    {
+      "id": "phenomenon.qc.span_fail",
+      "kind": "phenomenon",
+      "name": "质控跨度不合格",
+      "definition": "日质控或自动质控的跨度检查未通过。"
+    },
+    {
+      "id": "phenomenon.data.offline",
+      "kind": "phenomenon",
+      "name": "断数",
+      "definition": "站点级或单因子无数据上传。"
+    },
+    {
+      "id": "factor.pm10",
+      "kind": "factor",
+      "name": "PM10",
+      "definition": "可吸入颗粒物。"
+    },
+    {
+      "id": "factor.pm25",
+      "kind": "factor",
+      "name": "PM2.5",
+      "definition": "细颗粒物。"
+    },
+    {
+      "id": "cause.env_change",
+      "kind": "cause",
+      "name": "真实环境变化",
+      "definition": "区域传输、局地扬尘或污染过程导致的真实升高。",
+      "factor": "PM"
+    },
+    {
+      "id": "cause.sampling.foreign",
+      "kind": "cause",
+      "name": "采样异常",
+      "definition": "采样口、切割器或采样平台进入异物（杨絮、落灰、虫）造成读数失真。",
+      "factor": "PM"
+    },
+    {
+      "id": "cause.instrument.or_transport",
+      "kind": "cause",
+      "name": "仪器或传输异常",
+      "definition": "分析仪部件故障或采集传输链路失真导致读数不可信。"
+    },
+    {
+      "id": "component.inlet",
+      "kind": "component",
+      "name": "采样口",
+      "definition": "采样头入口及切割器。"
+    },
+    {
+      "id": "evidence.neighbors_sync",
+      "kind": "evidence",
+      "name": "邻站同因子同步变化",
+      "definition": "同时段邻站同向升高。"
+    },
+    {
+      "id": "evidence.neighbors_flat",
+      "kind": "evidence",
+      "name": "邻站平稳",
+      "definition": "同时段邻站无同向变化。"
+    },
+    {
+      "id": "evidence.inlet_blocked",
+      "kind": "evidence",
+      "name": "异常期间发现采样口堵塞",
+      "definition": "现场检查发现对应采样口有异物或堵塞。"
+    },
+    {
+      "id": "evidence.inlet_clear",
+      "kind": "evidence",
+      "name": "异常期间核查采样口通畅",
+      "definition": "现场检查确认对应采样口通畅、无异物。"
+    },
+    {
+      "id": "evidence.local_matches_platform",
+      "kind": "evidence",
+      "name": "本地与平台读数一致",
+      "definition": "仪器原始记录与平台时间序列同一时段一致。"
+    },
+    {
+      "id": "check.compare_neighbors",
+      "kind": "check",
+      "name": "比对邻站同因子、风向与周边施工",
+      "definition": "看同时段邻站是否同步变化，核对风向与施工记录。"
+    },
+    {
+      "id": "check.inspect_inlet",
+      "kind": "check",
+      "name": "核对采样口检查时间、异物照片与清理前后变化",
+      "definition": "现场检查时间须与异常时段对应。"
+    },
+    {
+      "id": "check.compare_local_platform",
+      "kind": "check",
+      "name": "比对本地与平台同一时段读数",
+      "definition": "核对仪器状态、流量与原始记录。"
+    },
+    {
+      "id": "impact.needs_verification",
+      "kind": "impact_condition",
+      "name": "数据影响待核",
+      "definition": "仅提示需要核查的事实；首期不输出处置结论或剔除建议。"
+    }
+  ],
+  "edges": [
+    {
+      "id": "e.pmhigh.env",
+      "source": "phenomenon.pm.high",
+      "kind": "may_explain",
+      "target": "cause.env_change",
+      "status": "published",
+      "source_ref": {
+        "kind": "synthetic",
+        "ref": "synthetic-batch-001",
+        "cutoff": "2026-12-27"
+      },
+      "factors": [
+        "PM10",
+        "PM2.5"
+      ]
+    },
+    {
+      "id": "e.pmhigh.sampling",
+      "source": "phenomenon.pm.high",
+      "kind": "may_explain",
+      "target": "cause.sampling.foreign",
+      "status": "published",
+      "source_ref": {
+        "kind": "synthetic",
+        "ref": "synthetic-batch-001",
+        "cutoff": "2026-12-27"
+      },
+      "factors": [
+        "PM10",
+        "PM2.5"
+      ]
+    },
+    {
+      "id": "e.pmhigh.instrument",
+      "source": "phenomenon.pm.high",
+      "kind": "may_explain",
+      "target": "cause.instrument.or_transport",
+      "status": "published",
+      "source_ref": {
+        "kind": "synthetic",
+        "ref": "synthetic-batch-001",
+        "cutoff": "2026-12-27"
+      }
+    },
+    {
+      "id": "e.pmhigh.check_neighbors",
+      "source": "phenomenon.pm.high",
+      "kind": "check",
+      "target": "check.compare_neighbors",
+      "status": "published",
+      "source_ref": {
+        "kind": "synthetic",
+        "ref": "synthetic-batch-001",
+        "cutoff": "2026-12-27"
+      }
+    },
+    {
+      "id": "e.env.support_neighbors",
+      "source": "cause.env_change",
+      "kind": "supported_by",
+      "target": "evidence.neighbors_sync",
+      "status": "published",
+      "source_ref": {
+        "kind": "synthetic",
+        "ref": "synthetic-batch-001",
+        "cutoff": "2026-12-27"
+      }
+    },
+    {
+      "id": "e.env.weaken_flat",
+      "source": "cause.env_change",
+      "kind": "weakened_by",
+      "target": "evidence.neighbors_flat",
+      "status": "published",
+      "source_ref": {
+        "kind": "synthetic",
+        "ref": "synthetic-batch-001",
+        "cutoff": "2026-12-27"
+      }
+    },
+    {
+      "id": "e.env.check",
+      "source": "cause.env_change",
+      "kind": "check",
+      "target": "check.compare_neighbors",
+      "status": "published",
+      "source_ref": {
+        "kind": "synthetic",
+        "ref": "synthetic-batch-001",
+        "cutoff": "2026-12-27"
+      }
+    },
+    {
+      "id": "e.sampling.involves",
+      "source": "cause.sampling.foreign",
+      "kind": "involves",
+      "target": "component.inlet",
+      "status": "published",
+      "source_ref": {
+        "kind": "synthetic",
+        "ref": "synthetic-batch-001",
+        "cutoff": "2026-12-27"
+      }
+    },
+    {
+      "id": "e.sampling.support_blocked",
+      "source": "cause.sampling.foreign",
+      "kind": "supported_by",
+      "target": "evidence.inlet_blocked",
+      "status": "published",
+      "source_ref": {
+        "kind": "synthetic",
+        "ref": "synthetic-batch-001",
+        "cutoff": "2026-12-27"
+      }
+    },
+    {
+      "id": "e.sampling.weaken_clear",
+      "source": "cause.sampling.foreign",
+      "kind": "weakened_by",
+      "target": "evidence.inlet_clear",
+      "status": "published",
+      "source_ref": {
+        "kind": "synthetic",
+        "ref": "synthetic-batch-001",
+        "cutoff": "2026-12-27"
+      }
+    },
+    {
+      "id": "e.sampling.check",
+      "source": "cause.sampling.foreign",
+      "kind": "check",
+      "target": "check.inspect_inlet",
+      "status": "published",
+      "source_ref": {
+        "kind": "synthetic",
+        "ref": "synthetic-batch-001",
+        "cutoff": "2026-12-27"
+      }
+    },
+    {
+      "id": "e.instrument.support_mismatch",
+      "source": "cause.instrument.or_transport",
+      "kind": "weakened_by",
+      "target": "evidence.local_matches_platform",
+      "status": "published",
+      "source_ref": {
+        "kind": "synthetic",
+        "ref": "synthetic-batch-001",
+        "cutoff": "2026-12-27"
+      }
+    },
+    {
+      "id": "e.instrument.check",
+      "source": "cause.instrument.or_transport",
+      "kind": "check",
+      "target": "check.compare_local_platform",
+      "status": "published",
+      "source_ref": {
+        "kind": "synthetic",
+        "ref": "synthetic-batch-001",
+        "cutoff": "2026-12-27"
+      }
+    },
+    {
+      "id": "e.instrument.impact",
+      "source": "cause.instrument.or_transport",
+      "kind": "affects",
+      "target": "impact.needs_verification",
+      "status": "published",
+      "source_ref": {
+        "kind": "synthetic",
+        "ref": "synthetic-batch-001",
+        "cutoff": "2026-12-27"
+      }
+    }
+  ]
+}
