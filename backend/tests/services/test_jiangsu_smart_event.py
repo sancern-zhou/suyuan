@@ -770,6 +770,11 @@ async def test_incremental_dispatch_carries_continuity_context(tmp_path, monkeyp
     brief = resolve_agent_path(context["round_brief_path"]).read_text(encoding="utf-8")
     assert "第一轮结论。" in brief and "数采仪离线" in brief
     assert "证据事实差异" in brief
+    # 新增线索下方直接附落库时的原始告警行，模型不必再去证据目录翻找。
+    raw = next(line for line in brief.splitlines() if "原始告警行：" in line)
+    assert raw.startswith("  - 原始告警行：id=3｜alarmtime=2026-09-09T16:00:00｜ddRuleType=断数报警｜content=数采仪离线"), brief
+    assert set(raw.split("｜")) == {"  - 原始告警行：id=3", "alarmtime=2026-09-09T16:00:00", "ddRuleType=断数报警",
+                                   "content=数采仪离线", "code=A", "stationName=示例站"}
     incremental_card = next(item for item in reversed(service._load_store()["tasks"])
                            if (item.get("continuity") or {}).get("mode") == "incremental")
     assert "input_evidence_facts" in incremental_card

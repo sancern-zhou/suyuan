@@ -1398,12 +1398,14 @@ class JiangsuSmartEventService:
         """
         from app.services import task_review
         from app.services.jiangsu_smart_event_brief import (
-            evidence_facts, judgment_brief, render_evidence_diff, render_round_brief, round_ledger,
+            evidence_facts, judgment_brief, raw_alarm_rows, render_evidence_diff, render_round_brief, round_ledger,
         )
 
         context = self._continuity_context(event, card)
         if context is None:
             return None
+        # 新增线索的原始告警行在证据列里；同步后直接派发的路径拿到的是未加载证据的轻量事件。
+        self._hydrate_evidence(event)
         record = task_review.load_review(event["review_id"]) if event.get("review_id") else None
         brief = judgment_brief(record)
         pending = event.get("pending_delta") if isinstance(event.get("pending_delta"), dict) else {}
@@ -1413,7 +1415,8 @@ class JiangsuSmartEventService:
             reason=context["reason"], previous=brief, ledger=round_ledger(event),
             new_clues=context["new_clue_tags"], clue_count=event.get("clue_count"),
             evidence_changed=pending.get("evidence_changed"), feedback=context.get("feedback"),
-            instruction=context["instruction"], evidence_diff=evidence_diff)
+            instruction=context["instruction"], evidence_diff=evidence_diff,
+            raw_rows=raw_alarm_rows(event, context["new_clue_tags"]))
         token = str(card.get("dispatch_token"))
         safe_id = hashlib.sha256(str(event["event_id"]).encode("utf-8")).hexdigest()[:24]
         folder = self.data_root / "jiangsu_smart_events" / "rounds" / safe_id

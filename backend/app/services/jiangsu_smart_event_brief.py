@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import json
 import re
 from typing import Any
 
@@ -15,6 +16,9 @@ from app.services.jiangsu_smart_event_digest import instrument_series_summary
 NARRATIVE_KEY = re.compile(r"^event_(onset|recovered|alarm|cause|impact)(?:@(.+))?$")
 RECENT_ROUNDS = 5
 MAX_BRIEF_CLUES = 12
+MAX_RAW_ROW_CHARS = 600
+RAW_ROW_LEAD = ("id", "alarmtime", "ddRuleType", "content", "alarmlevel", "ddalarmstate", "ddalarmstateName")
+_TIME_SHAPED = re.compile(r"^\d{1,4}[-/]\d{1,2}[-/]\d{1,4}[T ]\d{1,2}:\d{2}")
 REASON_LABELS = {
     "merged_new_clues": "合并了新线索",
     "delayed_evidence": "证据更新",
@@ -176,6 +180,48 @@ def _clue_line(tag: dict) -> str:
     return f"- {when}{name}：{detail}" if detail else f"- {when}{name}"
 
 
+def raw_alarm_rows(event: dict, tags: list[dict]) -> dict[str, dict]:
+    """线索 → 落库时同步存下的原始告警行（``evidence.alarms``），按 tag_id 取。
+
+    同一条告警每次扫描都会再存一版（处理状态、消除时间会变），按存入顺序取最后一版；
+    工单、门禁等合规线索不留原始行，对不上的线索不出现在结果里。
+    """
+    latest: dict[str, dict] = {}
+    for record in (event.get("evidence") or {}).get("alarms") or []:
+        if isinstance(record, dict):
+            key = str(record.get("id") or record.get("alarmId") or record.get("callId") or "")
+            if key:
+                latest[key] = record
+    return {str(tag.get("tag_id")): latest[str(tag.get("clue_id"))]
+            for tag in tags if str(tag.get("clue_id") or "") in latest}
+
+
+def _raw_time(value: str) -> str:
+    """平台 ``alarmtime`` 是美式 12 小时制（12/26/2026 11:00:00 PM），原样给模型容易读错。"""
+    from app.services.jiangsu_smart_event import _format_time, _parse_time
+
+    parsed = _parse_time(value)
+    return _format_time(parsed.replace(microsecond=0)) if parsed else value
+
+
+def render_raw_alarm_row(record: dict) -> str:
+    """一条原始告警行：编号、告警时间、规则类型、内容、等级、状态排前面，其余按存储顺序；字段名保持原样，不解读。"""
+    parts = []
+    for key in [*(key for key in RAW_ROW_LEAD if key in record), *(key for key in record if key not in RAW_ROW_LEAD)]:
+        value = record[key]
+        if value is None or value == "" or value == [] or value == {}:
+            continue
+        if isinstance(value, str) and _TIME_SHAPED.match(value):
+            value = _raw_time(value)
+        elif not isinstance(value, (str, int, float, bool)):
+            value = json.dumps(value, ensure_ascii=False, default=str)
+        parts.append(f"{key}={value}")
+    text = "｜".join(parts)
+    if len(text) > MAX_RAW_ROW_CHARS:
+        text = text[:MAX_RAW_ROW_CHARS] + f"…（该行共 {len(text)} 字符，已截断）"
+    return text
+
+
 def _nature(reason: Any, new_count: int, clue_count: Any) -> str:
     if reason == "review_reject":
         return "人工审核退回后的增量研判：审核员退回了上一轮结论并给出人工判定意见。"
@@ -332,7 +378,8 @@ def render_evidence_diff(previous: dict | None, current: dict | None) -> list[st
 def render_round_brief(*, reason: Any, previous: dict | None, ledger: list[dict], new_clues: list[dict],
                        clue_count: Any = None, evidence_changed: bool | None = None,
                        feedback: dict | None = None, instruction: str,
-                       evidence_diff: list[str] | None = None) -> str:
+                       evidence_diff: list[str] | None = None,
+                       raw_rows: dict[str, dict] | None = None) -> str:
     """反馈和变化先于历史模型推断。"""
     lines = ["# 智能事件增量研判 · 本轮简报", "", "## 一、本轮性质", _nature(reason, len(new_clues), clue_count), ""]
     if feedback:
@@ -349,9 +396,18 @@ def render_round_brief(*, reason: Any, previous: dict | None, ledger: list[dict]
             lines.append(f"- 反馈附件：{'、'.join(str(item) for item in feedback['attachments'])}")
     lines.append("## 二、相比上一轮的变化")
     if new_clues:
-        lines.append(f"新增线索 {len(new_clues)} 条：")
         # 简报须一次读完（read_file 单次完整返回的体积有限），成批到达的同类线索只列前几条全文。
-        lines += [_clue_line(tag) for tag in new_clues[:MAX_BRIEF_CLUES]]
+        listed = new_clues[:MAX_BRIEF_CLUES]
+        lines.append(f"新增线索 {len(new_clues)} 条：")
+        if any((raw_rows or {}).get(str(tag.get("tag_id"))) for tag in listed):
+            # 新增告警的原始行只留在事件档案里，证据包的告警来源不一定收得到这条记录。
+            lines.append("（「原始告警行」是该线索落库时的平台告警记录原文：字段名保持原样、时间为北京时间，"
+                         "同一告警多次同步取最新一版。）")
+        for tag in listed:
+            lines.append(_clue_line(tag))
+            record = (raw_rows or {}).get(str(tag.get("tag_id")))
+            if record:
+                lines.append(f"  - 原始告警行：{render_raw_alarm_row(record)}")
         if len(new_clues) > MAX_BRIEF_CLUES:
             lines.append(f"- 其余 {len(new_clues) - MAX_BRIEF_CLUES} 条未逐条列出，见证据导读的合并线索告警。")
     else:

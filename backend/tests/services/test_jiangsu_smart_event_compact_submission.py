@@ -13,7 +13,8 @@ from app.services import jiangsu_smart_event_judgment as rules
 from app.services.jiangsu_smart_event import AI_EVENT_TYPES, SMART_EVENT_TASK_ID, SMART_EVENT_EVENT_TYPE
 from app.services.jiangsu_smart_event_automation import AUTOMATION_DEFAULTS, incremental_ready_at
 from app.services.jiangsu_smart_event_brief import (
-    evidence_facts, judgment_brief, render_evidence_diff, render_judgment_brief, render_round_brief,
+    evidence_facts, judgment_brief, raw_alarm_rows, render_evidence_diff, render_judgment_brief,
+    render_raw_alarm_row, render_round_brief,
 )
 from app.services.jiangsu_task_review_hooks import _smart_event_compact_validator
 from app.scheduled_tasks.models.event import TaskEvent
@@ -432,6 +433,36 @@ def test_brief_includes_submitted_evidence_and_full_delta():
     assert "完整对象" * 150 in text
     assert "5. 同一事件内不同仪器或参数的异常要分别核验" in text
     assert render_judgment_brief(None)
+
+
+def test_brief_attaches_raw_alarm_row_for_new_clues():
+    first = {"id": 7, "content": "SO2 样气流量 801.2", "alarmtime": "12/26/2026 9:00:00 PM", "alarmlevel": "一般",
+             "ddalarmstate": 1, "ddalarmstateName": "未处理", "removetime": None, "handleusername": None}
+    handled = {**first, "ddalarmstate": 2, "ddalarmstateName": "已处理", "handleusername": "张三"}
+    event = {"evidence": {"alarms": [first, {"id": 8, "content": "总管静压突变"}, handled]}}
+    alarm = {"tag_id": "alarm:7:alarm", "clue_id": 7, "tag_name": "仪器状态超上下限报警",
+             "tag_object": "SO2 样气流量 801.2", "tag_start_time": "2026-12-26T21:00:00"}
+    order = {"tag_id": "compliance:order:x:1", "clue_id": "compliance:order:x:1", "tag_name": "故障工单",
+             "tag_object": "巡检"}
+    # 同一条告警存了多版时取最后一版；合规线索不留原始行，对不上就不附。
+    rows = raw_alarm_rows(event, [alarm, order])
+    assert rows == {"alarm:7:alarm": handled}
+    assert raw_alarm_rows({"evidence": None}, [alarm]) == {}
+    text = render_round_brief(reason="merged_new_clues", previous=judgment_brief(None), ledger=[],
+                              new_clues=[alarm, order], instruction="核对新增线索", raw_rows=rows)
+    raw = next(line for line in text.splitlines() if "原始告警行：" in line)
+    assert text.index("- 12-26 21:00 仪器状态超上下限报警：SO2 样气流量 801.2") < text.index(raw) < text.index("- 故障工单：巡检")
+    # 字段名保持原样、空字段不列；美式告警时间统一成 ISO，处理状态取最新一版；关键字段排前面。
+    assert raw == ("  - 原始告警行：id=7｜alarmtime=2026-12-26T21:00:00｜content=SO2 样气流量 801.2｜alarmlevel=一般"
+                   "｜ddalarmstate=2｜ddalarmstateName=已处理｜handleusername=张三")
+    assert "removetime" not in raw and "未处理" not in raw and "id=8" not in raw
+    assert "「原始告警行」是该线索落库时的平台告警记录原文" in text
+    alone = render_round_brief(reason="merged_new_clues", previous=judgment_brief(None), ledger=[],
+                               new_clues=[order], instruction="核对新增线索", raw_rows=rows)
+    assert "原始告警行" not in alone
+    # 超长原始行截断并注明，简报仍能一次读完。
+    long_row = render_raw_alarm_row({"id": 9, "content": "长" * 2000})
+    assert long_row.startswith("id=9｜content=" + "长" * 587) and "该行共 2013 字符，已截断" in long_row
 
 
 def test_incremental_evidence_diff_reports_new_instrument_abnormality():
