@@ -154,7 +154,8 @@ def auto_dispatch_eligible(event: dict, watermark, *, lookback_hours: float = 24
             return True
         from app.services.jiangsu_smart_event_notifications import alarm_tags
 
-        latest = max((parse_time(tag.get("tag_start_time")) for tag in alarm_tags(event)), default=None)
+        times = (parse_time(tag.get("tag_start_time")) for tag in alarm_tags(event))
+        latest = max((timestamp for timestamp in times if timestamp is not None), default=None)
         if latest and latest >= watermark - timedelta(hours=1):
             return True
     delta = event.get("pending_delta") or {}
@@ -342,7 +343,7 @@ class JiangsuSmartEventAutomation:
         try:
             from app.services.jiangsu_smart_event_app_orders import refresh
             results["app_orders"] = await refresh(service, now)
-            if results["app_orders"]["failed"]:
+            if any(results["app_orders"].get(key) for key in ("failed", "view_failed", "remaining")):
                 results["status"] = "partial"
         except Exception as exc:
             results["app_orders"] = {"status": "failed", "error": type(exc).__name__}

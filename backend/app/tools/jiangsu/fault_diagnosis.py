@@ -699,8 +699,8 @@ async def _download_fault_order_attachments(
         return attachments, [], {"downloaded": 0, "failed": 0, "skipped": 0, "bytes": 0}
 
     try:
-        output_dir = _fault_attachment_output_dir(
-            raw_resource_path, order_code, session_output_dir=session_output_dir
+        output_dir = await asyncio.to_thread(
+            _fault_attachment_output_dir, raw_resource_path, order_code, session_output_dir=session_output_dir
         )
     except (OSError, ValueError) as exc:
         for attachment in attachments:
@@ -775,7 +775,8 @@ async def _download_fault_order_attachments(
                 continue
             identity = str(attachment.get("id") or result["remote_path"] or index)
             try:
-                saved_path = _save_fault_attachment(output_dir, result["file_name"], content, identity)
+                saved_path = await asyncio.to_thread(
+                    _save_fault_attachment, output_dir, result["file_name"], content, identity)
             except (OSError, ValueError) as exc:
                 failed += 1
                 attachment["download_status"] = "failed"
@@ -791,8 +792,8 @@ async def _download_fault_order_attachments(
                 "size_bytes": len(content),
                 "sha256": checksum,
             })
-            resources.append(single_file_product(
-                saved_path,
+            resources.append(await asyncio.to_thread(
+                single_file_product, saved_path,
                 tool_name=tool_name,
                 role="attachment",
                 label=str(attachment.get("fileName") or result["file_name"]),

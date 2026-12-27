@@ -476,6 +476,12 @@ def test_watermark_lets_new_alarms_on_unjudged_buckets_through():
                                'tag_name': '仪器状态超上下限报警', 'tag_start_time': f'2026-12-27T{hour:02d}:00:00+08:00'}
                               for number, hour in alarms], **fields}
 
+    mixed = bucket([(1, 13), (2, 5), (3, 0)])
+    mixed["clue_tags"][1]["tag_start_time"] = None
+    mixed["clue_tags"][2]["tag_start_time"] = "invalid"
+    assert auto_dispatch_eligible(mixed, watermark) is True
+    mixed["clue_tags"].pop(0)
+    assert auto_dispatch_eligible(mixed, watermark) is False
     # 只有重启前一小时以外的告警：仍是历史存量
     assert auto_dispatch_eligible(bucket([(193484, 0), (193532, 5)]), watermark) is False
     # 重启前 13:00 的告警到重启后的扫描才并入：在办

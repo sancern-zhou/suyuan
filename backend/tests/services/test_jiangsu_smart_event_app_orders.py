@@ -1,3 +1,4 @@
+import asyncio
 import json
 from datetime import datetime, timedelta
 
@@ -156,6 +157,43 @@ async def test_refresh_records_submitted_form_and_voids_with_order(tmp_path, mon
     assert (voided["form_feedback"], voided["voided"]) == (0, 1)
     assert stored()["app_fault_orders"]["F1"]["orderStatus"] == "Invalid"
     assert stored()["has_field_result"] is False and business_case(stored()) is None
+    card, = service._load_store()["tasks"]
+    assert card["status"] == "已取消"
+    assert service._continuity_context(stored(), card)["feedback"] is None
+
+
+def test_void_preserves_other_feedback_and_new_clues(tmp_path, monkeypatch):
+    from app.services.jiangsu_smart_event import JiangsuSmartEventService
+
+    monkeypatch.setattr("app.services.task_review.get_data_registry", lambda: tmp_path)
+    service = JiangsuSmartEventService(data_root=tmp_path, evidence_fetcher=object())
+    store = service._load_store()
+    store["events"].append({
+        "event_id": "mixed", "site_id": "A", "event_status": "待复核",
+        "ai_judgment": {"status": "success", "execution_id": "exec:1", "final_response": "首判"},
+        "pending_delta": {"clue_ids": ["extra"]}, "clue_tags": [{"tag_id": "extra"}],
+    })
+    service._save_store(store)
+
+    def context():
+        snapshot = service._load_store()
+        card, = snapshot["tasks"]
+        assert card["status"] == "待执行"
+        return service._continuity_context(snapshot["events"][0], card)
+
+    for code, text in [("F1", "旧意见"), ("F2", "保留意见"), ("F1", "更正意见")]:
+        assert service.record_fault_order_form("mixed", work_order_code=code, feedback=text,
+                                               field_conclusion=text)[1]
+    assert all(text in context()["feedback"]["feedback"] for text in ("旧意见", "更正意见", "保留意见"))
+    # 模拟升级前已经合并为一段正文的卡。
+    snapshot = service._load_store()
+    snapshot["tasks"][0]["continuity"].pop("feedback_parts")
+    service._save_store(snapshot)
+    service.record_platform_order_sync("mixed", work_order_code="f1", order_status="Invalid")
+    assert context()["feedback"]["feedback"] == "保留意见"
+    service.record_platform_order_sync("mixed", work_order_code="F2", order_status="Invalid")
+    assert context()["feedback"] is None
+    assert context()["new_clue_tags"] == [{"tag_id": "extra"}]
 
 
 def test_active_fault_orders_skip_voided_orders():
@@ -376,3 +414,73 @@ async def test_links_linked_before_full_view_existed_are_backfilled_next_tick(mo
     # 上线前关联的已完结单补视图；取过且失败的按常规间隔；关闭超过 7 天的不补
     assert (result["checked"], seen) == (1, ["F1"])
     assert legacy_done["view_at"] == now.isoformat()
+
+
+@pytest.mark.asyncio
+async def test_refresh_has_separate_detail_and_view_budgets(monkeypatch):
+    links = {key: {"workingOrderCode": key} for key in ("slow", "fast", "other")}
+    event = {"event_id": "evt", "app_fault_orders": links, "archived": True}
+    cancelled = set()
+
+    class Service:
+        async def aload_store(self, **kwargs):
+            return {"events": [event]}
+
+        async def asave_store(self, store):
+            pass
+
+    async def hang(key):
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.add(key)
+
+    async def detail(code):
+        if code == "slow":
+            await hang(code)
+        return {"wo": {"orderStatus": "Doing"}, "workFlowInfo": {"stepList": []}}
+
+    async def view(code, link, *, now):
+        if code == "other":
+            await hang(code)
+        return {"built_at": now.isoformat()}, True, "U"
+
+    monkeypatch.setattr(orders, "DETAIL_BUDGET", 0.05)
+    monkeypatch.setattr(orders, "VIEW_BUDGET", 0.05)
+    monkeypatch.setattr(orders, "read_detail", detail)
+    monkeypatch.setattr(orders, "build_view", view)
+    result = await asyncio.wait_for(orders.refresh(Service(), datetime.now().astimezone()), 2)
+    assert cancelled == {"slow", "other"}
+    assert result["checked"] == 2 and result["remaining"] == 1 and result["view_failed"] == 1
+    assert "checked_at" not in links["slow"]
+    assert links["fast"]["uniqueCode"] == "U"
+    assert links["other"]["orderStatus"] == "Doing" and links["other"]["view_error"] == "TimeoutError"
+
+
+@pytest.mark.asyncio
+async def test_bounded_fetch_isolates_failures_and_joins_on_cancel():
+    running = set()
+    full = asyncio.Event()
+
+    async def fetch(key):
+        if key == "bad":
+            raise ValueError("bad")
+        if key == "ok":
+            return key
+        running.add(key)
+        if len(running) == 2:
+            full.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            running.remove(key)
+
+    result = await orders.bounded_fetch(["bad", "ok"], fetch, concurrency=1, budget=2)
+    assert isinstance(result["bad"], ValueError) and result["ok"] == "ok"
+    task = asyncio.create_task(orders.bounded_fetch(["a", "b", "c"], fetch, concurrency=2, budget=10))
+    await asyncio.wait_for(full.wait(), timeout=1)
+    assert running == {"a", "b"}
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert not running

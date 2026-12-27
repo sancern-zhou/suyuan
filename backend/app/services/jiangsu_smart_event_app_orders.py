@@ -30,6 +30,9 @@ FORM_LABEL = "故障工单处理反馈"
 # 在办单的回查间隔：填报后最多这么久进入左栏完整视图并触发增量研判。
 # 已完成/已作废的单仍按天复查（见 refresh）。
 APP_ORDER_REFRESH_INTERVAL = timedelta(minutes=10)
+# 单轮远端请求预算（秒），为下一分钟的告警扫描留出时间。
+DETAIL_BUDGET = 20
+VIEW_BUDGET = 20
 # 完整视图的落盘目录（DATA_REGISTRY_DIR 下），一单一个文件。
 VIEW_DIR_NAME = "jiangsu_smart_event_app_orders"
 # 只留在服务端的附件字段：本机路径与平台文件路径不出接口，文件只经附件接口取。
@@ -262,11 +265,12 @@ async def build_view(code: str, link: dict, *, now) -> tuple[dict, bool, str]:
     if not matches:
         raise ValueError("未取到故障单详单")
     detail, _projection = fault_diagnosis._compact_fault_order_detail(matches[0])
-    previous = load_view(code)
+    previous = await asyncio.to_thread(load_view, code)
     attachments = detail.get("attachments") or []
     if attachments:
-        output_dir = fault_diagnosis._fault_attachment_output_dir(None, code)
-        _reuse_attachments(attachments, (previous or {}).get("data", {}).get("attachments") or [], output_dir)
+        output_dir = await asyncio.to_thread(fault_diagnosis._fault_attachment_output_dir, None, code)
+        await asyncio.to_thread(_reuse_attachments, attachments,
+                                (previous or {}).get("data", {}).get("attachments") or [], output_dir)
         pending = [item for item in attachments if item.get("download_status") != "success"]
         if pending:
             await fault_diagnosis._download_fault_order_attachments(
@@ -328,6 +332,28 @@ def reconcile(service, event: dict, code: str) -> str | None:
     return None
 
 
+async def bounded_fetch(keys, fetch, *, concurrency, budget):
+    """限制同一批远端请求的总耗时，超时仅返回已完成的结果。"""
+    pending = iter(keys)
+    results = {}
+
+    async def worker():
+        for key in pending:
+            try:
+                results[key] = await fetch(key)
+            except Exception as exc:
+                results[key] = exc
+
+    try:
+        async with asyncio.timeout(budget):
+            async with asyncio.TaskGroup() as group:
+                for _ in range(min(concurrency, len(keys))):
+                    group.create_task(worker())
+    except TimeoutError:
+        pass
+    return results
+
+
 async def refresh(service, now, *, limit=30):
     """每轮 tick 按工单号更新，跨日跟进。在办单按 APP_ORDER_REFRESH_INTERVAL、已完成或
     作废的单按天复查；未完成或查询失败的单据优先于定期复查。
@@ -347,7 +373,7 @@ async def refresh(service, now, *, limit=30):
             interval = timedelta(hours=1) if finished else APP_ORDER_REFRESH_INTERVAL
             # 完整视图上线前关联的单还没尝试过取视图：不等到下一个间隔，下一轮就补上，
             # 否则已完结的单要等到下一次按天复查才有完整内容。取过（成功或失败）之后按常规间隔。
-            unviewed = not order.get("view_at") and not order.get("view_error")
+            unviewed = (not order.get("view_at") and not order.get("view_error")) or order.get("view_error") == "Deferred"
             closed = parse_time(order.get("closed_at"))
             settled = finished and last and not order.get("error")
             if settled and closed and now - closed > timedelta(days=7):
@@ -359,40 +385,51 @@ async def refresh(service, now, *, limit=30):
             due.setdefault(code, []).append((event["event_id"], last))
 
     async def update(code):
-        """返回 (关联字段的补丁, 视图内容是否变化)。"""
-        link = links[code]
-        try:
-            detail = await asyncio.wait_for(read_detail(code), timeout=30)
-            wo = detail["wo"]
-            patch = {"forms": submitted_forms(detail), "error": None}
-            for key in ("orderStatus", "orderStatusStr"):
-                if wo.get(key):
-                    patch[key] = wo[key]
-            if str(wo.get("createUserName") or "").strip():
-                patch["creator"] = str(wo["createUserName"]).strip()
-            if wo.get("orderStatus") and not wo.get("orderStatusStr"):
-                patch["orderStatusStr"] = {"Finish": "已完成", "Invalid": "已作废", "Doing": "处理中",
-                                          "Wait": "待处理"}.get(wo["orderStatus"], wo["orderStatus"])
-        except Exception as exc:
-            return {"error": type(exc).__name__}, False
-        patch["view_error"] = None
-        view_changed = False
-        try:
-            view, view_changed, unique_code = await asyncio.wait_for(
-                build_view(code, link, now=now), timeout=120)
-        except Exception as exc:
-            patch["view_error"] = type(exc).__name__
-        else:
-            patch["view_at"] = view["built_at"]
-            if not link.get("uniqueCode"):
-                patch["uniqueCode"] = unique_code
-        return patch, view_changed
+        detail = await asyncio.wait_for(read_detail(code), timeout=12)
+        wo = detail["wo"]
+        patch = {"forms": submitted_forms(detail), "error": None}
+        for key in ("orderStatus", "orderStatusStr"):
+            if wo.get(key):
+                patch[key] = wo[key]
+        if str(wo.get("createUserName") or "").strip():
+            patch["creator"] = str(wo["createUserName"]).strip()
+        if wo.get("orderStatus") and not wo.get("orderStatusStr"):
+            patch["orderStatusStr"] = {"Finish": "已完成", "Invalid": "已作废", "Doing": "处理中",
+                                      "Wait": "待处理"}.get(wo["orderStatus"], wo["orderStatus"])
+        return patch
 
     codes = sorted(due, key=lambda c: min(t.timestamp() if t else 0 for _, t in due[c]))[:limit]
+    # 表单优先。仅并发取数，事件写入仍串行，避免同一事件的多张单覆盖彼此。
+    patches = await bounded_fetch(codes, update, concurrency=4, budget=DETAIL_BUDGET)
+    ready = [code for code in codes if code in patches and not isinstance(patches[code], Exception)]
+
+    # 优先补上轮排队未取的视图，避免队首慢单长期占用所有名额。
+    ready.sort(key=lambda code: links[code].get("view_error") != "Deferred")
+    started = set()
+
+    async def fetch_view(code):
+        started.add(code)
+        return await build_view(code, {**links[code], **patches[code]}, now=now)
+
+    views = await bounded_fetch(ready, fetch_view, concurrency=2, budget=VIEW_BUDGET)
     failed = view_failed = 0
     recorded = voided = 0
     for code in codes:
-        patch, view_changed = await update(code)
+        if code not in patches:
+            continue  # 未完成的查询不推进 checked_at，下轮优先回查。
+        patch = patches[code]
+        view_changed = False
+        if isinstance(patch, Exception):
+            patch = {"error": type(patch).__name__}
+        elif code not in views:
+            patch["view_error"] = "TimeoutError" if code in started else "Deferred"
+        elif isinstance(views[code], Exception):
+            patch["view_error"] = type(views[code]).__name__
+        else:
+            view, view_changed, unique_code = views[code]
+            patch.update(view_at=view["built_at"], view_error=None)
+            if not links[code].get("uniqueCode"):
+                patch["uniqueCode"] = unique_code
         failed += int(bool(patch["error"]))
         view_failed += int(bool(patch.get("view_error")))
         store = await service.aload_store(event_ids={eid for eid, _ in due[code]})
@@ -423,5 +460,5 @@ async def refresh(service, now, *, limit=30):
             voided += action == "voided"
     if recorded or voided:
         logger.info("smart_event_app_order_feedback", form_feedback=recorded, voided=voided)
-    return {"checked": len(codes), "failed": failed, "remaining": len(due) - len(codes),
+    return {"checked": len(patches), "failed": failed, "remaining": len(due) - len(patches),
             "form_feedback": recorded, "voided": voided, "view_failed": view_failed}

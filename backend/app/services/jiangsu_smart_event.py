@@ -2600,6 +2600,73 @@ class JiangsuSmartEventService:
             merged["human_decision"] = existing["human_decision"]
         return merged
 
+    @classmethod
+    def _feedback_parts(cls, event, continuity):
+        if continuity.get("feedback_parts"):
+            return continuity["feedback_parts"]
+        feedback = continuity.get("feedback")
+        if not feedback:
+            return []
+        # 旧卡只保存合并正文。按审计记录逆序找出能精确重放该正文的反馈，不拆用户文本。
+        text = feedback.get("feedback") or ""
+        if text.startswith("【"):
+            parts = []
+            for record in reversed(event.get("operation_records") or []):
+                if record.get("action") != "event_feedback":
+                    continue
+                details = record.get("details") or {}
+                if not details.get("feedback") or details["feedback"] not in text:
+                    continue
+                part = {key: value for key, value in details.items() if key != "field_conclusion"}
+                part["submitted_at"] = record.get("created_at")
+                parts.insert(0, part)
+                merged = parts[0]
+                for item in parts[1:]:
+                    merged = cls._merge_feedback_payload(merged, item)
+                if merged["feedback"] == text:
+                    return parts
+                if len(merged["feedback"]) >= len(text):
+                    break
+        return [feedback]
+
+    @classmethod
+    def _set_card_feedback(cls, continuity, parts):
+        """按来源保留合并前的反馈，作废时可单独撤销某张单，模型只接收合并结果。"""
+        continuity.pop("feedback_parts", None)
+        if not parts:
+            continuity.pop("feedback", None)
+            return
+        merged = parts[0]
+        for part in parts[1:]:
+            merged = cls._merge_feedback_payload(merged, part)
+        if len(parts) > 1:
+            continuity["feedback_parts"] = parts
+        continuity["feedback"] = merged
+
+    @classmethod
+    def _withdraw_order_feedback(cls, store, event, code, now):
+        for card in store.get("tasks", []):
+            if (card.get("event_id") != event["event_id"] or card.get("task_type") != "ai_judgment"
+                    or card.get("status") not in {"待执行", "待调度", "执行失败"}):
+                continue
+            continuity = card.get("continuity") or {}
+            feedback = continuity.get("feedback")
+            if not feedback:
+                continue
+            parts = cls._feedback_parts(event, continuity)
+            kept = [part for part in parts if not (
+                part.get("source") in {FORM_SOURCE, "platform_sync"}
+                and str(part.get("work_order_code") or "").casefold() == code.casefold())]
+            if len(kept) == len(parts):
+                continue
+            cls._set_card_feedback(continuity, kept)
+            card["updated_at"] = now
+            if not kept and continuity.get("reason") == "feedback":
+                if event.get("pending_delta"):
+                    continuity["reason"] = "merged_new_clues"
+                else:
+                    card.update(status="已取消", cancel_reason="工单作废，撤销待研判反馈")
+
     def record_case_recheck(self, event_id, *, code, status, conclusion, expected):
         """只更新已关闭业务的案例依据，不改审核、派单、研判及归档状态。"""
         from app.services.jiangsu_smart_event_cases import platform_order_states
@@ -2683,6 +2750,8 @@ class JiangsuSmartEventService:
         if status_text == "Invalid" and event.get("event_status") == "待反馈":
             event["event_status"] = "待复核"
         now = datetime.now().astimezone().isoformat()
+        if status_text == "Invalid" and code:
+            self._withdraw_order_feedback(store, event, code, now)
         event["updated_at"] = now
         store["updated_at"] = now
         self._save_store(store)
@@ -2800,9 +2869,9 @@ class JiangsuSmartEventService:
         if pending_card is not None:
             # 已有待执行增量卡（如新线索合并触发）：把反馈并入该卡，不重复排队。
             if isinstance(pending_card.get("continuity"), dict):
-                pending_card["continuity"]["feedback"] = self._merge_feedback_payload(
-                    pending_card["continuity"].get("feedback"), feedback_payload,
-                )
+                continuity = pending_card["continuity"]
+                parts = self._feedback_parts(event, continuity)
+                self._set_card_feedback(continuity, [*parts, feedback_payload])
                 incremental_task = pending_card
         elif not any(item.get("status") == "执行中" for item in cards):
             base = next((item for item in reversed(cards) if item.get("status") == "已完成"), None)
