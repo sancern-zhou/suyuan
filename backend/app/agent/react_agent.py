@@ -395,6 +395,7 @@ class ReActAgent:
         extra_tool_names: Optional[List[str]] = None,
         runtime_metadata: Optional[Dict[str, Any]] = None,
         plugin_publish_grant: Optional[Dict[str, Any]] = None,
+        long_term_memory: Optional[bool] = None,
     ) -> AsyncGenerator[Dict[str, Any], None]:
         """
         分析用户查询（主入口）
@@ -415,6 +416,8 @@ class ReActAgent:
             assistant_user_preferences: 用户偏好配置（如助手插件开关、执法备考的助教名称）
             extra_tool_names: 本次运行临时追加暴露的工具名，不修改模式默认工具白名单
             plugin_publish_grant: 用户确认某次对外发布调用后的一次性授权（仅插件宿主模式使用，见 app/agent/plugins/runtime.py）
+            long_term_memory: 本次运行是否使用长期记忆（常驻层、事实索引与记忆维护契约）。None 沿用 Agent
+                构造时的开关；关闭时本次运行不解析记忆范围，后台整合也随之不触发
 
         Yields:
             流式事件：
@@ -427,7 +430,7 @@ class ReActAgent:
         memory_scope: Optional[MemoryScope] = None
         active_run_id = None
 
-        if self.enable_memory and manual_mode:
+        if self.enable_memory and manual_mode and long_term_memory is not False:
             # 由（模式, 用户身份）解析记忆范围。用户隔离模式缺身份时在此拒绝，
             # 绝不降级到共享目录。
             memory_scope = resolve_memory_scope(manual_mode, user_identifier)

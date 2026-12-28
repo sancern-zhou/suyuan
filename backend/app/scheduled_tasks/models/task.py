@@ -252,6 +252,10 @@ class ScheduledTask(BaseModel):
         default_factory=BusinessMemoryConfig,
         description="业务记忆配置（仅从本任务合格业务案例归纳，默认关闭）",
     )
+    long_term_memory: bool = Field(
+        default=True,
+        description="是否加载并维护执行模式的长期记忆（常驻层 MEMORY.md 与已整理事实索引）",
+    )
 
     @field_validator("tool_names")
     @classmethod

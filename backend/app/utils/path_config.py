@@ -12,7 +12,9 @@ import os
 from pathlib import Path
 import tempfile
 import re
-from typing import Iterable
+import threading
+from contextvars import ContextVar
+from typing import Any, Callable, Iterable
 import structlog
 
 logger = structlog.get_logger()
@@ -184,6 +186,60 @@ def agent_declared_input_roots() -> list[Path]:
     return [get_data_registry()]
 
 
+# ---------- 受保护只读子树的读取护栏 ----------
+#
+# 某些资源放在可读面内（如数据注册表），但只允许当前执行上下文按行规读取（按项目、owner、
+# 事件、轮次）。共享层不写项目判断：项目在启动时注册守卫 ``guard(path, context) -> bool``,
+# 读取时逐个执行；返回 False（或抛异常）即拒绝。没有注册守卫的路径行为不变。
+#
+# ``context`` 是工具执行上下文（Execution Context）；读路径工具本身不要求上下文参数时，
+# 由工具执行器在每次工具调用期间设置 ``current_execution_context()``。
+
+_execution_context_var: ContextVar[Any] = ContextVar("agent_tool_execution_context", default=None)
+_read_guards: list[tuple[Path, Callable[[Path, Any], bool]]] = []
+_read_guards_lock = threading.Lock()
+
+
+def set_current_execution_context(context: Any):
+    """工具执行器在每次工具调用期间设置当前执行上下文；返回供 reset 的 token。"""
+    return _execution_context_var.set(context)
+
+
+def reset_current_execution_context(token) -> None:
+    _execution_context_var.reset(token)
+
+
+def current_execution_context():
+    return _execution_context_var.get()
+
+
+def register_read_guard(root: str | Path, guard: Callable[[Path, Any], bool]) -> None:
+    """注册一个受保护只读子树。``root`` 下的文件在通用读取入口都要过 ``guard``。"""
+    resolved = Path(root).expanduser().resolve()
+    with _read_guards_lock:
+        if any(existing_root == resolved and existing_guard is guard for existing_root, existing_guard in _read_guards):
+            return
+        _read_guards.append((resolved, guard))
+
+
+def check_read_guards(path: str | Path, context: Any = None, *, has_context: bool = False) -> bool:
+    """执行覆盖该路径的读取守卫。无守卫覆盖返回 True；守卫失败/异常按拒绝处理并告警。"""
+    resolved = Path(path).expanduser().resolve()
+    ctx = context if has_context else current_execution_context()
+    with _read_guards_lock:
+        guards = [(root, guard) for root, guard in _read_guards if is_path_within(resolved, [root])]
+    for root, guard in guards:
+        try:
+            if not guard(resolved, ctx):
+                logger.warning("read_guard_denied", path=str(resolved), guard=getattr(guard, "__name__", repr(guard)))
+                return False
+        except Exception as exc:  # noqa: BLE001 - 守卫异常按拒绝处理
+            logger.warning("read_guard_failed", path=str(resolved), guard=getattr(guard, "__name__", repr(guard)),
+                           error=f"{type(exc).__name__}: {str(exc)[:160]}")
+            return False
+    return True
+
+
 def is_agent_readable_path(
     path: str | Path,
     *,
@@ -201,9 +257,11 @@ def is_agent_readable_path(
         return False
     if roots is None:
         roots = agent_content_read_roots()
-    if is_path_within(resolved, roots):
-        return True
-    return is_path_within(resolved, extra_allowed)
+    allowed = is_path_within(resolved, roots) or is_path_within(resolved, extra_allowed)
+    if not allowed:
+        return False
+    # 受保护只读子树（如登记的按事件/轮次受限资源）逐次复核执行上下文。
+    return check_read_guards(resolved)
 
 
 def describe_agent_read_policy() -> str:

@@ -174,6 +174,7 @@ async def test_executor_uses_web_storage_and_persists_completed_runtime(tmp_path
 
     assert agent.analyze_kwargs["manual_mode"] == "social"
     assert agent.analyze_kwargs["session_storage_mode"] == "assistant"
+    assert agent.analyze_kwargs["long_term_memory"] is True
     assert len(persistence.calls) == 1
     assert persistence.calls[0]["agent"] is agent
     assert persistence.calls[0]["task"] is task
@@ -181,6 +182,45 @@ async def test_executor_uses_web_storage_and_persists_completed_runtime(tmp_path
     assert [message["type"] for message in persistence.calls[0]["display_history"]] == [
         "user", "final"
     ]
+
+
+@pytest.mark.asyncio
+async def test_executor_forwards_task_long_term_memory_switch(tmp_path):
+    agent = RecordingAgent()
+    task = ScheduledTask(
+        task_id="task-1",
+        name="任务",
+        description="任务描述",
+        execution_mode="social",
+        schedule_type="once",
+        run_at="2026-07-17T12:00:00",
+        prompt="执行",
+        long_term_memory=False,
+    )
+    execution = TaskExecution(
+        execution_id="exec-1",
+        task_id=task.task_id,
+        task_name=task.name,
+        session_id="scheduled-session",
+        status="running",
+        total_steps=1,
+    )
+    executor = ScheduledTaskExecutor(
+        task_storage=TaskStorage(storage_dir=tmp_path),
+        execution_storage=ExecutionStorage(storage_dir=tmp_path),
+        agent_factory=lambda: agent,
+        conversation_persistence=RecordingConversationPersistence(),
+    )
+
+    await executor._run_agent(
+        "执行",
+        execution.session_id,
+        manual_mode="social",
+        task=task,
+        execution=execution,
+    )
+
+    assert agent.analyze_kwargs["long_term_memory"] is False
 
 
 @pytest.mark.asyncio
@@ -695,3 +735,43 @@ def test_result_contract_accepts_injected_submit_result_tool():
     task = _contract_task()
     submit_tool = SimpleNamespace(submitted_result={"decision": "reject"}, expects_submission=True)
     ScheduledTaskExecutor._enforce_result_contract(task, submit_tool, _agent_with_registry({}), [])
+
+
+def _entries_event(**extra):
+    return TaskEvent(event_id="event-guide", event_type="test.review", attributes={"business_id": "event-guide"},
+                     payload={"trusted_guidance": GUIDANCE, "evidence_event_id": "event-guide",
+                              "evidence_package_path": "backend/x/index.json",
+                              "evidence_entry_path": "backend/x/entry.json",
+                              **extra})
+
+
+def test_trusted_entries_survive_whole_payload_omission():
+    """评审 10.1 P1 证据入口：payload 超限整体省略时，声明的可信入口按原值保留，指引仍只出现一次。"""
+    huge = {f"pad{index}": "字" * 300 for index in range(100)}
+    event = _entries_event(trusted_entries=["evidence_event_id", "evidence_package_path", "evidence_entry_path"], **huge)
+    prompt = ScheduledTaskExecutor._build_task_prompt("审核", _guide_task(), event=event)
+    assert prompt.count("诊断指引｜待核假设") == 1
+    event_context = prompt[prompt.find("## 可信事件上下文"):]
+    assert '"evidence_event_id": "event-guide"' in event_context
+    assert '"evidence_package_path": "backend/x/index.json"' in event_context
+    assert '"evidence_entry_path": "backend/x/entry.json"' in event_context
+    assert "<payload 过大，其余字段已省略" in event_context
+    assert "trusted_entries" not in event_context and "trusted_guidance" not in event_context
+
+
+def test_declared_entries_are_bounded_and_oversized_ones_are_dropped():
+    huge = {f"pad{index}": "字" * 300 for index in range(100)}
+    oversized = {f"k{i}": "字" * 220 for i in range(10)}   # 压缩后仍超 240 字：整体省略
+    event = _entries_event(trusted_entries=["evidence_package_path", "note"], note=oversized, **huge)
+    prompt = ScheduledTaskExecutor._build_task_prompt("审核", _guide_task(), event=event)
+    event_context = prompt[prompt.find("## 可信事件上下文"):]
+    assert '"evidence_package_path": "backend/x/index.json"' in event_context
+    assert '"note"' not in event_context          # 超过保留上限的声明项按整体省略处理
+
+
+def test_non_list_trusted_entries_are_ignored():
+    huge = {f"pad{index}": "字" * 300 for index in range(100)}
+    event = _entries_event(trusted_entries="evidence_package_path", **huge)
+    prompt = ScheduledTaskExecutor._build_task_prompt("审核", _guide_task(), event=event)
+    event_context = prompt[prompt.find("## 可信事件上下文"):]
+    assert "<payload 过大，已整体省略" in event_context
