@@ -165,6 +165,7 @@ async def test_executor_uses_web_storage_and_persists_completed_runtime(tmp_path
 
     assert agent.analyze_kwargs["manual_mode"] == "social"
     assert agent.analyze_kwargs["session_storage_mode"] == "assistant"
+    assert agent.analyze_kwargs["long_term_memory"] is True
     assert len(persistence.calls) == 1
     assert persistence.calls[0]["agent"] is agent
     assert persistence.calls[0]["task"] is task
@@ -172,6 +173,45 @@ async def test_executor_uses_web_storage_and_persists_completed_runtime(tmp_path
     assert [message["type"] for message in persistence.calls[0]["display_history"]] == [
         "user", "final"
     ]
+
+
+@pytest.mark.asyncio
+async def test_executor_forwards_task_long_term_memory_switch(tmp_path):
+    agent = RecordingAgent()
+    task = ScheduledTask(
+        task_id="task-1",
+        name="任务",
+        description="任务描述",
+        execution_mode="social",
+        schedule_type="once",
+        run_at="2026-07-17T12:00:00",
+        prompt="执行",
+        long_term_memory=False,
+    )
+    execution = TaskExecution(
+        execution_id="exec-1",
+        task_id=task.task_id,
+        task_name=task.name,
+        session_id="scheduled-session",
+        status="running",
+        total_steps=1,
+    )
+    executor = ScheduledTaskExecutor(
+        task_storage=TaskStorage(storage_dir=tmp_path),
+        execution_storage=ExecutionStorage(storage_dir=tmp_path),
+        agent_factory=lambda: agent,
+        conversation_persistence=RecordingConversationPersistence(),
+    )
+
+    await executor._run_agent(
+        "执行",
+        execution.session_id,
+        manual_mode="social",
+        task=task,
+        execution=execution,
+    )
+
+    assert agent.analyze_kwargs["long_term_memory"] is False
 
 
 @pytest.mark.asyncio

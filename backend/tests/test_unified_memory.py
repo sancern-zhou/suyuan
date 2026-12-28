@@ -237,3 +237,23 @@ async def test_social_run_without_user_scoped_store_fails_closed(mode):
     agent.enable_memory = True
     with pytest.raises(ValueError, match="user-scoped"):
         await anext(ReActAgent.analyze.__wrapped__(agent, user_query="hello", manual_mode=mode))
+
+
+async def test_run_can_skip_long_term_memory(monkeypatch):
+    """long_term_memory=False 的运行不解析记忆范围：随之不注入记忆层、不触发后台整合。"""
+    from app.agent.react_agent import ReActAgent
+
+    async def reach(self, *args, **kwargs):
+        raise RuntimeError("reached session setup")
+
+    monkeypatch.setattr(ReActAgent, "_get_or_create_session", reach)
+    agent = ReActAgent.__new__(ReActAgent)
+    agent.enable_memory = True
+
+    # 缺省沿用 Agent 的开关：用户隔离模式缺身份在记忆解析处拒绝。
+    with pytest.raises(ValueError, match="user-scoped"):
+        await anext(ReActAgent.analyze.__wrapped__(agent, user_query="hello", manual_mode="assistant"))
+    # 本次运行关闭长期记忆：越过记忆解析继续执行。
+    with pytest.raises(RuntimeError, match="reached session setup"):
+        await anext(ReActAgent.analyze.__wrapped__(
+            agent, user_query="hello", manual_mode="assistant", long_term_memory=False))

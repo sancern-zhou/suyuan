@@ -122,6 +122,7 @@ class UpdateTaskRequest(BaseModel):
     tags: Optional[List[str]] = None
     workspace_entry: Optional[WorkspaceEntry] = None
     history_learning: Optional[HistoryLearningConfig] = None
+    long_term_memory: Optional[bool] = None
 
 
 class TaskResponse(BaseModel):

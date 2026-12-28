@@ -624,6 +624,7 @@ class ScheduledTaskExecutor:
                 knowledge_base_ids=knowledge_base_ids,
                 extra_tool_names=extra_tool_names or [],
                 runtime_metadata=metadata,
+                long_term_memory=getattr(task, "long_term_memory", True),
                 **assistant_context,
             ):
                 event_type = event.get("type")
