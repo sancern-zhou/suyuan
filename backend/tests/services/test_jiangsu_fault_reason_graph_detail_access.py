@@ -12,6 +12,7 @@ import pytest
 from app.scheduled_tasks.models.execution import ExecutionStatus
 from app.services.jiangsu_fault_reason_graph import detail_access
 from app.services.jiangsu_smart_event import SMART_EVENT_EVENT_TYPE, SMART_EVENT_TASK_ID, JiangsuSmartEventService
+from app.tools.utility.read_file_tool import ReadFileTool
 from app.utils import path_config
 
 EVENT_ID = "alarm:9"
@@ -60,6 +61,9 @@ def guarded(tmp_path, monkeypatch):
                                 trigger_type="event", event_attributes=_attrs(sha))
     monkeypatch.setattr("app.scheduled_tasks.get_scheduled_task_service",
                         lambda: SimpleNamespace(get_execution=lambda _: execution))
+    # 评审 12.3：护栏每次读取都复核当前配置里的详情开关；夹具默认把它打开（合法组合：影子 + 详情文件）。
+    service.save_config({"fault_reason_graph_shadow_enabled": True, "fault_reason_graph_asset": "synthetic_pm_high.json",
+                         "fault_reason_graph_detail_file_enabled": True})
     path_config.register_read_guard(path_config.get_data_registry() / detail_access.DETAIL_DIRNAME,
                                     detail_access.detail_read_guard)
     context = SimpleNamespace(session_id="session:9", scheduled_task_context={
@@ -67,8 +71,66 @@ def guarded(tmp_path, monkeypatch):
     return tmp_path, detail_path, context
 
 
+def _raw_config(**overrides):
+    """绕过 save_config 直接落盘：模拟缺项、非布尔值等保存校验拦不住的配置形态。"""
+    service = JiangsuSmartEventService()
+    cfg = {key: value for key, value in service.load_config().items()
+           if key != "fault_reason_graph_detail_file_enabled"}
+    cfg.update(overrides)
+    service.config_path.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+
+
 def _readable(path, tmp_path):
     return path_config.is_agent_readable_path(path, roots=[tmp_path])
+
+
+def _read_under(path, tmp_path, context):
+    token = path_config.set_current_execution_context(context)
+    try:
+        return _readable(path, tmp_path)
+    finally:
+        path_config.reset_current_execution_context(token)
+
+
+@pytest.mark.parametrize("state, readable", [
+    ("on", True), ("off", False), ("missing", False), ("truthy_string", False), ("read_failure", False),
+])
+def test_detail_switch_gates_every_read_of_the_same_registered_snapshot(guarded, monkeypatch, state, readable):
+    """评审 12.3：同一已登记快照、同一执行上下文，开关开启且授权才可读；关闭、缺项、非布尔真值、读取失败一律拒绝。"""
+    tmp_path, detail_path, context = guarded
+    service = JiangsuSmartEventService()
+    if state == "off":
+        service.save_config({"fault_reason_graph_detail_file_enabled": False})
+    elif state == "missing":
+        _raw_config()
+    elif state == "truthy_string":
+        _raw_config(fault_reason_graph_detail_file_enabled="true")
+    # 守卫拿到的是同一个服务实例：下面数的是守卫自己读配置的次数
+    monkeypatch.setattr("app.tools.jiangsu.fault_reason_paths._smart_event_service", lambda: service)
+    calls = []
+    real = JiangsuSmartEventService.load_config
+
+    def counting(self):
+        calls.append(1)
+        return real(self)
+
+    monkeypatch.setattr(JiangsuSmartEventService, "load_config", counting)
+    if state == "read_failure":
+        def locked(self):
+            raise OSError("config locked")
+        monkeypatch.setattr(JiangsuSmartEventService, "load_config", locked)
+    # 开关关闭后读取立即停止：连通用 read_file 入口与路径授权谓词都拒绝
+    assert _read_under(detail_path, tmp_path, context) is readable
+    if state != "read_failure":
+        assert len(calls) == 1           # 同一次校验只用一份配置
+    tool = ReadFileTool()
+    tool.allowed_dirs = [tmp_path]
+    token = path_config.set_current_execution_context(context)
+    try:
+        resolved = tool._resolve_path(str(detail_path))
+    finally:
+        path_config.reset_current_execution_context(token)
+    assert (resolved is not None) is readable
 
 
 def test_current_round_detail_file_is_readable_with_running_context(guarded):
@@ -151,3 +213,44 @@ def test_read_file_generic_entry_enforces_the_guard(guarded):
         assert resolved is not None and resolved.resolve() == detail_path.resolve()
     finally:
         path_config.reset_current_execution_context(token)
+
+
+@pytest.mark.asyncio
+async def test_execute_python_declared_input_goes_through_the_same_guard(guarded, monkeypatch):
+    """评审 12.3：execute_python 的声明输入与代码里的字面量直读走同一护栏（真实执行，不替换工具）。
+    无执行上下文读不到；上下文正确且开关开启才读到；开关关闭后同一上下文的读取立即被拒。"""
+    from app.tools.utility.execute_python_tool import ExecutePythonTool
+
+    tmp_path, detail_path, context = guarded
+    monkeypatch.setattr("app.tools.utility.execute_python_tool.agent_declared_input_roots", lambda: [tmp_path])
+    tool = ExecutePythonTool()
+    session = SimpleNamespace(
+        data_manager=SimpleNamespace(memory=SimpleNamespace(session=SimpleNamespace(data_dir=tmp_path / "session"))),
+        available_file_paths=[], authorized_input_paths=[])
+    code = f"print('READ', open(input_files[0]).read())"
+
+    async def run(ctx):
+        token = path_config.set_current_execution_context(ctx)
+        try:
+            return await tool.execute(context=session, input_files=[str(detail_path)], code=code)
+        finally:
+            path_config.reset_current_execution_context(token)
+
+    denied = await run(SimpleNamespace(session_id="session:OTHER", scheduled_task_context=None))
+    assert denied["success"] is False and denied["error_code"] == "INVALID_INPUT_FILES"
+    assert "受保护" in denied["error"]
+    allowed = await run(context)
+    assert allowed["success"] is True, allowed
+    assert "READ" in allowed["data"]["output"]
+    # 代码里不声明、直接字面量打开同一个文件：同样过护栏
+    literal = f"print('READ', open({str(detail_path)!r}).read())"
+    token = path_config.set_current_execution_context(SimpleNamespace(session_id="session:OTHER", scheduled_task_context=None))
+    try:
+        blocked = await tool.execute(context=session, input_files=[], code=literal)
+    finally:
+        path_config.reset_current_execution_context(token)
+    assert blocked["success"] is False and "受保护" in blocked["error"]
+    # 关闭详情开关：同一上下文的声明读取立即被拒
+    JiangsuSmartEventService().save_config({"fault_reason_graph_detail_file_enabled": False})
+    off = await run(context)
+    assert off["success"] is False and "受保护" in off["error"]
