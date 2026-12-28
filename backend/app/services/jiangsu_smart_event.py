@@ -282,6 +282,26 @@ def _normalize_event_status(event: dict[str, Any]) -> None:
         event["event_status"] = _judged_status(event) if event.get("ai_event_type") else "未研判"
 
 
+def _apply_review_states(events: list[dict[str, Any]], reviews: dict[str, Any]) -> None:
+    """加载期归一化：补时间、收口状态，再按审核记录定归档/反馈/复核。"""
+    for event in events:
+        _normalize_event_times(event)
+        _normalize_event_status(event)
+        if not event.get("review_id"):
+            continue
+        review = reviews.get(event["review_id"])
+        if review is None:
+            raise ValueError("event_review_record_missing")
+        if _is_archived(event) or review["status"] == "archived":
+            event["archived"] = True
+            event["event_status"] = "已归档"
+        elif review["status"] == "in_disposal":
+            if event.get("event_status") != "已反馈":
+                event["event_status"] = "待反馈"
+        elif review["status"] == "rejected":
+            event["event_status"] = "待复核"
+
+
 def _first(record: dict[str, Any], *keys: str) -> Any:
     for key in keys:
         value = record.get(key)
@@ -623,24 +643,10 @@ class JiangsuSmartEventService:
     @staticmethod
     def _with_review_states(store):
         from app.services.task_review import load_reviews
-        review_ids = [event["review_id"] for event in store.get("events", []) if event.get("review_id")]
+        events = store.get("events", [])
+        review_ids = [event["review_id"] for event in events if event.get("review_id")]
         reviews = load_reviews(dict.fromkeys(review_ids))
-        for event in store.get("events", []):
-            _normalize_event_times(event)
-            _normalize_event_status(event)
-            if not event.get("review_id"):
-                continue
-            review = reviews.get(event["review_id"])
-            if review is None:
-                raise ValueError("event_review_record_missing")
-            if _is_archived(event) or review["status"] == "archived":
-                event["archived"] = True
-                event["event_status"] = "已归档"
-            elif review["status"] == "in_disposal":
-                if event.get("event_status") != "已反馈":
-                    event["event_status"] = "待反馈"
-            elif review["status"] == "rejected":
-                event["event_status"] = "待复核"
+        _apply_review_states(events, reviews)
         return store
 
     @staticmethod
@@ -709,8 +715,11 @@ class JiangsuSmartEventService:
             from app.db.sync_bridge import run_db
             from app.services.jiangsu_smart_event_db import load_store_async
 
-            store = run_db(load_store_async(event_ids=event_ids))
-            return self._with_review_states(store)
+            store = self._with_review_states(run_db(load_store_async(event_ids=event_ids)))
+            # 保存时事件按快照比对（见 save_store_async）：基线取调用方拿到的加载态，
+            # 加载期归一化本身不算改动。文件模式的基线是磁盘清单，留给三方合并用，不动。
+            store.base["events"] = deepcopy(store["events"])
+            return store
         manifest = self.packages.read_manifest()
         if manifest.get("schema_version") == EVENT_STORE_SCHEMA:
             return self._with_review_states(self.packages.load(event_ids=event_ids))
@@ -3026,13 +3035,14 @@ class JiangsuSmartEventService:
                     None,
                 )
             if task is None:
-                if self._bucket_judged(event):
-                    # 重新研判：不在之前的会话继续，上一轮结论由新一轮完成后替换。
-                    stamp = datetime.now().astimezone().isoformat()
-                    for item in cards:
-                        if item.get("status") in {"待执行", "待调度"}:
-                            item["status"] = "已取消"
-                            item["updated_at"] = stamp
+                stamp = datetime.now().astimezone().isoformat()
+                for item in cards:
+                    if item.get("status") in {"待执行", "待调度"}:
+                        item["status"] = "已取消"
+                        item["updated_at"] = stamp
+                # 开一轮全新会话，不在之前的结果上续跑；已有结论时由新一轮完成后替换。
+                # 未研判的事件也可能只剩「已完成」或重试用尽的卡（如研判结论回写丢失），
+                # 人工点击同样要能重判。
                 task = self._create_ai_task(event, actor=actor, reason="manual_rerun")
                 task["rerun_of_task_id"] = cards[-1].get("task_id") if cards else None
                 store.setdefault("tasks", []).append(task)

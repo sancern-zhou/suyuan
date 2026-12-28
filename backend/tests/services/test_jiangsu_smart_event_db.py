@@ -166,3 +166,111 @@ async def test_save_store_leaves_unchanged_cards_to_concurrent_writers(tmp_path,
     statements.clear()
     await jiangsu_smart_event_db.save_store_async({"events": [], "tasks": [card("task:a", "待执行")]})
     assert written_cards() == ["task:a"]
+
+
+@pytest.mark.asyncio
+async def test_save_store_leaves_unchanged_events_to_concurrent_writers(tmp_path, monkeypatch):
+    """整库快照保存时不回写没动过的事件：别的写入方刚落库的研判结论不能被旧快照换回去。
+
+    2026-12-28 实例：研判结论回写后，同一分钟在跑的回扫用它加载时的旧快照保存，
+    事件被整表覆盖回「未研判」，而卡片已是「已完成」。
+    """
+    from copy import deepcopy
+    from app.db.models.jiangsu_smart_event_db import SmartEventDB, SmartEventTaskDB
+    from app.services.jiangsu_smart_event_store import StoreSnapshot
+
+    monkeypatch.setattr("app.services.jiangsu_smart_event_db.get_data_registry", lambda: tmp_path)
+    statements = []
+
+    class Session:
+        def begin(self):
+            return self
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def execute(self, stmt):
+            statements.append(stmt)
+            return self
+
+        def all(self):
+            return []
+
+    monkeypatch.setattr("app.db.sync_bridge.bridge_session", Session)
+    monkeypatch.setattr("app.services.jiangsu_smart_event_db._packages",
+                        lambda: type("Packages", (), {"write_evidence_only": staticmethod(lambda event: None)})())
+
+    def event():
+        return {"event_id": "ev", "event_status": "未研判", "updated_at": "2026-12-28T14:01:23+08:00"}
+
+    def card(status):
+        return {"task_id": "task:a", "event_id": "ev", "task_type": "ai_judgment", "status": status,
+                "created_at": "2026-12-28T14:04:17+08:00", "updated_at": "2026-12-28T14:04:17+08:00"}
+
+    def written(table, key):
+        return [value for stmt in statements if getattr(getattr(stmt, "table", None), "name", "") == table
+                for name, value in sorted(stmt.compile().params.items()) if name.startswith(key + "_")]
+
+    snapshot = {"events": [event()], "tasks": [card("待执行")]}
+
+    # 回扫只改了卡；加载后研判回写已把事件更新（库里不再是快照里的样子）。
+    store = StoreSnapshot(deepcopy(snapshot), deepcopy(snapshot))
+    store["tasks"][0]["status"] = "执行中"
+    await jiangsu_smart_event_db.save_store_async(store)
+    assert written(SmartEventDB.__tablename__, "event_id") == []
+    assert written(SmartEventTaskDB.__tablename__, "task_id") == ["task:a"]
+
+    # 调用方改过的事件照常写入。
+    statements.clear()
+    store = StoreSnapshot(deepcopy(snapshot), deepcopy(snapshot))
+    store["events"][0]["event_status"] = "待复核"
+    await jiangsu_smart_event_db.save_store_async(store)
+    assert written(SmartEventDB.__tablename__, "event_id") == ["ev"]
+
+    # 没有快照的调用方保持整表写入。
+    statements.clear()
+    await jiangsu_smart_event_db.save_store_async({"events": [event()], "tasks": []})
+    assert written(SmartEventDB.__tablename__, "event_id") == ["ev"]
+
+
+def test_db_load_takes_normalized_events_as_snapshot_baseline(monkeypatch, tmp_path):
+    """库模式：加载期补的状态、改写的时间不算调用方的改动，基线就是调用方拿到的加载态。
+
+    2026-12-28 实例：带审核记录的事件每次加载都被归一化，与未归一化的基线比总是「有改动」，
+    每次保存都整表回写，研判结论被同一分钟在跑的回扫换回「未研判」。
+    """
+    from copy import deepcopy
+
+    from app.services import jiangsu_smart_event as module
+    from app.services.jiangsu_smart_event_store import StoreSnapshot
+
+    raw = {"event_id": "ev", "review_id": "review:1", "event_status": "待复核",
+           "event_start_time": "2026-12-28T14:00:00+08:00",
+           "clue_tags": [{"tag_category": "运维", "tag_start_time": "2026-12-28T13:50:00+08:00"}]}
+
+    async def fake_load(event_ids=None):
+        value = {"events": [deepcopy(raw)], "tasks": []}
+        return StoreSnapshot(value, deepcopy(value))
+
+    monkeypatch.setattr("app.services.task_review.load_reviews",
+                        lambda ids: {"review:1": {"status": "in_disposal"}})
+    monkeypatch.setattr("app.services.jiangsu_smart_event_db.load_store_async", fake_load)
+    monkeypatch.setattr(module.JiangsuSmartEventService, "_db_mode", lambda self: True)
+    service = module.JiangsuSmartEventService(data_root=tmp_path)
+
+    store = service._load_store()
+    assert store["events"][0]["event_status"] == "待反馈"
+    assert store["events"][0]["event_start_time"] == "2026-12-28T13:50:00"
+    assert store.base["events"] == store["events"]
+    assert store.base["events"][0] is not store["events"][0]
+
+    # 文件模式的基线是磁盘清单，留给保存时的三方合并用，加载期归一化不碰它。
+    monkeypatch.setattr(module.JiangsuSmartEventService, "_db_mode", lambda self: False)
+    event = {"event_id": "ev", "review_id": "review:1", "event_status": "待复核"}
+    plain = StoreSnapshot({"events": [deepcopy(event)]}, {"events": [deepcopy(event)]})
+    module.JiangsuSmartEventService._with_review_states(plain)
+    assert plain["events"][0]["event_status"] == "待反馈"
+    assert plain.base["events"] == [event]

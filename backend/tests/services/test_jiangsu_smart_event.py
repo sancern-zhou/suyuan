@@ -1205,6 +1205,40 @@ async def test_manual_rerun_starts_fresh_conversation_and_cancels_stale_cards(tm
     assert event["judgment_history"][0]["final_response"] == "第一轮结论。"
 
 
+@pytest.mark.asyncio
+async def test_manual_rerun_on_unjudged_event_without_pending_card_starts_new_round(tmp_path, monkeypatch):
+    """未研判的事件只剩「已完成」的卡时，人工重判同样开新一轮。
+
+    2026-12-28 实例：研判结论回写被回扫覆盖，卡片「已完成」而事件「未研判」，
+    人工重判既找不到可复用的卡也不新建，直接报错。
+    """
+    scheduled = CapturingScheduledTaskService()
+    monkeypatch.setattr("app.scheduled_tasks.get_scheduled_task_service", lambda: scheduled)
+    tool = SameDayAlarmsTool(rows=[
+        {"id": 1, "code": "A", "stationName": "示例站", "alarmtime": "2026-09-09 08:00:00", "content": "UPS 电源报警"},
+    ])
+    service = JiangsuSmartEventService(tool, data_root=tmp_path, evidence_fetcher=FakeEvidenceFetcher())
+    await service.sync_alarm_events(
+        start_time="2026-09-09T00:00:00+08:00", end_time="2026-09-09T23:59:59+08:00", dispatch_ai=False
+    )
+    first_card = service.list_tasks()[0]
+    store = service._load_store()
+    for card in store["tasks"]:
+        card["status"] = "已完成"
+    service._save_store(store)
+    assert service._load_store()["events"][0]["event_status"] == "未研判"
+
+    result = await service.run_ai_judgment("alarm:1")
+
+    cards = {card["task_id"]: card for card in service._load_store()["tasks"]}
+    fresh = cards[result["task"]["task_id"]]
+    assert fresh["task_id"] != first_card["task_id"]
+    assert fresh["rerun_of_task_id"] == first_card["task_id"]
+    assert "continuity" not in fresh
+    assert cards[first_card["task_id"]]["status"] == "已完成"
+    assert scheduled.events[-1][0].attributes["smart_event_task_id"] == fresh["task_id"]
+
+
 
 
 def test_smart_event_task_disables_execution_history():

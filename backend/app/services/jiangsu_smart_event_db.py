@@ -177,6 +177,10 @@ async def save_store_async(store) -> dict:
                    if isinstance(item, dict)}
     base_tasks = {str(item.get("task_id")): item for item in (base or {}).get("tasks", [])
                   if isinstance(item, dict)}
+    # 事件与卡片同语义：只写与加载快照不同的事件。基线是调用方加载时拿到的值（库模式在
+    # _load_store 里做过加载期归一化后拷贝），这里比对出的差异只来自调用方的改动。
+    pending_events = events if base is None else [
+        item for item in events if base_events.get(str(item["event_id"])) != item]
 
     async with bridge_session() as session:
         async with session.begin():
@@ -184,8 +188,9 @@ async def save_store_async(store) -> dict:
                 text(f"SELECT pg_advisory_xact_lock(hashtext('{ADVISORY_LOCK_KEY}'))"))
             if base is not None:
                 proposed_ids = {str(item["event_id"]) for item in events}
-                check_ids = [eid for eid, item in base_events.items()
-                             if eid in proposed_ids and item != next(e for e in events if str(e["event_id"]) == eid)]
+                # 本次改动过的既有事件：库里的 updated_at 已不是加载时的值，说明别的写入方更新过。
+                check_ids = [str(item["event_id"]) for item in pending_events
+                             if str(item["event_id"]) in base_events]
                 if check_ids:
                     current = {row[0]: row[1] for row in (await session.execute(
                         select(SmartEventDB.event_id, SmartEventDB.updated_at)
@@ -195,13 +200,13 @@ async def save_store_async(store) -> dict:
                             continue
                         if _parse_db_datetime(base_events[eid].get("updated_at")) != current[eid]:
                             raise EventStoreConflict(f"concurrent_smart_event_update:{eid}")
-                for eid in set(base_events) - {str(item["event_id"]) for item in events}:
+                for eid in set(base_events) - proposed_ids:
                     await session.execute(delete(SmartEventDB).where(SmartEventDB.event_id == eid))
                 for tid in set(base_tasks) - {str(item["task_id"]) for item in tasks}:
                     await session.execute(delete(SmartEventTaskDB).where(SmartEventTaskDB.task_id == tid))
 
-            with_evidence = [item for item in events if "evidence" in item]
-            without_evidence = [item for item in events if "evidence" not in item]
+            with_evidence = [item for item in pending_events if "evidence" in item]
+            without_evidence = [item for item in pending_events if "evidence" not in item]
             for group, include in ((with_evidence, True), (without_evidence, False)):
                 for chunk_start in range(0, len(group), 100):
                     chunk = [_event_row_values(item, include_evidence=include)
@@ -217,7 +222,8 @@ async def save_store_async(store) -> dict:
                     await session.execute(stmt)
             # 未改动的卡不回写（与文件模式同语义）：整表覆盖会把别的写入方刚落库的状态换回本次
             # 加载时的旧快照。2026-12-27 人工重判的卡在执行中被每分钟回扫回写成「待执行」，提交全部被拒。
-            # 事件在加载后会补审核状态，无法与快照比对，仍整表写入并靠 updated_at 冲突检查兜底。
+            # 2026-12-28 事件侧出过同一竞态：研判结论回写后被同一分钟在跑的回扫换回「未研判」，
+            # 而冲突检查只覆盖本次改动的事件，拦不住这种回写，所以事件也按快照比对。
             pending_tasks = tasks if base is None else [
                 item for item in tasks if base_tasks.get(str(item["task_id"])) != item]
             for chunk_start in range(0, len(pending_tasks), 200):
