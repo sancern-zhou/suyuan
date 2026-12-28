@@ -1,0 +1,29 @@
+{
+  "version": "phenomenon-map-0.1.0",
+  "status": "draft",
+  "rules": [
+    {
+      "rule": "监测数据实时报警",
+      "call_type": "RealTimeAlarm",
+      "factors": ["PM10", "PM2.5"],
+      "phenomenon": "phenomenon.pm.high",
+      "note": "实时报警对六项因子都会发，只有颗粒物因子对应「颗粒物高值」。该规则不带结构化因子字段，因子未知时现象未定；气态因子未登记现象。"
+    },
+    {
+      "rule": "断数报警",
+      "call_type": "BreakNumber",
+      "phenomenon": "phenomenon.data.offline"
+    },
+    {
+      "rule": "质控不合格",
+      "call_type": "QcFailure",
+      "phenomenon": null,
+      "note": "质控不合格覆盖多种检查类型，要按 qcType 细分后才能映射到具体现象（如跨度不合格）；细分前不参与。"
+    },
+    {
+      "rule": "偏差报警",
+      "phenomenon": null,
+      "note": "偏差告警只作旁证，不建事件、不推送，不是诊断现象。"
+    }
+  ]
+}

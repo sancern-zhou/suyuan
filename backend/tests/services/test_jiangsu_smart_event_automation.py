@@ -1,3 +1,4 @@
+import json
 from copy import deepcopy
 from datetime import datetime, timedelta
 from types import SimpleNamespace
@@ -1095,3 +1096,287 @@ def test_alarm_push_flag_and_old_config(setup):
     assert cfg["alarm_push_start"]
     with pytest.raises(ValueError):
         service.save_config({"alarm_push_enabled": "yes"})
+
+
+# ---------- 诊断图谱阶段 B：影子预检索只记录、不注入 ----------
+
+def _frozen(service, sent):
+    from app.services.jiangsu_smart_event_store import read_dispatch
+    return read_dispatch(service.packages.root, sent.event_id, sent.attributes)
+
+
+def _assert_model_side_untouched(sent):
+    assert 'diagnostic_guidance' not in sent.payload
+    assert not any('guidance' in key or 'fault_reason' in key for key in sent.attributes)
+
+
+@pytest.mark.asyncio
+async def test_shadow_guidance_is_off_by_default_and_leaves_the_dispatch_unchanged(setup, monkeypatch):
+    from app.services.jiangsu_fault_reason_graph import shadow
+
+    service, _, scheduler = setup
+    await seed(service, [(1, 'A')])
+
+    def boom(*args, **kwargs):
+        raise AssertionError('开关关闭时不应执行影子预检索')
+
+    monkeypatch.setattr(shadow, 'run_shadow_sync', boom)
+    assert service.load_config()['fault_reason_graph_shadow_enabled'] is False
+    await JiangsuSmartEventAutomation(service).dispatch_queue(now=datetime.now().astimezone())
+    sent = scheduler.events[0]
+    _assert_model_side_untouched(sent)
+    frozen = _frozen(service, sent)
+    assert set(frozen['payload']) == {'smart_event', 'evidence_package_path', 'evidence_entry_path', 'continuity_context'}
+    assert not (service.data_root / 'jiangsu_smart_events' / 'shadow_guidance').exists()
+
+
+@pytest.mark.asyncio
+async def test_shadow_guidance_only_goes_into_the_dispatch_snapshot(setup):
+    """开关开启：模型请求（payload 与属性）原样，影子结果只在快照的独立块和影子目录里。"""
+    service, _, scheduler = setup
+    await seed(service, [(1, 'A')])
+    service.save_config({'fault_reason_graph_shadow_enabled': True,
+                         'fault_reason_graph_asset': 'synthetic_pm_high.json',
+                         'fault_reason_graph_shadow_allow_unreleased': True})
+    assert (await JiangsuSmartEventAutomation(service).dispatch_queue(
+        now=datetime.now().astimezone()))['dispatched'] == 1
+    sent = scheduler.events[0]
+    _assert_model_side_untouched(sent)
+    frozen = _frozen(service, sent)
+    guidance = frozen['payload']['diagnostic_guidance']
+    assert guidance['mode'] == 'shadow' and guidance['error'] is None
+    assert guidance['event_id'] == sent.event_id
+    assert guidance['task_id'] == frozen['card']['task_id']
+    assert guidance['dispatch_token'] == frozen['card']['dispatch_token']
+    # 合成样例是未发布的草稿：记录里明示，不能被当成已发布知识
+    assert guidance['asset']['released'] is False and guidance['asset']['synthetic_edges'] > 0
+    # 测试种子用的规则「仪器报警」没有登记现象：显式空结果，不是失败，也不编造候选
+    assert guidance['retrieval']['status'] == 'empty' and guidance['retrieval']['paths'] == []
+    assert [note['status'] for note in guidance['grouping']['notes']] == ['unmapped']
+    files = list((service.data_root / 'jiangsu_smart_events' / 'shadow_guidance').glob('*/*.json'))
+    assert len(files) == 1 and json.loads(files[0].read_text(encoding='utf-8'))['event_id'] == sent.event_id
+
+
+@pytest.mark.asyncio
+async def test_shadow_records_a_full_hit_from_the_dispatch_hook(setup):
+    """平台给了结构化因子的实时报警：从派发钩子一路到命中路径，全部只落在快照与影子目录。"""
+    from app.services.jiangsu_smart_event_store import read_dispatch
+
+    service, _, scheduler = setup
+    store = service._load_store()
+    state = store.setdefault('automation', {})
+    state.update({'ai_auto_start_at': '2026-09-10T07:00:00+08:00', 'ai_auto_task_enabled': True,
+                  'ai_auto_boot_id': _PROCESS_BOOT_ID})
+    service._save_store(store)
+    store, *_ = service._upsert_events([normalize_alarm_event({
+        'id': 7, 'code': 'A', 'alarmtime': '2026-09-10 08:00:00', 'ddRuleType': '监测数据实时报警',
+        'callType': 'RealTimeAlarm', 'pollutant': 'PM10'})])
+    await service._collect_event_evidence(store, store['events'])
+    service.save_config({'fault_reason_graph_shadow_enabled': True,
+                         'fault_reason_graph_asset': 'synthetic_pm_high.json',
+                         'fault_reason_graph_shadow_allow_unreleased': True})
+    assert (await JiangsuSmartEventAutomation(service).dispatch_queue(
+        now=datetime.now().astimezone()))['dispatched'] == 1
+    sent = scheduler.events[0]
+    _assert_model_side_untouched(sent)
+    frozen = read_dispatch(service.packages.root, sent.event_id, sent.attributes)
+    guidance = frozen['payload']['diagnostic_guidance']
+    (group,) = guidance['grouping']['groups']
+    assert group['phenomena'] == ['phenomenon.pm.high'] and group['factor'] == 'PM10' and group['scope'] == 'single_factor'
+    # 原线索引用就是快照白名单里的线索 ID，评审时可以逐条对回
+    assert set(group['refs']) <= set(frozen['card']['input_clue_ids'])
+    assert guidance['retrieval']['status'] == 'success' and guidance['retrieval']['path_count'] == 3
+    assert sorted(path['cause_id'] for path in guidance['retrieval']['paths']) == [
+        'cause.env_change', 'cause.instrument.or_transport', 'cause.sampling.foreign']
+    assert guidance['retrieval']['paths'][0]['group_refs'] == group['refs']
+    assert guidance['summary'].startswith('待核假设，不能作证：') and guidance['budget']['class'] == 'single'
+    assert guidance['budget']['summary_chars'] == len(guidance['summary']) and guidance['budget']['truncated'] is False
+    assert guidance['timing']['total_ms'] >= 0 and guidance['asset']['released'] is False
+    files = list((service.data_root / 'jiangsu_smart_events' / 'shadow_guidance').glob('*/*.json'))
+    assert len(files) == 1 and json.loads(files[0].read_text(encoding='utf-8'))['retrieval'] == guidance['retrieval']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('breaks', ['asset', 'write', 'runner'])
+async def test_shadow_failures_are_recorded_and_never_block_dispatch(setup, monkeypatch, breaks):
+    from app.services.jiangsu_fault_reason_graph import shadow
+
+    service, _, scheduler = setup
+    await seed(service, [(1, 'A')])
+    settings = {'fault_reason_graph_shadow_enabled': True, 'fault_reason_graph_shadow_allow_unreleased': True}
+    if breaks == 'asset':
+        settings['fault_reason_graph_asset'] = 'missing_asset.json'   # 资产不存在
+    else:
+        settings['fault_reason_graph_asset'] = 'synthetic_pm_high.json'
+    service.save_config(settings)
+    if breaks == 'write':
+        monkeypatch.setattr(shadow, 'write_record', lambda root, record: (_ for _ in ()).throw(OSError('disk full')))
+    if breaks == 'runner':
+        async def boom(*args, **kwargs):
+            raise RuntimeError('影子内部错误')
+        monkeypatch.setattr(shadow, 'run_shadow', boom)
+    assert (await JiangsuSmartEventAutomation(service).dispatch_queue(
+        now=datetime.now().astimezone()))['dispatched'] == 1
+    assert service.list_tasks()[0]['status'] == '执行中'
+    sent = scheduler.events[0]
+    _assert_model_side_untouched(sent)
+    frozen = _frozen(service, sent)
+    if breaks == 'runner':
+        # 影子整体失败：没有块，派发与关闭时完全一样
+        assert 'diagnostic_guidance' not in frozen['payload']
+    elif breaks == 'write':
+        # 检索算出来了但写不下影子文件：块照常进快照，写盘错误单独记下
+        guidance = frozen['payload']['diagnostic_guidance']
+        assert guidance['retrieval']['status'] in {'empty', 'success'} and guidance['error'] is None
+        assert guidance['write_error'].startswith('OSError')
+        assert not (service.data_root / 'jiangsu_smart_events' / 'shadow_guidance').exists()
+    else:
+        guidance = frozen['payload']['diagnostic_guidance']
+        assert guidance['retrieval']['status'] == 'failed' and guidance['retrieval']['paths'] == []
+        assert guidance['error'] and guidance['summary'] == '' and guidance['budget'] is None
+        assert '知识资产不存在' in guidance['error']['message']
+
+
+def test_shadow_settings_are_validated_on_save(setup):
+    service, _, _ = setup
+    config = service.load_config()
+    assert config['fault_reason_graph_shadow_enabled'] is False and config['fault_reason_graph_asset'] == ''
+    assert config['fault_reason_graph_shadow_allow_unreleased'] is False
+    for bad in ({'fault_reason_graph_shadow_enabled': 'true'},
+                {'fault_reason_graph_asset': '../synthetic_pm_high.json'},
+                {'fault_reason_graph_asset': 'C:/kg.json'},
+                {'fault_reason_graph_shadow_allow_unreleased': True}):
+        with pytest.raises(ValueError):
+            service.save_config(bad)
+    saved = service.save_config({'fault_reason_graph_shadow_enabled': True, 'fault_reason_graph_asset': 'synthetic_pm_high.json',
+                                 'fault_reason_graph_shadow_allow_unreleased': True})
+    assert saved['fault_reason_graph_asset'] == 'synthetic_pm_high.json'
+    assert service.load_config()['fault_reason_graph_shadow_enabled'] is True
+
+# ---------- 诊断图谱阶段 C：直接注入、详细文件、查询工具 ----------
+
+_PM10_SETTINGS = {'fault_reason_graph_shadow_enabled': True,
+                  'fault_reason_graph_asset': 'synthetic_pm_high.json',
+                  'fault_reason_graph_shadow_allow_unreleased': True}
+
+
+def _auto_enable(service):
+    store = service._load_store()
+    store.setdefault('automation', {}).update({
+        'ai_auto_start_at': '2026-09-10T07:00:00+08:00', 'ai_auto_task_enabled': True,
+        'ai_auto_boot_id': _PROCESS_BOOT_ID})
+    service._save_store(store)
+
+
+def _seed_realtime_pm10(service):
+    """平台给了结构化因子的实时报警：图谱有一条命中路径，能产出区块与详细文件。"""
+    _auto_enable(service)
+    store, *_ = service._upsert_events([normalize_alarm_event({
+        'id': 7, 'code': 'A', 'alarmtime': '2026-09-10 08:00:00', 'ddRuleType': '监测数据实时报警',
+        'callType': 'RealTimeAlarm', 'pollutant': 'PM10'})])
+    return service._collect_event_evidence(store, store['events'])
+
+
+@pytest.mark.asyncio
+async def test_direct_inject_puts_the_block_into_the_first_request_payload(setup):
+    """C1 开启：区块文本只经 payload 的 trusted_guidance 进首轮请求；记录本身仍只在快照里。"""
+    service, _, scheduler = setup
+    await _seed_realtime_pm10(service)
+    service.save_config({**_PM10_SETTINGS, 'fault_reason_graph_direct_inject_enabled': True})
+    assert (await JiangsuSmartEventAutomation(service).dispatch_queue(
+        now=datetime.now().astimezone()))['dispatched'] == 1
+    sent = scheduler.events[0]
+    frozen = _frozen(service, sent)
+    block = frozen['payload']['diagnostic_guidance']['block']
+    assert sent.payload['trusted_guidance'] == block['text']
+    assert block['fits'] is True and block['degraded'] == [] and block['limit'] == 350
+    assert len(block['included_causes']) == 3 and block['omitted_causes'] == []
+    # 记录本身（含 detail）不进 payload；属性不受影响
+    assert 'diagnostic_guidance' not in sent.payload and 'diagnostic_guidance_path' not in sent.payload
+    assert not any('guidance' in key and key != 'trusted_guidance' for key in sent.payload)
+    _assert_model_side_untouched(sent)
+
+
+@pytest.mark.asyncio
+async def test_detail_file_is_written_and_registered_in_snapshot_and_payload(setup):
+    """C2 开启：命中时按事件和轮次落只读文件，引用进 payload 与冻结快照，注册表内可读。"""
+    from app.utils.path_config import is_agent_readable_path, resolve_agent_path
+
+    service, _, scheduler = setup
+    await _seed_realtime_pm10(service)
+    service.save_config({**_PM10_SETTINGS, 'fault_reason_graph_detail_file_enabled': True})
+    assert (await JiangsuSmartEventAutomation(service).dispatch_queue(
+        now=datetime.now().astimezone()))['dispatched'] == 1
+    sent = scheduler.events[0]
+    entry = sent.payload['diagnostic_guidance_path']
+    path = resolve_agent_path(entry)
+    record = json.loads(path.read_text(encoding='utf-8'))
+    assert record['event_id'] == sent.event_id and record['block']['text']
+    detail_paths = record['detail']['paths']
+    assert sorted(item['cause_id'] for item in detail_paths) == [
+        'cause.env_change', 'cause.instrument.or_transport', 'cause.sampling.foreign']
+    assert all(item['checks'] and item['may_explain_edge_id'] for item in detail_paths)
+    assert any(item['applicability'].startswith('（限PM10、PM2.5') for item in detail_paths)
+    # 与影子记录同内容（本轮固定版本）；快照与 payload 登记同一入口
+    shadow_files = list((service.data_root / 'jiangsu_smart_events' / 'shadow_guidance').glob('*/*.json'))
+    assert json.loads(shadow_files[0].read_text(encoding='utf-8'))['detail'] == record['detail']
+    assert _frozen(service, sent)['payload']['diagnostic_guidance_path'] == entry
+    # 生产环境 data_root 就是数据注册表，注册表内文件天然可读；测试里用服务根目录验证同一成员关系
+    assert is_agent_readable_path(path, roots=[service.data_root])
+    assert 'trusted_guidance' not in sent.payload   # C1 未开
+    # 与证据包互不混入：证据包里没有指引内容
+    package = json.loads(resolve_agent_path(sent.payload['evidence_package_path']).read_text(encoding='utf-8'))
+    assert 'diagnostic_guidance' not in json.dumps(package)
+
+
+@pytest.mark.asyncio
+async def test_detail_file_requires_an_actual_hit(setup):
+    """未命中（规则没登记现象）：不开空文件，不注入空指引。"""
+    service, _, scheduler = setup
+    await seed(service, [(1, 'A')])
+    service.save_config({**_PM10_SETTINGS, 'fault_reason_graph_direct_inject_enabled': True,
+                         'fault_reason_graph_detail_file_enabled': True})
+    assert (await JiangsuSmartEventAutomation(service).dispatch_queue(
+        now=datetime.now().astimezone()))['dispatched'] == 1
+    sent = scheduler.events[0]
+    assert 'trusted_guidance' not in sent.payload and 'diagnostic_guidance_path' not in sent.payload
+    assert not (service.data_root / 'jiangsu_smart_events' / 'diagnostic_guidance').exists()
+
+
+@pytest.mark.asyncio
+async def test_stage_c_failures_never_block_dispatch(setup, monkeypatch):
+    """详细文件写不下：注入照常，入口缺省，派发与原来一样完成。"""
+    from app.services.jiangsu_fault_reason_graph import shadow
+
+    service, _, scheduler = setup
+    await _seed_realtime_pm10(service)
+    service.save_config({**_PM10_SETTINGS, 'fault_reason_graph_direct_inject_enabled': True,
+                         'fault_reason_graph_detail_file_enabled': True})
+    monkeypatch.setattr(shadow, 'write_detail_file',
+                        lambda *args, **kwargs: (_ for _ in ()).throw(OSError('disk full')))
+    assert (await JiangsuSmartEventAutomation(service).dispatch_queue(
+        now=datetime.now().astimezone()))['dispatched'] == 1
+    sent = scheduler.events[0]
+    assert sent.payload['trusted_guidance']
+    assert 'diagnostic_guidance_path' not in sent.payload
+    assert 'diagnostic_guidance_path' not in _frozen(service, sent)['payload']
+
+
+def test_stage_c_settings_are_validated_on_save(setup):
+    service, _, _ = setup
+    config = service.load_config()
+    assert config['fault_reason_graph_direct_inject_enabled'] is False
+    assert config['fault_reason_graph_detail_file_enabled'] is False
+    assert config['fault_reason_graph_query_tool_enabled'] is False
+    for bad in ({'fault_reason_graph_direct_inject_enabled': 'yes'},
+                {'fault_reason_graph_detail_file_enabled': 1},
+                {'fault_reason_graph_query_tool_enabled': 'x'}):
+        with pytest.raises(ValueError):
+            service.save_config(bad)
+    # 注入与详细文件要求先开启影子（预检索是内容来源）；查询工具可独立开启
+    with pytest.raises(ValueError):
+        service.save_config({'fault_reason_graph_direct_inject_enabled': True})
+    with pytest.raises(ValueError):
+        service.save_config({'fault_reason_graph_detail_file_enabled': True})
+    saved = service.save_config({'fault_reason_graph_query_tool_enabled': True})
+    assert saved['fault_reason_graph_query_tool_enabled'] is True

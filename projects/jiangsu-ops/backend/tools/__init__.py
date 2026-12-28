@@ -240,6 +240,14 @@ def register_audit(registry, context):
 
         registry.register(SubmitSmartEventJudgmentTool(), priority=54)
 
+    # 诊断图谱阶段 C3 主动查询（只读）：按当前研判执行展开冻结的获准路径。
+    # 运行时另有 fault_reason_graph_query_tool_enabled 开关；未在 project.yaml 声明前不注册。
+    if is_project_tool_enabled(context, "legacy", "jiangsu_query_fault_reason_paths"):
+        from app.tools.jiangsu.fault_reason_paths import JiangsuQueryFaultReasonPathsTool
+
+        registry.register(JiangsuQueryFaultReasonPathsTool(), priority=54)
+        logger.info("tool_loaded", tool="jiangsu_query_fault_reason_paths")
+
     if any(is_project_tool_enabled(context, "legacy", tool_name) for tool_name in {
         "jiangsu_ops_audit_fetch_dataset",
         "jiangsu_ops_audit_run_rules",

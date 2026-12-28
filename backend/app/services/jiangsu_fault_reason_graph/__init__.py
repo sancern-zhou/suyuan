@@ -1,8 +1,12 @@
-"""江苏智能事件故障诊断知识图谱（阶段 A：离线资产、校验与确定性检索）。
+"""江苏智能事件故障诊断知识图谱。
 
-回答「还应考虑哪些解释，查什么能区分它们」。同一版本、同一组规范化输入返回相同的关系路径；
-工单频率、站点历史次数和模型置信度不参与排序、裁剪或概率估计。本包不做 IO：
-资产由调用方读入后交给 :func:`build_index`，检索只依赖内存索引。
+阶段 A：离线资产、校验与确定性检索。回答「还应考虑哪些解释，查什么能区分它们」。
+同一版本、同一组规范化输入返回相同的关系路径；工单频率、站点历史次数和模型置信度
+不参与排序、裁剪或概率估计。资产由调用方读入后交给 :func:`build_index`，检索只依赖内存索引。
+
+阶段 B：影子预检索。派发前按已登记字段分组并检索一次，只记录、不注入：结果写进派发快照的
+独立块和影子目录，不进 TaskEvent 的 payload 与属性；由 ``fault_reason_graph_shadow_enabled``
+开关控制，默认关闭。见 :mod:`.shadow`。
 
 子模块 ``validate`` / ``retrieve`` / ``model`` 与导出函数不同名，``from pkg import validate``
 拿到的是模块，``validate_graph`` / ``retrieve_guidance`` 才是函数。
@@ -12,6 +16,7 @@
 """
 from __future__ import annotations
 
+from app.services.jiangsu_fault_reason_graph.grouping import ClueNote, Grouping, build_groups
 from app.services.jiangsu_fault_reason_graph.holdout import (
     PLANNED,
     Candidate,
@@ -22,6 +27,13 @@ from app.services.jiangsu_fault_reason_graph.holdout import (
     ValidationTarget,
     excluded_source_ids,
     split,
+)
+from app.services.jiangsu_fault_reason_graph.mapping import (
+    CANONICAL_FACTORS,
+    MappingError,
+    PhenomenonMap,
+    Resolution,
+    normalize_factor,
 )
 from app.services.jiangsu_fault_reason_graph.model import (
     Condition,
@@ -62,26 +74,32 @@ from app.services.jiangsu_fault_reason_graph.validate import (
 )
 
 __all__ = [
+    "CANONICAL_FACTORS",
     "PLANNED",
     "Candidate",
     "ClueGroup",
+    "ClueNote",
     "Condition",
     "Edge",
     "Exclusion",
     "Graph",
     "GraphVersion",
+    "Grouping",
     "Guidance",
     "HoldoutError",
     "Index",
     "IndexReleaseError",
     "Issue",
     "IssueCode",
+    "MappingError",
     "Node",
     "NodeKind",
     "Path",
+    "PhenomenonMap",
     "Purpose",
     "RelationKind",
     "ReleaseStatus",
+    "Resolution",
     "ReviewStatus",
     "SourceKind",
     "SourceRef",
@@ -90,6 +108,7 @@ __all__ = [
     "VALID_ENDPOINTS",
     "ValidationTarget",
     "Verdict",
+    "build_groups",
     "build_index",
     "blocking_issues",
     "edge_from_dict",
@@ -99,6 +118,7 @@ __all__ = [
     "graph_to_dict",
     "match",
     "node_from_dict",
+    "normalize_factor",
     "retrieve_guidance",
     "split",
     "validate_graph",

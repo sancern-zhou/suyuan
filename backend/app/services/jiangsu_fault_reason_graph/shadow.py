@@ -1,0 +1,573 @@
+"""阶段 B 影子预检索：派发前算一次，只记录，不注入。
+
+影子结果写两处——派发快照里的独立块（``diagnostic_guidance``）和影子目录下的一次一文件。
+两者都不进 TaskEvent 的 payload 与属性，模型看不到；关闭开关后派发行为与原来逐字节相同。
+任何失败只记录原因，不拦派发。
+
+资产加载与文件读写都是同步 IO，异步入口统一经 ``asyncio.to_thread``。索引按
+（资产路径、修改时间、大小、是否允许未发布）缓存在进程内：Index 不可变，可跨协程共享。
+影子默认只接受已发布版本；开发期要对草稿或合成样例跑影子，必须显式打开
+``fault_reason_graph_shadow_allow_unreleased``，此时每条记录都带 ``asset.released=false``。
+"""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import threading
+import time
+from collections import Counter
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from app.services.jiangsu_fault_reason_graph.grouping import build_groups
+from app.services.jiangsu_fault_reason_graph.mapping import PhenomenonMap
+from app.services.jiangsu_fault_reason_graph.model import graph_from_dict
+from app.services.jiangsu_fault_reason_graph.retrieve import (
+    Index,
+    IndexReleaseError,
+    Purpose,
+    build_index,
+    retrieve_guidance,
+)
+from app.utils.path_config import PROJECT_ROOT
+
+SHADOW_SCHEMA = "jiangsu_fault_reason_shadow/v1"
+ENABLED_KEY = "fault_reason_graph_shadow_enabled"
+ASSET_KEY = "fault_reason_graph_asset"
+ALLOW_UNRELEASED_KEY = "fault_reason_graph_shadow_allow_unreleased"
+# 阶段 C 的三个交付开关（方案第 5 节）：直接注入首轮请求、每轮详细文件、主动查询工具。
+# 前两者只改派发内容，必须先开启影子（预检索）才有意义；查询工具读已冻结的记录，可独立开启。
+DIRECT_INJECT_KEY = "fault_reason_graph_direct_inject_enabled"
+DETAIL_FILE_KEY = "fault_reason_graph_detail_file_enabled"
+QUERY_TOOL_KEY = "fault_reason_graph_query_tool_enabled"
+GRAPH_DIRNAME = Path("projects") / "jiangsu-ops" / "fault_reason_graph"
+MAPPING_FILE = "phenomenon_map.json"
+SHADOW_DIRNAME = Path("jiangsu_smart_events") / "shadow_guidance"
+DETAIL_DIRNAME = Path("jiangsu_smart_events") / "diagnostic_guidance"
+# 方案 4.1：单异常目标 350、复合事件 600、整个指引区块 800 字符。
+BUDGET = {"single": 350, "compound": 600, "block": 800}
+
+
+class ShadowAssetError(ValueError):
+    """影子资产不可用：路径越界、文件缺失、未通过校验，或未发布而未获允许。"""
+
+
+# ---------- 配置 ----------
+
+@dataclass(frozen=True, slots=True)
+class ShadowSettings:
+    enabled: bool
+    asset: str
+    allow_unreleased: bool
+    direct_inject: bool = False
+    detail_file: bool = False
+    query_tool: bool = False
+
+    @classmethod
+    def from_config(cls, config: dict[str, Any]) -> "ShadowSettings":
+        config = config or {}
+        return cls(
+            enabled=config.get(ENABLED_KEY) is True,
+            asset=str(config.get(ASSET_KEY) or "").strip(),
+            allow_unreleased=config.get(ALLOW_UNRELEASED_KEY) is True,
+            direct_inject=config.get(DIRECT_INJECT_KEY) is True,
+            detail_file=config.get(DETAIL_FILE_KEY) is True,
+            query_tool=config.get(QUERY_TOOL_KEY) is True,
+        )
+
+    def errors(self) -> list[str]:
+        problems: list[str] = []
+        if self.asset:
+            problems.extend(_asset_path_errors(self.asset))
+        if self.allow_unreleased and not self.asset:
+            problems.append(f"{ALLOW_UNRELEASED_KEY} 需要先配置 {ASSET_KEY}")
+        if (self.direct_inject or self.detail_file) and not self.enabled:
+            problems.append(f"{DIRECT_INJECT_KEY} / {DETAIL_FILE_KEY} 需要先开启 {ENABLED_KEY}（预检索是注入内容的来源）")
+        return problems
+
+
+def _asset_path_errors(ref: str) -> list[str]:
+    candidate = Path(ref)
+    if candidate.is_absolute() or candidate.drive or candidate.root or ".." in candidate.parts:
+        return [f"{ASSET_KEY} 必须是知识目录内的相对文件名：{ref!r}"]
+    if candidate.suffix.lower() not in {".json", ".yaml", ".yml"}:
+        return [f"{ASSET_KEY} 只接受 .json / .yaml 文件：{ref!r}"]
+    return []
+
+
+def validate_settings(config: dict[str, Any]) -> None:
+    """保存配置前的类型校验（由 ``save_config`` 调用）。"""
+    for key in (ENABLED_KEY, ALLOW_UNRELEASED_KEY, DIRECT_INJECT_KEY, DETAIL_FILE_KEY, QUERY_TOOL_KEY):
+        value = (config or {}).get(key, False)
+        if not isinstance(value, bool):
+            raise ValueError(f"{key} must be boolean")
+    asset = (config or {}).get(ASSET_KEY, "")
+    if not isinstance(asset, str):
+        raise ValueError(f"{ASSET_KEY} must be a file name string")
+    problems = ShadowSettings.from_config(config).errors()
+    if problems:
+        raise ValueError("；".join(problems))
+
+
+# ---------- 资产加载 ----------
+
+@dataclass(frozen=True, slots=True)
+class LoadedAsset:
+    graph: Any
+    index: Index
+    mapping: PhenomenonMap
+    ref: str
+    released: bool
+    release_notes: tuple[str, ...]     # 未发布的具体原因（允许未发布时才有）
+    mapping_issues: tuple[str, ...]    # 映射到的现象不在知识资产里
+
+
+def asset_path(ref: str, *, project_root: Path = PROJECT_ROOT) -> Path:
+    """资产只能落在项目的知识目录内；不给外部路径留口子。"""
+    problems = _asset_path_errors(ref)
+    if problems:
+        raise ShadowAssetError("；".join(problems))
+    root = (project_root / GRAPH_DIRNAME).resolve()
+    path = (root / ref).resolve()
+    if not path.is_relative_to(root):
+        raise ShadowAssetError(f"知识资产越出项目目录：{ref!r}")
+    return path
+
+
+_CACHE: dict[tuple, LoadedAsset] = {}
+_CACHE_LOCK = threading.Lock()
+
+
+def _stat(path: Path) -> tuple[int, int] | None:
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    return stat.st_mtime_ns, stat.st_size
+
+
+def load_asset(ref: str, *, allow_unreleased: bool, project_root: Path = PROJECT_ROOT) -> LoadedAsset:
+    """同步读取知识资产与映射表并建索引。带进程内缓存，文件没变就不重复解析。"""
+    path = asset_path(ref, project_root=project_root)
+    mapping_file = path.parent / MAPPING_FILE
+    key = (str(path), bool(allow_unreleased), _stat(path), _stat(mapping_file))
+    with _CACHE_LOCK:
+        cached = _CACHE.get(key)
+    if cached is not None:
+        return cached
+    loaded = _load_asset(path, mapping_file, allow_unreleased=allow_unreleased)
+    with _CACHE_LOCK:
+        if len(_CACHE) > 16:
+            _CACHE.clear()
+        _CACHE[key] = loaded
+    return loaded
+
+
+def _load_asset(path: Path, mapping_file: Path, *, allow_unreleased: bool) -> LoadedAsset:
+    import json
+
+    ref = path.name
+    if not path.is_file():
+        raise ShadowAssetError(f"知识资产不存在：{ref}")
+    if not mapping_file.is_file():
+        raise ShadowAssetError(f"映射表不存在：{MAPPING_FILE}")
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        mapping = PhenomenonMap.from_dict(json.loads(mapping_file.read_text(encoding="utf-8")))
+    except (OSError, ValueError) as exc:
+        raise ShadowAssetError(f"知识资产或映射表无法解析：{type(exc).__name__}: {str(exc)[:160]}") from exc
+    try:
+        graph = graph_from_dict(raw)
+    except ValueError as exc:
+        raise ShadowAssetError(f"知识资产内容与声明的内容摘要不一致或结构非法：{str(exc)[:160]}") from exc
+    release_notes: tuple[str, ...] = ()
+    try:
+        index = build_index(graph, purpose=Purpose.PRODUCTION)
+        released = True
+    except IndexReleaseError as exc:
+        if not allow_unreleased:
+            raise ShadowAssetError(f"知识资产未发布，且未允许影子使用未发布版本：{exc}") from exc
+        index = build_index(graph)
+        released = False
+        release_notes = tuple(str(exc).split("：", 1)[-1].split("；"))
+    except ValueError as exc:
+        raise ShadowAssetError(f"知识资产未通过校验：{exc}") from exc
+    return LoadedAsset(graph=graph, index=index, mapping=mapping, ref=ref, released=released,
+                       release_notes=release_notes, mapping_issues=tuple(mapping.check_against(index)))
+
+
+# ---------- 预检索 ----------
+
+def _path_detail(index: "Index", rendered_paths: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """命中路径的可读明细：候选名、适用限制、检查、支持与削弱条件。只重排已渲染内容。"""
+    from app.services.jiangsu_fault_reason_graph.render import applicability_text
+
+    def texts(paths: list[dict[str, Any]]) -> list[str]:
+        return [value for value in (str(item.get("text") or "") for item in paths or []) if value]
+
+    detail = []
+    for path in rendered_paths:
+        detail.append({
+            "cause_id": path["cause_id"], "cause_name": path["cause_name"],
+            "phenomenon_id": path["phenomenon_id"], "subject": dict(path["subject"] or {}),
+            "applicability": applicability_text(index, path["may_explain_edge_id"]),
+            "checks": texts(path["checks"]), "supports": texts(path["supported_by"]),
+            "weakens": texts(path["weakened_by"]),
+            "may_explain_edge_id": path["may_explain_edge_id"],
+            "tail_edge_ids": sorted(
+                [item["edge_id"] for key in ("supported_by", "weakened_by", "checks", "involves", "affects")
+                 for item in path[key]]),
+        })
+    return detail
+
+
+def shadow_guidance(
+    event: dict[str, Any], package: dict[str, Any] | None, *, card: dict[str, Any],
+    asset: LoadedAsset, factor_hint=None,
+) -> dict[str, Any]:
+    """一次影子预检索的完整记录。纯函数；不抛业务异常以外的错误。"""
+    started = time.perf_counter()
+    groups = build_groups(event, asset.mapping, factor_hint=factor_hint)
+    grouped = time.perf_counter()
+    result = retrieve_guidance(asset.index, groups.groups)
+    rendered = result.render(asset.index)
+    retrieved = time.perf_counter()
+    summary = str(rendered["summary"])
+    phenomena = {phenomenon for group in groups.groups for phenomenon in group.phenomena}
+    budget_class = "single" if len(phenomena) <= 1 else "compound"
+    limit = BUDGET[budget_class]
+    now = datetime.now().astimezone()
+    record: dict[str, Any] = {
+        "schema_version": SHADOW_SCHEMA,
+        "mode": "shadow",
+        "recorded_at": now.isoformat(timespec="milliseconds"),
+        "task_id": card.get("task_id"),
+        "event_id": str(event.get("event_id") or card.get("event_id") or ""),
+        "dispatch_token": card.get("dispatch_token"),
+        "dispatched_at": card.get("dispatched_at"),
+        "continuity_mode": (card.get("continuity") or {}).get("mode") if isinstance(card.get("continuity"), dict) else None,
+        "judgment_attempt": int(card.get("automatic_attempts") or 1),
+        "asset": {
+            "ref": asset.ref, "version": asset.index.version, "content_digest": asset.index.content_digest,
+            "release_status": str(asset.graph.version.release_status), "released": asset.released,
+            "synthetic_edges": sum(1 for e in asset.graph.edges if e.source_ref and str(e.source_ref.kind) == "synthetic"),
+            "release_notes": list(asset.release_notes),
+            "mapping_version": asset.mapping.version, "mapping_digest": asset.mapping.digest,
+            "mapping_issues": list(asset.mapping_issues),
+        },
+        "grouping": groups.to_dict(),
+        "retrieval": {
+            "status": rendered["status"], "success": rendered["success"],
+            "path_count": len(result.paths),
+            "hit_edge_ids": rendered["metadata"]["hit_edge_ids"],
+            "paths": [{
+                "group_refs": path["group_refs"], "subject": path["subject"],
+                "phenomenon_id": path["phenomenon_id"], "cause_id": path["cause_id"],
+                "specificity": path["specificity"],
+                "tail_edge_ids": sorted(
+                    [item["edge_id"] for key in ("supported_by", "weakened_by", "checks", "involves", "affects")
+                     for item in path[key]]),
+            } for path in rendered["data"]["paths"]],
+            "gaps": list(result.gaps), "omitted": list(result.omitted),
+        },
+        "summary": summary,
+        "budget": {
+            "class": budget_class, "limit": limit, "summary_chars": len(summary),
+            "over_budget": len(summary) > limit, "block_over_800": len(summary) > BUDGET["block"],
+            "truncated": bool(result.omitted),
+        },
+        "timing": {
+            "grouping_ms": round((grouped - started) * 1000, 3),
+            "retrieval_ms": round((retrieved - grouped) * 1000, 3),
+            "total_ms": round((time.perf_counter() - started) * 1000, 3),
+        },
+        "error": None,
+    }
+    # 阶段 C1/C2 的交付内容：命中时的独立区块与可读明细。渲染失败只记录，不影响记录其余部分。
+    if rendered["status"] == "success" and result.paths:
+        try:
+            from app.services.jiangsu_fault_reason_graph.render import render_block  # 延迟导入：render 反向引用本模块的 BUDGET
+
+            record["block"] = render_block(result, asset.index, phenomena=len(phenomena)).to_dict()
+            record["detail"] = {"paths": _path_detail(asset.index, rendered["data"]["paths"]),
+                                "gaps": list(result.gaps), "omitted": list(result.omitted)}
+        except Exception as exc:  # noqa: BLE001 - 渲染失败不算检索失败
+            record["block"] = None
+            record["render_error"] = f"{type(exc).__name__}: {str(exc)[:160]}"
+    return record
+
+
+def failed_record(
+    event: dict[str, Any], *, card: dict[str, Any], settings: ShadowSettings, problems: list[str],
+) -> dict[str, Any]:
+    """资产不可用时的记录：状态 failed，原因写全。图谱失败不解释为排除任何故障。"""
+    return {
+        "schema_version": SHADOW_SCHEMA, "mode": "shadow",
+        "recorded_at": datetime.now().astimezone().isoformat(timespec="milliseconds"),
+        "task_id": card.get("task_id"),
+        "event_id": str(event.get("event_id") or card.get("event_id") or ""),
+        "dispatch_token": card.get("dispatch_token"), "dispatched_at": card.get("dispatched_at"),
+        "continuity_mode": (card.get("continuity") or {}).get("mode") if isinstance(card.get("continuity"), dict) else None,
+        "judgment_attempt": int(card.get("automatic_attempts") or 1),
+        "asset": {"ref": settings.asset, "released": False, "release_notes": list(problems)},
+        "grouping": None, "retrieval": {"status": "failed", "success": False, "path_count": 0,
+                                        "hit_edge_ids": [], "paths": [], "gaps": [], "omitted": []},
+        "summary": "", "budget": None, "timing": None,
+        "error": {"type": "ShadowAssetError", "message": "；".join(problems)},
+    }
+
+
+def run_shadow_sync(
+    settings: ShadowSettings, event: dict[str, Any], card: dict[str, Any], package: dict[str, Any] | None,
+    root: Path, factor_hint, project_root: Path,
+) -> dict[str, Any]:
+    record: dict[str, Any]
+    problems = settings.errors()
+    if not settings.asset:
+        problems.append(f"未配置 {ASSET_KEY}")
+    if problems:
+        record = failed_record(event, card=card, settings=settings, problems=problems)
+    else:
+        try:
+            asset = load_asset(settings.asset, allow_unreleased=settings.allow_unreleased, project_root=project_root)
+        except ShadowAssetError as exc:
+            record = failed_record(event, card=card, settings=settings, problems=[str(exc)])
+        else:
+            try:
+                record = shadow_guidance(event, package, card=card, asset=asset, factor_hint=factor_hint)
+            except Exception as exc:  # noqa: BLE001 - 影子失败只记录
+                record = failed_record(
+                    event, card=card, settings=settings, problems=[f"{type(exc).__name__}: {str(exc)[:160]}"])
+    try:
+        write_record(root, record)
+    except Exception as exc:  # noqa: BLE001 - 写不下也要把记录交回快照
+        record["write_error"] = f"{type(exc).__name__}: {str(exc)[:160]}"
+    return record
+
+
+async def run_shadow(
+    config: dict[str, Any], event: dict[str, Any], card: dict[str, Any], package: dict[str, Any] | None, *,
+    root: Path, factor_hint=None, project_root: Path = PROJECT_ROOT,
+) -> dict[str, Any] | None:
+    """派发前调用的异步入口。开关关闭返回 None；开启时返回记录（失败也是一条记录），不抛异常。"""
+    settings = ShadowSettings.from_config(config)
+    if not settings.enabled:
+        return None
+    try:
+        return await asyncio.to_thread(
+            run_shadow_sync, settings, event, card, package, Path(root), factor_hint, Path(project_root))
+    except Exception as exc:  # noqa: BLE001 - 影子任何失败都不拦派发
+        return failed_record(event, card=card, settings=settings, problems=[f"{type(exc).__name__}: {str(exc)[:160]}"])
+
+
+# ---------- 落盘与读取 ----------
+
+def _shadow_file(root: Path, event_id: str, token: str, dirname: Path = SHADOW_DIRNAME) -> Path:
+    # 与派发快照同一做法：不把外部标识拼进路径。
+    key = hashlib.sha256(f"{event_id}|{token}".encode("utf-8")).hexdigest()
+    return root.resolve() / dirname / key[:2] / f"{key}.json"
+
+
+def write_record(root: Path, record: dict[str, Any]) -> Path:
+    from app.services.jiangsu_smart_event_store import atomic_json
+
+    path = _shadow_file(Path(root), str(record.get("event_id") or ""), str(record.get("dispatch_token") or ""))
+    atomic_json(path, record, readable=True, only_missing=True)
+    return path
+
+
+def write_detail_file(root: Path, record: dict[str, Any]) -> Path:
+    """阶段 C2：把本轮记录（含区块与可读明细）写到按事件和轮次命名的只读文件。
+
+    内容与派发快照里的 ``diagnostic_guidance`` 相同（本轮固定版本）；命中才写，
+    由调用方（派发钩子）决定开关。文件在数据注册表内，智能体按授权只读。
+    """
+    from app.services.jiangsu_smart_event_store import atomic_json
+
+    path = _shadow_file(Path(root), str(record.get("event_id") or ""), str(record.get("dispatch_token") or ""),
+                        DETAIL_DIRNAME)
+    atomic_json(path, record, readable=True, only_missing=True)
+    return path
+
+
+def log_query_read(root: Path, record: dict[str, Any], *, execution_id: str, edge_ids: list[str]) -> Path:
+    """阶段 C3 的读取轨迹：谁在何轮展开了哪些关系。只追加，不改写已冻结文件。"""
+    import json
+
+    log_path = Path(root).resolve() / DETAIL_DIRNAME / "reads.jsonl"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    line = json.dumps({
+        "at": datetime.now().astimezone().isoformat(timespec="milliseconds"),
+        "execution_id": execution_id,
+        "event_id": record.get("event_id"), "dispatch_token": record.get("dispatch_token"),
+        "judgment_attempt": record.get("judgment_attempt"),
+        "asset_version": (record.get("asset") or {}).get("version"),
+        "edge_ids": sorted(set(edge_ids)),
+    }, ensure_ascii=False)
+    with log_path.open("a", encoding="utf-8") as handle:
+        handle.write(line + "\n")
+        handle.flush()
+    return log_path
+
+
+def _local(value: str | None) -> datetime | None:
+    """ISO 时间 → 带时区的 datetime；不带时区的按本地时间理解，保证边界与记录可比。"""
+    if not value:
+        return None
+    parsed = datetime.fromisoformat(value)
+    return parsed if parsed.tzinfo else parsed.astimezone()
+
+
+def read_records(root: Path, *, since: str | None = None, until: str | None = None) -> list[dict[str, Any]]:
+    """读取影子目录下的全部记录，按 ``dispatched_at``（缺失用 recorded_at）落在 [since, until] 内的。"""
+    import json
+
+    base = Path(root).resolve() / SHADOW_DIRNAME
+    if not base.is_dir():
+        return []
+    lower = _local(since)
+    upper = _local(until)
+    records: list[tuple[str, dict[str, Any]]] = []
+    for path in base.glob("*/*.json"):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        stamp = data.get("dispatched_at") or data.get("recorded_at") or ""
+        try:
+            moment = _local(stamp)
+        except ValueError:
+            moment = None
+        if moment is not None:
+            if lower is not None and moment < lower:
+                continue
+            if upper is not None and moment > upper:
+                continue
+        elif lower is not None or upper is not None:
+            continue
+        records.append((stamp, data))
+    records.sort(key=lambda item: item[0])
+    return [data for _, data in records]
+
+
+# ---------- 统计 ----------
+
+def _percentile(values: list[float], fraction: float) -> float | None:
+    if not values:
+        return None
+    ordered = sorted(values)
+    position = min(len(ordered) - 1, max(0, round((len(ordered) - 1) * fraction)))
+    return ordered[position]
+
+
+def _ratio(part: int, whole: int) -> float | None:
+    return round(part / whole, 4) if whole else None
+
+
+def summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
+    """影子记录的汇总。只有计数、比例、分位数与枚举名，不含事件业务内容。"""
+    total = len(records)
+    status = Counter(str((r.get("retrieval") or {}).get("status") or "failed") for r in records)
+    by_mode = Counter(str(r.get("continuity_mode") or "first") for r in records)
+    assets = Counter(f"{(r.get('asset') or {}).get('version') or '?'}|released={(r.get('asset') or {}).get('released')}"
+                     for r in records)
+    with_group = sum(1 for r in records if ((r.get("grouping") or {}).get("group_count") or 0) > 0)
+    with_path = sum(1 for r in records if ((r.get("retrieval") or {}).get("path_count") or 0) > 0)
+    phenomena = Counter()
+    factor_state = Counter()
+    hits = Counter()
+    gaps = Counter()
+    notes_status = Counter()
+    notes_detail = Counter()
+    hint_availability = Counter()
+    hint_patterns: Counter = Counter()
+    for record in records:
+        grouping = record.get("grouping") or {}
+        for group in grouping.get("groups") or []:
+            phenomena[str(group.get("phenomena") or "")] += 1
+            factor_state["known" if group.get("factor") else "unknown"] += 1
+        for path in (record.get("retrieval") or {}).get("paths") or []:
+            subject = path.get("subject") or {}
+            hits[(str(path.get("phenomenon_id")), str(subject.get("factor") or "未知"), str(path.get("cause_id")))] += 1
+        for gap in (record.get("retrieval") or {}).get("gaps") or []:
+            gaps[str(gap)] += 1
+        for note in grouping.get("notes") or []:
+            notes_status[str(note.get("status"))] += int(note.get("count") or 0)
+            notes_detail[(str(note.get("rule")), str(note.get("status")), str(note.get("factor") or "未知"))] += int(note.get("count") or 0)
+            if note.get("status") == "unresolved":
+                patterns = note.get("hint_patterns") or {}
+                with_hint = sum(int(count or 0) for pattern, count in patterns.items() if pattern and pattern != "none")
+                hint_availability["with_hint"] += with_hint
+                hint_availability["without_hint"] += max(0, int(note.get("count") or 0) - with_hint)
+                for pattern, count in patterns.items():
+                    hint_patterns[pattern or "none"] += int(count or 0)
+    lengths = [int((r.get("budget") or {}).get("summary_chars") or 0) for r in records if r.get("budget")]
+    budgets = Counter()
+    for record in records:
+        budget = record.get("budget") or {}
+        if not budget:
+            continue
+        budgets[f"{budget.get('class')}:over={bool(budget.get('over_budget'))}:block_over={bool(budget.get('block_over_800'))}"
+                f":truncated={bool(budget.get('truncated'))}"] += 1
+    timing = {key: [float((r.get("timing") or {}).get(key) or 0.0) for r in records if r.get("timing")]
+              for key in ("total_ms", "grouping_ms", "retrieval_ms")}
+    errors = Counter(str((r.get("error") or {}).get("message") or "")[:120] for r in records if r.get("error"))
+    return {
+        "records": total,
+        "window": {
+            "first": min((r.get("dispatched_at") or r.get("recorded_at") or "") for r in records) if records else None,
+            "last": max((r.get("dispatched_at") or r.get("recorded_at") or "") for r in records) if records else None,
+        },
+        "by_continuity_mode": dict(by_mode),
+        "by_asset": dict(assets),
+        "status": dict(status),
+        "coverage": {
+            "with_mapped_group": with_group, "with_mapped_group_ratio": _ratio(with_group, total),
+            "with_path": with_path, "with_path_ratio": _ratio(with_path, total),
+        },
+        "groups": {
+            "by_phenomenon": dict(phenomena.most_common()),
+            "factor_state": dict(factor_state),
+        },
+        "notes": {
+            "tags_by_status": dict(notes_status),
+            "tags_by_rule_status_factor": [
+                {"rule": rule, "status": state, "factor": factor, "tags": count}
+                for (rule, state, factor), count in notes_detail.most_common(40)],
+            "unresolved_hint_availability": {key: value for key, value in hint_availability.items() if value},
+            "unresolved_hint_patterns": [{"factors": pattern, "tags": count}
+                                         for pattern, count in hint_patterns.most_common()],
+        },
+        "hits": [
+            {"phenomenon": phenomenon, "factor": factor, "cause": cause, "dispatches": count}
+            for (phenomenon, factor, cause), count in hits.most_common(60)],
+        "gaps": [{"gap": gap, "records": count} for gap, count in gaps.most_common(40)],
+        "length": {
+            "count": len(lengths),
+            "p50": _percentile(lengths, 0.5), "p90": _percentile(lengths, 0.9),
+            "p95": _percentile(lengths, 0.95), "max": max(lengths) if lengths else None,
+            "budget_outcomes": dict(budgets),
+        },
+        "timing_ms": {
+            key: {"p50": _percentile(values, 0.5), "p95": _percentile(values, 0.95), "max": max(values) if values else None}
+            for key, values in timing.items()},
+        "errors": dict(errors),
+    }
+
+
+def to_snapshot_block(record: dict[str, Any]) -> dict[str, Any]:
+    """写进派发快照的块：就是记录本身去掉落盘时间。"""
+    return {key: value for key, value in record.items() if key != "recorded_at"}
+
+
+__all__ = [
+    "BUDGET", "ENABLED_KEY", "ASSET_KEY", "ALLOW_UNRELEASED_KEY", "DIRECT_INJECT_KEY", "DETAIL_FILE_KEY",
+    "QUERY_TOOL_KEY", "GRAPH_DIRNAME", "MAPPING_FILE", "SHADOW_DIRNAME", "DETAIL_DIRNAME", "LoadedAsset",
+    "ShadowAssetError", "ShadowSettings", "asset_path", "failed_record", "load_asset", "log_query_read",
+    "read_records", "run_shadow", "shadow_guidance", "summarize", "to_snapshot_block", "validate_settings",
+    "write_detail_file", "write_record",
+]

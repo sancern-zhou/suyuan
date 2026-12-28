@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
@@ -335,6 +336,32 @@ def _build_submission(judgment: SmartEventJudgment, *, event_id: str, execution_
     return submission, level, level_basis, ignored
 
 
+# 引用护栏（方案 4.3）：核验记录是"本案证据"的唯一落点，知识图谱标识与诊断指引是待核假设、
+# 其他事件的编号不是本案证据。只拦这几类明确错位的引用；语义是否支持成因由评测与人工复核判断。
+_KNOWLEDGE_REF = re.compile(r"\b(?:cause|phenomenon|factor|edge)[.:][A-Za-z0-9_.:-]+")
+_GUIDANCE_MARKERS = ("诊断指引", "diagnostic_guidance", "trusted_guidance")
+_OTHER_EVENT_REF = re.compile(r"\balarm:\d+")
+
+
+def _guidance_citation_problems(judgment: SmartEventJudgment, event_id: str) -> list[str]:
+    problems = []
+    texts = [f"核验记录[{check.name}]" for check in judgment.checks if _bad_citation(check.basis, event_id)]
+    for note, name in ((judgment.narrative.onset_note, "narrative.onset_note"),
+                       (judgment.narrative.recovered_note, "narrative.recovered_note")):
+        if note and _bad_citation(note, event_id):
+            texts.append(name)
+    for name in texts:
+        problems.append(f"{name} 引用了诊断图谱指引或其他事件的编号：指引是待核假设，不能作为本案证据，"
+                        "只用于决定接下来查什么；请改写为本案证据事实（其他事件仅供查漏，不能背书）。")
+    return problems
+
+
+def _bad_citation(text: str, event_id: str) -> bool:
+    if _KNOWLEDGE_REF.search(text) or any(marker in text for marker in _GUIDANCE_MARKERS):
+        return True
+    return any(match.group(0) != event_id for match in _OTHER_EVENT_REF.finditer(text))
+
+
 def _check_round(judgment: SmartEventJudgment, context) -> tuple[TaskEvent, dict | None]:
     """落库前与事件上下文有关的全部校验：模型可改的问题合并成一条回执，一轮改完。"""
     event, execution = _execution_event(context)
@@ -358,6 +385,7 @@ def _check_round(judgment: SmartEventJudgment, context) -> tuple[TaskEvent, dict
         raise ValueError("本轮研判已取消、归档或被更新的一次派发取代，结果不再保存")
     continuity = payload.get("continuity_context") or None
     problems = _round_problems(judgment, smart_event, continuity)
+    problems.extend(_guidance_citation_problems(judgment, str(event_id)))
     onsite_problem = _onsite_review_problem(payload, judgment)
     if onsite_problem:
         problems.append(onsite_problem)

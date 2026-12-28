@@ -109,8 +109,11 @@ def _dispatch_file(root, event_id, token):
     return path
 
 
-def freeze_dispatch(root, card, payload):
-    """只冻结本轮判据需要的字段，不保存反馈正文、人员或历史研判。"""
+def freeze_dispatch(root, card, payload, guidance=None):
+    """只冻结本轮判据需要的字段，不保存反馈正文、人员或历史研判。
+
+    ``guidance`` 是诊断图谱的影子预检索块：只记录、不注入，传了才写入，旧快照的形状不变。
+    """
     event = payload["smart_event"]
     frozen = {key: card.get(key) for key in (
         "task_id", "event_id", "dispatch_token", "dispatched_at", "input_clue_ids",
@@ -121,10 +124,16 @@ def freeze_dispatch(root, card, payload):
     summary["clue_tags"] = [
         {k: tag.get(k) for k in ("tag_id", "tag_name", "tag_category", "tag_source")}
         for tag in event.get("clue_tags") or [] if isinstance(tag, dict)]
-    data = dict(card=frozen, payload=dict(
+    frozen_payload = dict(
         smart_event=summary, evidence_package_path=payload["evidence_package_path"],
         evidence_entry_path=payload.get("evidence_entry_path"),
-        continuity_context={"mode": (payload.get("continuity_context") or {}).get("mode")}))
+        continuity_context={"mode": (payload.get("continuity_context") or {}).get("mode")})
+    if guidance is not None:
+        frozen_payload["diagnostic_guidance"] = guidance
+    # 阶段 C2：受信的本轮详细文件入口进快照，评审时可按它回查模型看到的只读资源。
+    if payload.get("diagnostic_guidance_path"):
+        frozen_payload["diagnostic_guidance_path"] = payload["diagnostic_guidance_path"]
+    data = dict(card=frozen, payload=frozen_payload)
     path = _dispatch_file(root, frozen["event_id"], frozen["dispatch_token"])
     atomic_json(path, data, only_missing=True)
     if json.loads(path.read_text(encoding="utf-8")) != data:

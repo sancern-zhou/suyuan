@@ -516,3 +516,29 @@ def test_debounce_slides_but_is_bounded_and_human_is_immediate():
     assert incremental_ready_at(event, manual, AUTOMATION_DEFAULTS) is None
     assert incremental_ready_at(event, {**card, "automatic_attempts": 1}, AUTOMATION_DEFAULTS) is None
     assert incremental_ready_at(event, card, {**AUTOMATION_DEFAULTS, "incremental_debounce_minutes": 0}) is None
+
+@pytest.mark.asyncio
+async def test_checks_citing_guidance_or_other_events_are_rejected(running):
+    """引用护栏：知识图谱标识、诊断指引与其他事件编号不能写进核验记录当证据。"""
+    context, *_ = running
+    submit = tool.SubmitSmartEventJudgmentTool()
+    result = await submit.execute(context=context, **judgment(checks=[
+        {"name": "成因", "basis": "诊断指引认为 cause.env_change 支持", "missing_evidence": []}]))
+    assert result["success"] is False and "不能作为本案证据" in result["summary"]
+    assert task_review.list_reviews(pending_only=False) == []
+    result = await submit.execute(context=context, **judgment(checks=[
+        {"name": "对比", "basis": "与 alarm:190263 同因", "missing_evidence": []}]))
+    assert result["success"] is False and "不能作为本案证据" in result["summary"]
+    # 本事件自己的编号可以出现；指引只用于决定查什么，不进核验记录
+    ok = await submit.execute(context=context, **judgment(checks=[
+        {"name": "一致", "basis": "alarm:1 的告警与小时数据对得上", "missing_evidence": []}]))
+    assert ok["success"], ok
+
+
+@pytest.mark.asyncio
+async def test_narrative_notes_citing_guidance_are_rejected(running):
+    context, *_ = running
+    result = await tool.SubmitSmartEventJudgmentTool().execute(context=context, **judgment(
+        narrative={"alarm": "a", "cause": "b", "impact": "c",
+                   "onset_note": "按 diagnostic_guidance 的候选确定 01:00 开始"}))
+    assert result["success"] is False and "不能作为本案证据" in result["summary"]
