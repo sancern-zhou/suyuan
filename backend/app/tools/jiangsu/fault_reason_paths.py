@@ -166,8 +166,11 @@ class JiangsuQueryFaultReasonPathsTool(LLMTool):
         log_error = None
         try:
             # 读轨迹与详细文件同目录（数据注册表根部），不放进派发目录。
+            # 当前令牌取自已核验的执行属性（read_dispatch 已按它核对快照）；冻结记录里保留的是
+            # 首试令牌，由 log_query_read 另记为来源（评审 12.2）。
             log_query_read(service.data_root, record, execution_id=str(_execution_id(context)),
-                           edge_ids=payload["edge_ids"])
+                           edge_ids=payload["edge_ids"],
+                           dispatch_token=str(attrs["smart_event_dispatch_token"]))
         except Exception as exc:  # noqa: BLE001 - 轨迹写不下不吞查询结果
             log_error = f"{type(exc).__name__}: {str(exc)[:120]}"
             logger.warning("jiangsu_fault_reason_paths_log_failed", error=log_error)

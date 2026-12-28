@@ -38,9 +38,9 @@ def record(*, with_paths=True):
     return base
 
 
-def attrs_for(sha: str) -> dict:
+def attrs_for(sha: str, *, token: str = TOKEN) -> dict:
     return {"smart_event_id": EVENT_ID, "smart_event_task_id": CARD["task_id"],
-            "smart_event_dispatch_token": TOKEN, "dispatch_snapshot_sha256": sha,
+            "smart_event_dispatch_token": token, "dispatch_snapshot_sha256": sha,
             "evidence_package_path": PAYLOAD["evidence_package_path"]}
 
 
@@ -58,20 +58,31 @@ def round_env(tmp_path, monkeypatch):
     monkeypatch.setattr("app.services.jiangsu_fault_reason_graph.shadow.production_asset_digest",
                         lambda ref, **kwargs: ("abc", None))
     service = JiangsuSmartEventService()
+    executions: dict = {}
 
-    def make_round(guidance, *, sha_override=None):
+    def make_round(guidance, *, sha_override=None, token=TOKEN, execution_id="exec:9", attempts=1,
+                   attribute_token=None):
+        """按需冻结一轮真实派发快照；执行上下文按当前 running 执行绑定（令牌、执行编号可指定）。
+
+        ``attribute_token`` 可让执行属性带上与快照不同的（旧）令牌，用来验证令牌与快照必须对得上。
+        ``make_round.executions`` 按执行编号保存造出的执行，供用例改状态（如首试执行已结束）。
+        """
         from app.services.jiangsu_smart_event_store import freeze_dispatch
 
-        sha = freeze_dispatch(service.packages.root, CARD, dict(PAYLOAD), guidance=guidance)
+        card = {**CARD, "dispatch_token": token, "automatic_attempts": attempts}
+        sha = freeze_dispatch(service.packages.root, card, dict(PAYLOAD), guidance=guidance)
         execution = SimpleNamespace(status=ExecutionStatus.RUNNING, task_id=SMART_EVENT_TASK_ID,
                                     session_id="session:9", event_id=EVENT_ID, event_type=SMART_EVENT_EVENT_TYPE,
-                                    trigger_type="event", event_attributes=attrs_for(sha_override or sha))
+                                    trigger_type="event",
+                                    event_attributes=attrs_for(sha_override or sha, token=attribute_token or token))
+        executions[execution_id] = execution
         monkeypatch.setattr("app.scheduled_tasks.get_scheduled_task_service",
-                            lambda: SimpleNamespace(get_execution=lambda _: execution))
+                            lambda: SimpleNamespace(get_execution=executions.get))
         context = SimpleNamespace(session_id="session:9", scheduled_task_context={
-            "task_id": SMART_EVENT_TASK_ID, "execution_id": "exec:9"})
+            "task_id": SMART_EVENT_TASK_ID, "execution_id": execution_id})
         return context
 
+    make_round.executions = executions
     return service, make_round
 
 
@@ -254,7 +265,7 @@ async def test_partial_round_reports_paths_with_gaps_and_five_fields(round_env):
     assert "缺口" in result["summary"]
 
 
-# ---------- 评审 12.1：失败的记录不得报空命中 ----------
+# ---------- 评审 12.1：失败的记录不得报空命中；12.2：查询轨迹区分当前派发与冻结来源 ----------
 
 def _failed_round_record(*, code, message):
     """派发链验证失败时写进快照的记录：failed + 交付拦截标记（与派发链写入的形状一致）。"""
@@ -295,6 +306,52 @@ async def test_shadow_enabled_round_without_a_record_is_a_failure_not_an_empty_h
     result = await JiangsuQueryFaultReasonPathsTool().execute(context=make_round(None))
     assert result["status"] == "failed" and result["data"] is None
     assert result["metadata"]["reason"] == "record_missing" and "不表示已排除任何故障" in result["summary"]
+
+
+@pytest.mark.asyncio
+async def test_read_log_separates_the_current_dispatch_from_the_frozen_source(round_env):
+    """评审 12.2：首次 A、同卡重试 B（复用首试冻结记录）各查询一次 → 两条日志 A/A、B/A；冻结文件字节不变。"""
+    from app.services.jiangsu_fault_reason_graph import shadow
+    from app.utils import path_config
+
+    service, make_round = round_env
+    _enable(service)
+    tool = JiangsuQueryFaultReasonPathsTool()
+    first = record()
+    first["dispatch_token"] = "token:A"
+    # 首试 A 真实落盘影子记录与详细文件（同卡重试要复用的冻结对象）
+    shadow_path = shadow.write_record(service.data_root, first)
+    detail_path = shadow.write_detail_file(service.data_root, first)
+    frozen_bytes = (shadow_path.read_bytes(), detail_path.read_bytes())
+
+    result_a = await tool.execute(context=make_round(first, token="token:A", execution_id="exec:A"))
+    assert result_a["status"] == "success"
+    # 同卡重试 B：快照里是复用记录（按设计保留首试令牌 A 与原记录内容），本次派发令牌是 B
+    reused = {**first, "frozen_reuse": True, "record_ref": path_config.format_agent_path(shadow_path)}
+    context_b = make_round(reused, token="token:B", execution_id="exec:B", attempts=2)
+    result_b = await tool.execute(context=context_b)
+    assert result_b["status"] == "success" and result_b["data"] == result_a["data"]
+
+    log_file = service.data_root / "jiangsu_smart_events" / "diagnostic_guidance" / "reads.jsonl"
+    lines = [json.loads(line) for line in log_file.read_text(encoding="utf-8").splitlines()]
+    assert [(line["execution_id"], line["dispatch_token"], line["source_dispatch_token"]) for line in lines] == [
+        ("exec:A", "token:A", "token:A"), ("exec:B", "token:B", "token:A")]
+    assert [line["frozen_reuse"] for line in lines] == [False, True]
+    assert lines[0]["edge_ids"] == lines[1]["edge_ids"] == ["e1", "t1", "w1"]
+    assert all(line["event_id"] == EVENT_ID and line["asset_version"] == "t-1" for line in lines)
+    # 查询只追加轨迹，不改写冻结对象
+    assert (shadow_path.read_bytes(), detail_path.read_bytes()) == frozen_bytes
+
+    # 旧令牌不得在新执行中获得授权：新执行 B 的快照配旧令牌 A 的属性 → 摘要对不上，拒绝且不记轨迹
+    forged = make_round(reused, token="token:B2", execution_id="exec:B2", attribute_token="token:A")
+    denied = await tool.execute(context=forged)
+    assert denied["status"] == "failed" and denied["data"] is None and "摘要不符" in denied["summary"]
+    # 首试执行结束后，它的上下文在新一轮里也不再授权
+    make_round.executions["exec:A"].status = ExecutionStatus.FAILED
+    stale = await tool.execute(context=SimpleNamespace(session_id="session:9", scheduled_task_context={
+        "task_id": SMART_EVENT_TASK_ID, "execution_id": "exec:A"}))
+    assert stale["status"] == "failed" and "没有进行中" in stale["summary"]
+    assert len(log_file.read_text(encoding="utf-8").splitlines()) == 2
 
 
 def test_tool_stays_unregistered_until_project_yaml_declares_it():

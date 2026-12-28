@@ -522,8 +522,14 @@ def write_detail_file(root: Path, record: dict[str, Any]) -> Path:
     return path
 
 
-def log_query_read(root: Path, record: dict[str, Any], *, execution_id: str, edge_ids: list[str]) -> Path:
-    """阶段 C3 的读取轨迹：谁在何轮展开了哪些关系。只追加，不改写已冻结文件。"""
+def log_query_read(root: Path, record: dict[str, Any], *, execution_id: str, edge_ids: list[str],
+                   dispatch_token: str | None) -> Path:
+    """阶段 C3 的读取轨迹：谁在何轮展开了哪些关系。只追加，不改写已冻结文件。
+
+    ``dispatch_token`` 是本次查询所在的派发（调用方从已核验的执行上下文与派发快照取当前令牌）；
+    ``source_dispatch_token`` 是所展开记录的来源派发——同卡重试复用首试冻结记录时两者不同
+    （首次 A/A、重试 B/A）。记录里没有来源令牌时写 null，不从当前派发推断。
+    """
     import json
 
     log_path = Path(root).resolve() / DETAIL_DIRNAME / "reads.jsonl"
@@ -531,7 +537,9 @@ def log_query_read(root: Path, record: dict[str, Any], *, execution_id: str, edg
     line = json.dumps({
         "at": datetime.now().astimezone().isoformat(timespec="milliseconds"),
         "execution_id": execution_id,
-        "event_id": record.get("event_id"), "dispatch_token": record.get("dispatch_token"),
+        "event_id": record.get("event_id"), "dispatch_token": dispatch_token,
+        "source_dispatch_token": record.get("dispatch_token") or None,
+        "frozen_reuse": record.get("frozen_reuse") is True,
         "judgment_attempt": record.get("judgment_attempt"),
         "asset_version": (record.get("asset") or {}).get("version"),
         "edge_ids": sorted(set(edge_ids)),
