@@ -1838,6 +1838,37 @@ async def analyze_stream(
                                 agent._session_store[actual_session_id] = {"last_used": datetime.utcnow()}
                             agent._session_store[actual_session_id]["display_history_persisted"] = True
                             await run_ownership_registry.complete(actual_session_id, event_run_id)
+                            # 定时任务会话内续跑正常完成：失败执行记录单向升级为已完成。
+                            # 任务中心按执行记录展示状态，续跑完成不应继续显示失败。
+                            scheduled_ctx = (analyze_kwargs.get("runtime_metadata") or {}).get(
+                                "scheduled_task"
+                            )
+                            if isinstance(scheduled_ctx, dict) and scheduled_ctx.get("execution_id"):
+                                try:
+                                    from app.scheduled_tasks.continuation_result import (
+                                        upgrade_failed_execution_from_continuation,
+                                    )
+
+                                    upgraded = await asyncio.to_thread(
+                                        upgrade_failed_execution_from_continuation,
+                                        execution_id=str(scheduled_ctx["execution_id"]),
+                                        task_id=str(scheduled_ctx.get("task_id") or ""),
+                                        answer=str(event_data.get("answer") or ""),
+                                        session_id=actual_session_id,
+                                    )
+                                    if upgraded:
+                                        logger.info(
+                                            "agent_scheduled_continuation_upgraded",
+                                            session_id=actual_session_id,
+                                            execution_id=str(scheduled_ctx["execution_id"]),
+                                        )
+                                except Exception as exc:  # noqa: BLE001 - 升级失败不影响本轮答复
+                                    logger.warning(
+                                        "agent_scheduled_continuation_upgrade_failed",
+                                        session_id=actual_session_id,
+                                        execution_id=str(scheduled_ctx.get("execution_id")),
+                                        error=str(exc),
+                                    )
                         elif event["type"] in ["incomplete", "fatal_error", "interrupted"]:
                             if question_closed := await close_pending_question():
                                 yield f"data: {dumps_safe(question_closed)}\n\n"
