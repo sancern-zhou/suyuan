@@ -1,6 +1,13 @@
 <template>
   <section ref="surface" class="fault-timeline" aria-label="事件脉络" @keydown.esc="dismiss">
-    <JiangsuTimelineCollaboration v-if="collab" :collaboration="collab" />
+    <!-- 关键理由：原「协作」条位置直接展示 AI 研判关键理由（同智能事件右栏的完整意见条），
+         不再点开弹窗；协作逻辑（智能体定位命令、同轮回执、节点高亮）保留在 useTimelineCollaboration，
+         只是协作条 UI 不再渲染——跟随/接管与草稿带入入口随之移除（队列里的通过/不通过不受影响） -->
+    <div class="fault-reason" aria-label="AI 研判关键理由">
+      <strong class="fault-reason-title">关键理由</strong>
+      <MarkdownRenderer v-if="judgmentReason" class="fault-reason-body" :content="judgmentReason" :streaming="false" />
+      <p v-else class="fault-reason-empty">本轮研判没有留下关键理由。</p>
+    </div>
     <div class="fault-tools">
       <div class="fault-controls" aria-label="证据对照" role="group">
         <button v-if="hasPeers" type="button" :aria-pressed="showPeers" @click="peersChoice = !showPeers">同站互证</button>
@@ -335,10 +342,10 @@
 
 <script setup>
 import { authFetch } from '@/auth/http'
-import JiangsuTimelineCollaboration from './JiangsuTimelineCollaboration.vue'
 import { useTimelineCollaboration } from './jiangsuTimelineCollaboration.js'
 import { useCalloutHeights } from './jiangsuCalloutHeights.js'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
+import MarkdownRenderer from '@/components/MarkdownRenderer.vue'
 import JiangsuFaultReviewPlot from './JiangsuFaultReviewPlot.vue'
 import { TimelineNodeIcon as NodeIcon } from './jiangsuTimelineNodeIcon.js'
 import ReviewTimeSeriesChart from '../visualization/ReviewTimeSeriesChart.vue'
@@ -367,6 +374,8 @@ const props = defineProps({
   videoData: { type: Object, default: null },
   humanDecision: { type: Object, default: null },
   humanDecisionError: { type: String, default: '' },
+  // AI 研判关键理由（key_reason → comment → summary，面板算好传入）：顶部关键理由区常驻展示
+  judgmentReason: { type: String, default: '' },
   // AI 梳理按节点挂载（面板由 faultNarrativeByNode 算好）：nodeId → { title, text }
   narrative: { type: Object, default: () => ({}) },
   // 事件脉络里工单记录没有的节点（故障开始、运维填报开始…），面板按 LLM 给定的时刻合成，并入事件带
@@ -941,6 +950,20 @@ button.is-marked { outline: 3px solid #d97706; outline-offset: 2px; }
 }
 .fault-tools, .fault-footnote { display: flex; flex-wrap: wrap; align-items: center; flex: none; gap: 8px 14px; padding: 8px 12px; }
 .fault-tools { justify-content: space-between; border-bottom: 1px solid var(--border-2); }
+/* 关键理由：固定高度条（原协作条位置），超出区域内滚动，不挤压下方曲线滚动区 */
+.fault-reason {
+  flex: none;
+  max-height: 180px;
+  overflow: auto;
+  padding: 7px 12px 9px;
+  border-bottom: 1px solid var(--border-2);
+  background: #f7fafd;
+}
+.fault-reason-title { display: block; margin-bottom: 3px; color: var(--text-3, #7d8ea3); font-size: 11px; font-weight: 600; }
+.fault-reason-body { color: var(--text-1); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
+.fault-reason-body :deep(p) { margin: 0 0 6px; }
+.fault-reason-body :deep(p:last-child) { margin-bottom: 0; }
+.fault-reason-empty { margin: 0; color: var(--text-3); font-size: 12px; }
 .fault-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 10px; }
 .fault-title strong { font-size: 13px; }
 .fault-title span { color: var(--text-3); font-size: 11px; font-variant-numeric: tabular-nums; }

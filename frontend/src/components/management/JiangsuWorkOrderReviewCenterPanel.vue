@@ -193,13 +193,11 @@
             <i class="tl-legend-bar tone-keep"></i>保留
           </span>
           <div v-if="hosted" class="wor-tab-meta">
-            <span class="fault-review-suggestion" :class="`is-${judgment?.decision || 'pending'}`">AI · {{ reviewSuggestion }}</span>
-            <span class="status-badge" :class="statusClass(workOrderReviewStatus(entry))" role="status">{{ workOrderReviewStatus(entry) }}</span>
+            <!-- AI 建议与状态徽章已随 2026-12-28 改版删除（同智能事件右栏）：建议结论在队列行，
+                 AI 关键理由常驻展示在时间线顶部的关键理由区；这里只剩人工反馈记录入口 -->
             <JiangsuWorkOrderReviewFeedback
               v-if="feedbackEnabled"
               :entry="entry"
-              :judgment-reason="judgmentReason"
-              :judgment-version="judgment?.version"
             />
           </div>
         </div>
@@ -223,6 +221,7 @@
           :door-data="sourceCache.door?.data"
           :video-data="sourceCache.video?.data"
           :human-decision="humanDecision"
+          :judgment-reason="judgmentReason"
           :narrative="faultNarrative.byNode"
           :chain-nodes="faultNarrative.nodes"
         />
@@ -817,7 +816,6 @@ import JiangsuReviewDecisionSummary from './JiangsuReviewDecisionSummary.vue'
 import JiangsuFaultReviewTimeline from './JiangsuFaultReviewTimeline.vue'
 import JiangsuTimelineHourChart from './JiangsuTimelineHourChart.vue'
 import JiangsuWorkOrderReviewFeedback from './JiangsuWorkOrderReviewFeedback.vue'
-import { REVIEW_DECISION_LABELS } from './jiangsuReviewWorkbenchQueue.js'
 import JiangsuWeatherReviewChart from '@/components/visualization/JiangsuWeatherReviewChart.vue'
 import JiangsuWorkOrderAttachments from './JiangsuWorkOrderAttachments.vue'
 import JiangsuTimelineBand from './JiangsuTimelineBand.vue'
@@ -969,10 +967,6 @@ const index = computed(() => detail.value?.index || {})
 const judgment = computed(() => index.value.judgment || null)
 const humanDecision = computed(() => detail.value?.human_decision || null)
 const judgmentReason = computed(() => workOrderJudgmentReason(judgment.value))
-const reviewSuggestion = computed(() => {
-  const decision = judgment.value?.decision
-  return REVIEW_DECISION_LABELS[decision] || decision || '待研判'
-})
 // AI 时间线结论梳理（task_reviews.sections 回写）：工作台以"事件脉络"卡片展示，
 // 与快速研判卡片分工——卡片只留结论，详细脉络在这里与证据数据对照。
 const narrativeSections = computed(() => (judgment.value?.sections || [])
@@ -2073,7 +2067,7 @@ if (!hosted && !selectedCode.value) loadOrders()
   min-width: 0;
   min-height: 0;
 }
-/* 页签行右端的 AI 建议与状态（不单独占行） */
+/* 页签行右端的反馈记录入口（AI 建议与状态徽章已删，关键理由在时间线顶部常驻展示） */
 .wor-tab-meta { margin-left: auto; display: inline-flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px; min-width: 0; }
 .wor-order-scroll {
   flex: 1;
@@ -2114,20 +2108,6 @@ if (!hosted && !selectedCode.value) loadOrders()
 .fault-review-site { flex: none; max-width: 40%; overflow: hidden; color: var(--text-3); font-size: var(--text-size-xs); text-overflow: ellipsis; white-space: nowrap; }
 /* 原因文字占需要的宽度，放不下才省略；「完整意见」紧跟其后 */
 .fault-review-summary { flex: 0 1 auto; }
-.fault-review-suggestion {
-  flex: none;
-  padding: 2px 7px;
-  border-radius: 4px;
-  background: var(--bg-container);
-  color: var(--text-2);
-  font-size: 12px;
-  font-weight: 600;
-  white-space: nowrap;
-}
-.fault-review-suggestion.is-approve { background: #e5f3f7; color: #1a6582; }
-.fault-review-suggestion.is-reject { background: #fcece9; color: #a52e2a; }
-.fault-review-suggestion.is-needs_evidence,
-.fault-review-suggestion.is-needs_action { background: #fff3d9; color: #875509; }
 .fault-review-summary > p {
   flex: 0 1 auto;
   min-width: 0;

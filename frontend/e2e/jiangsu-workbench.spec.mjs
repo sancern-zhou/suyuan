@@ -899,18 +899,22 @@ test('故障工单审核：队列浮层、左栏原始工单与详情信息', as
   await expect(page.locator('.wb-work .tl-tabs')).not.toContainText('其他证据')
 
   // 工单标题在左栏「工单信息」里（与平台详情页一致，只出现一次）；
-  // AI 建议与状态在页签行右端；通过/不通过只在队列操作列，详情页只保留关键理由入口
+  // 页签行右端不再放 AI 建议与状态徽章（同智能事件右栏改版）；通过/不通过只在队列操作列，
+  // AI 关键理由常驻展示在时间线顶部的关键理由区
   const pane = page.getByRole('complementary', { name: '原始工单' })
   await expect(pane.locator('.wor-order-fact').filter({ hasText: '工单标题' })).toContainText('兴化站自动质控跨度不合格')
   await expect(page.locator('.wb-work .wor-top-title')).toHaveCount(0)
   // 详情页顶部图标栏不再重复工单标题与站点：标题只在左栏「工单信息」里出现一次
   await expect(page.locator('.wb-queue-topbar')).not.toContainText('兴化站自动质控跨度不合格')
   await expect(page.locator('.wb-queue-topbar')).not.toContainText('兴化站')
-  await expect(page.locator('.wb-work .wor-tab-meta')).toContainText('AI · 建议退回')
-  await expect(page.locator('.wb-work .wor-tab-meta')).toContainText('待人工反馈')
+  await expect(page.locator('.wb-work .wor-tab-meta')).not.toContainText('AI · ')
+  await expect(page.locator('.wb-work .wor-tab-meta')).not.toContainText('待人工反馈')
   await expect(page.locator('.wor-tab-meta').getByRole('button', { name: '通过', exact: true })).toHaveCount(0)
   await expect(page.locator('.wor-tab-meta').getByRole('button', { name: '不通过', exact: true })).toHaveCount(0)
-  await expect(page.locator('.wor-tab-meta').getByRole('button', { name: '关键理由' })).toBeVisible()
+  await expect(page.locator('.wor-tab-meta').getByRole('button', { name: '关键理由' })).toHaveCount(0)
+  // 协作条下线，其位置由关键理由区承担
+  await expect(page.locator('.wb-work .js-collab')).toHaveCount(0)
+  await expect(page.locator('.wb-work .fault-reason')).toContainText('首检跨度不合格')
   await expect(page.locator('.wb-work #wor-section-judgment')).toHaveCount(0)
   await expect(page.getByRole('button', { name: '完整意见' })).toHaveCount(0)
   // 左栏按运维平台故障工单详情版式：步骤条 → 工单类型 →
@@ -1078,15 +1082,16 @@ test('左栏宽度：默认 500，分割线拖拽调宽并记住，越界夹取�
   expect(errors).toEqual([])
 })
 
-test('详情页只展示关键理由与反馈记录，不再提供通过/不通过', async ({ page }) => {
+test('详情页关键理由常驻展示，不再有关键理由弹窗与通过/不通过', async ({ page }) => {
   const { errors, unexpected } = await open(page, { workbench: 'jiangsu-fault-work-order-review' })
   await enterDetail(page, 'FA-3')
   const meta = page.locator('.wor-tab-meta')
   await expect(page.locator('.wb-work [data-order-code]')).toHaveAttribute('data-order-code', 'FA-3')
   await expect(meta.getByRole('button', { name: '通过', exact: true })).toHaveCount(0)
   await expect(meta.getByRole('button', { name: '不通过', exact: true })).toHaveCount(0)
-  await meta.getByRole('button', { name: '关键理由' }).click()
-  await expect(meta.getByRole('region', { name: 'AI 研判关键理由' })).toContainText('首检跨度不合格')
+  // 关键理由不再折叠在弹窗里：时间线顶部的关键理由区（原协作条位置）直接展示
+  await expect(meta.getByRole('button', { name: '关键理由' })).toHaveCount(0)
+  await expect(page.locator('.wb-work .fault-reason')).toContainText('首检跨度不合格')
   // 当前版本尚未产生人工反馈，反馈记录入口不出现
   await expect(meta.getByRole('button', { name: '反馈记录' })).toHaveCount(0)
   expect(unexpected).toEqual([])
@@ -1128,14 +1133,10 @@ test('故障工单首页：待核污染物共用时间轴，默认不展开节�
   await openQueue(page)
   await expect(page.locator('.wbq-option').first()).toContainText('FA-3')
   await page.getByRole('button', { name: '工作项队列', exact: true }).click()
-  // 标题在左栏「工单信息」里；AI 建议与状态在页签行右端、不单独占行；研判摘要条不再显示
+  // 标题在左栏「工单信息」里；页签行右端不再放徽章；研判摘要条不再显示
   await expect(work.locator('.wor-order-fact').filter({ hasText: '工单标题' })).toContainText('兴化站自动质控跨度不合格')
   await expect(work.locator('#wor-section-judgment')).toHaveCount(0)
-  const centerOf = locator => locator.evaluate(element => {
-    const box = element.getBoundingClientRect()
-    return Math.round(box.top + box.height / 2)
-  })
-  expect(Math.abs(await centerOf(work.locator('.fault-review-suggestion')) - await centerOf(work.locator('.wor-tab-meta .status-badge')))).toBeLessThan(4)
+  await expect(work.locator('.fault-review-suggestion')).toHaveCount(0)
   await expect(timeline).toBeVisible()
   await expect(plot).toBeVisible()
   // NO/NO2 同属 NOx 测量链：合并成一行（NO2 作为伴随曲线），加气象两行默认显示
@@ -1257,9 +1258,10 @@ test('AI 梳理挂到事件节点：浮窗 AI 解读、工作台无 AI 梳理页
   await expect(evidence).toBeHidden()
 
   // AI 研判结论摘要条与「完整意见」入口都不在工作台：结论统一在时间线的节点解读里，
-  // 关键理由随 AI 建议展开查看。
+  // 关键理由常驻展示在时间线顶部的关键理由区。
   await expect(work.locator('#wor-section-judgment')).toHaveCount(0)
   await expect(work.getByRole('button', { name: '完整意见' })).toHaveCount(0)
+  await expect(work.getByRole('button', { name: '关键理由' })).toHaveCount(0)
   await expect(work.getByRole('dialog', { name: 'AI 解读', exact: true })).toHaveCount(0)
   expect(unexpected).toEqual([])
   expect(errors).toEqual([])
@@ -2300,10 +2302,11 @@ test('智能事件面板在工作台之外保持原有呈现（任务调度中�
 })
 
 
-test('双向协作定位、回执与接管 FA-2', async ({ page }) => {
+test('工单协作条下线：定位命令仍应用并回执，关键理由区替代其位置 FA-2', async ({ page }) => {
   const { state } = await open(page, { workbench: 'jiangsu-fault-work-order-review', subject: 'FA-2' })
-  const bar = page.locator('.js-collab')
-  await expect(bar).toBeVisible()
+  // 协作条 UI 已移除，其位置由关键理由区承担；回执与命令应用链路不经 UI，保持不变
+  await expect(page.locator('.js-collab')).toHaveCount(0)
+  await expect(page.locator('.fault-reason')).toContainText('申报的故障时段与监测曲线一致')
   state.makeCommand = item => ({
     ...item.view, request: 'cmd-' + state.analyzeCalls.length,
     type: 'workbench_view', subject: item.subject_id,
@@ -2316,24 +2319,14 @@ test('双向协作定位、回执与接管 FA-2', async ({ page }) => {
     await input.press('Enter')
   }
   await ask('定位节点')
-  await expect(bar).toContainText('请复核恢复时间')
+  // 智能体定位仍生效：节点高亮、同轮 applied 回执；草稿没有展示位，也不再有带入入口
   await expect(page.locator('button.is-marked').first()).toBeVisible()
-  // 浮窗固定在右侧，盖住协作条右端：收起后接管视图，再展开浮窗继续对话（会话与状态不丢）
-  await page.getByLabel('收起对话').click()
-  await bar.getByText('停止跟随').click()
-  await page.locator('.workbench-composer').getByRole('button', { name: '展开工作台对话' }).click()
-  await ask('继续')
-  await expect(bar).toContainText('用户已接管')
-  expect(state.analyzeCalls[1].work_item.view.receipt).toContain('视图已更新')
-  // 同轮回执：第一次命令在页面应用后回传 applied，接管后的第二次命令回传 rejected。
-  await expect.poll(() => state.viewReceipts.length).toBeGreaterThanOrEqual(2)
+  await expect.poll(() => state.viewReceipts.length).toBeGreaterThanOrEqual(1)
   expect(state.viewReceipts[0]).toMatchObject({ status: 'applied', request_id: 'cmd-1', note_shown: true })
-  expect(state.viewReceipts[1]).toMatchObject({ status: 'rejected', request_id: 'cmd-2' })
-  await page.getByLabel('收起对话').click()
-  await bar.getByRole('button', { name: /带入不通过原因/ }).click()
+  await expect(page.locator('.wor-tab-meta').getByRole('button', { name: /带入不通过原因/ })).toHaveCount(0)
   await openQueue(page)
   await page.locator('.wbq-option').filter({ hasText: 'FA-2' }).getByRole('button', { name: '不通过', exact: true }).click()
-  await expect(page.locator('.wbq-action-panel textarea')).toHaveValue('请复核恢复时间')
+  await expect(page.locator('.wbq-action-panel textarea')).toHaveValue('')
   expect(state.feedback).toHaveLength(0)
   expect(state.dispatch).toHaveLength(0)
 })
@@ -2554,128 +2547,25 @@ test('切项后旧目标的排队补充不发送，仅提示重新确认（B）'
 })
 
 
-test('工单：手写值不被旧 AI 预填覆盖，过期后旧预填不再回填（第四轮）', async ({ page }) => {
-  test.slow()
+test('工单：手写值不被自动覆盖，旧版本提交由业务端 409 拦截', async ({ page }) => {
   const { state } = await open(page, { workbench: 'jiangsu-fault-work-order-review', subject: 'FA-2' })
-  const bar = page.locator('.js-collab')
-  state.makeCommand = item => ({
-    ...item.view, request: 'r4-v1', type: 'workbench_view', subject: item.subject_id,
-    nodes: [item.view.nodes[0].split(' | ')[0]], window: null, note: 'V1_AI 旧意见'
-  })
-  await page.getByRole('button', { name: '展开工作台对话' }).click()
-  const ask = async text => {
-    const input = page.locator('.floating-conversation textarea.input-field')
-    await input.fill(text)
-    await input.press('Enter')
-  }
-  await ask('定位节点')
-  await expect(bar).toContainText('V1_AI 旧意见')
-  await bar.getByRole('button', { name: /带入不通过原因/ }).click()
-  await page.getByLabel('收起对话').click()
+  // 协作条下线后 AI 草稿没有带入入口：不通过原因由人工直接填写，
+  // 队列表单的草稿预填/过期拦截机制保留（jiangsuReviewWorkbenchQueue 单测覆盖），这里核人工路径。
   await openQueue(page)
   const row = page.locator('.wbq-option').filter({ hasText: 'FA-2' })
   await row.getByRole('button', { name: '不通过', exact: true }).click()
   const textarea = page.locator('.wbq-action-panel textarea')
-  await expect(textarea).toHaveValue('V1_AI 旧意见')
-  // 人工在真实输入框追加手写内容：表单打开期间不得被自动覆盖。
-  const handwritten = ['V1_AI 旧意见', '手写补充：已电话确认现场恢复。']
-    .join(String.fromCharCode(10))
+  await expect(textarea).toHaveValue('')
+  const handwritten = '人工意见：已电话确认现场恢复，按当前版本核对。'
   await textarea.fill(handwritten)
   await expect(textarea).toHaveValue(handwritten)
-  await page.keyboard.press('Escape')
 
-  // 收到过期业务结果：旧 AI 草稿失效并提示刷新（只读上一版区域保留）。
-  await page.locator('.workbench-composer').getByRole('button', { name: '展开工作台对话' }).click()
-  await ask('查版本')
-  await expect(bar).toContainText('页面审核版本落后')
-  await expect(bar).toContainText('V1_AI 旧意见')
-  await page.keyboard.press('Escape')
-
-  // 重新打开表单：旧 AI 预填不得回填，必须人工重新填写。
-  await openQueue(page)
-  await row.getByRole('button', { name: '不通过', exact: true }).click()
-  await expect(textarea).toHaveValue('')
-  await textarea.fill('人工新意见：按当前版本核对。')
-
-  // 旧版本提交仍由业务端 409 拦截。
+  // 旧版本提交仍由业务端 409 拦截：收起浮窗、刷新队列并提示（版本未推进，仍待人工反馈）。
   state.beforeFeedback = record => { record.version += 1; record.key_reason = '其他审核已产生新版' }
   await page.locator('.wbq-action-panel').getByRole('button', { name: '提交并增量研判' }).click()
   await expect(page.locator('.wbq-action-message')).toContainText('工单研判结果已更新')
+  await expect(row).toContainText('待人工反馈')
 })
 
-// 智能事件侧的协作条已下线（完整意见区替代其位置）：AI 草稿带入归档意见的入口随之移除，
-// 工单侧的「带入不通过原因」用例保留。
-
-for (const afterReload of [false, true]) {
-test('工单：表单打开期间版本过期，旧 AI 预填提交零请求' + (afterReload ? '（第六轮自动刷新）' : '（第五轮）'), async ({ page }) => {
-  test.slow()
-  const { state } = await open(page, { workbench: 'jiangsu-fault-work-order-review', subject: 'FA-2' })
-  const bar = page.locator('.js-collab')
-  state.makeCommand = item => ({
-    ...item.view, request: 'r5-order-v1', type: 'workbench_view', subject: item.subject_id,
-    nodes: [item.view.nodes[0].split(' | ')[0]], window: null, note: 'V1_AI 旧意见'
-  })
-  await page.getByRole('button', { name: '展开工作台对话' }).click()
-  const ask = async text => {
-    const input = page.locator('.floating-conversation textarea.input-field')
-    await input.fill(text)
-    await input.press('Enter')
-  }
-  await ask('定位节点')
-  await expect(bar).toContainText('V1_AI 旧意见')
-  await bar.getByRole('button', { name: /带入不通过原因/ }).click()
-  await page.getByLabel('收起对话').click()
-
-  let release
-  state.versionGate = new Promise(resolve => { release = resolve })
-  await page.getByRole('button', { name: '展开工作台对话' }).click()
-  await ask('查版本')
-  await expect.poll(() => state.analyzeCalls.length).toBe(2)
-  await page.getByLabel('收起对话').click()
-
-  await openQueue(page)
-  const row = page.locator('.wbq-option').filter({ hasText: 'FA-2' })
-  await row.getByRole('button', { name: '不通过', exact: true }).click()
-  const actionPanel = page.locator('.wbq-action-panel')
-  const textarea = actionPanel.locator('textarea')
-  await expect(textarea).toHaveValue('V1_AI 旧意见')
-  // 人工增补后过期：提交前仍须阻断，且保留手写内容。
-  const handwritten = ['V1_AI 旧意见', '手写补充：现场已复核。'].join(String.fromCharCode(10))
-  await textarea.fill(handwritten)
-
-  release()
-  await expect(bar).toContainText('页面审核版本落后')
-  if (afterReload) {
-    const count = state.orderQueries.length
-    state.records.find(r => r.subject_id === 'FA-2').version = 2
-    await expect.poll(() => state.orderQueries.length, { timeout: 30000 }).toBeGreaterThan(count)
-    await expect(bar).toContainText('已刷新到最新审核版本')
-  }
-  await actionPanel.getByRole('button', { name: '提交并增量研判' }).click()
-  await expect(actionPanel.locator('.wbq-action-error')).toContainText('刷新')
-  await expect(textarea).toHaveValue(handwritten)
-  expect(state.feedback).toHaveLength(0)
-
-  if (afterReload) {
-    // 刷新后关闭旧表单，新版本的新 AI 草稿可正常提交一次（含人工增补）。
-    await page.keyboard.press('Escape')
-    state.makeCommand = item => ({
-      ...item.view, request: 'r6-order-v2', type: 'workbench_view', subject: item.subject_id,
-      nodes: [item.view.nodes[0].split(' | ')[0]], window: null, note: 'V2_AI 新意见'
-    })
-    await page.locator('.workbench-composer').getByRole('button', { name: '展开工作台对话' }).click()
-    await ask('重新定位节点')
-    await expect(bar).toContainText('V2_AI 新意见')
-    await bar.getByRole('button', { name: /带入不通过原因/ }).click()
-    await page.getByLabel('收起对话').click()
-    await openQueue(page)
-    await row.getByRole('button', { name: '不通过', exact: true }).click()
-    const fresh = ['V2_AI 新意见', '新增人工补充：按 V2 核对。'].join(String.fromCharCode(10))
-    await expect(textarea).toHaveValue('V2_AI 新意见')
-    await textarea.fill(fresh)
-    await actionPanel.getByRole('button', { name: '提交并增量研判' }).click()
-    await expect.poll(() => state.feedback.length).toBe(1)
-    expect(state.feedback[0]).toMatchObject({ code: 'FA-2', verdict: 'fail', reason: fresh })
-  }
-})
-}
+// 工单侧的协作条已随 2026-12-28 改版下线（关键理由区替代其位置）：「带入不通过原因」草稿入口
+// 随之移除，原第四/五/六轮的 AI 草稿预填用例随之删除；队列表单机制由单测与上面的 409 用例覆盖。
