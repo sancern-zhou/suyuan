@@ -23,6 +23,7 @@ from typing import Any
 
 from app.services.jiangsu_fault_reason_graph.mapping import (
     PhenomenonMap,
+    instrument_template_issue,
     normalize_factor,
     parse_instrument_parameter_alarm,
 )
@@ -41,11 +42,12 @@ class ClueNote:
     factor: str | None = None
     reason: str = ""
     hint_patterns: dict[str, int] = field(default_factory=dict)   # 仅诊断：正文提示的因子组合 → 线索条数
+    refs: tuple[str, ...] = ()      # 这批线索的 tag_id（线索编号，保留以便回查原始告警）
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "rule": self.rule, "status": self.status, "count": self.count, "factor": self.factor,
-            "reason": self.reason, "hint_patterns": dict(self.hint_patterns),
+            "reason": self.reason, "hint_patterns": dict(self.hint_patterns), "refs": list(self.refs),
         }
 
 
@@ -110,12 +112,14 @@ def build_groups(
     evidence = event.get("evidence") if isinstance(event.get("evidence"), dict) else {}
     records = [*(evidence.get("alarms") or []), evidence.get("alarm")]
     pollutant_by_id: dict[str, str | None] = {}
+    pollutant_raw_by_id: dict[str, Any] = {}
     call_type_by_id: dict[str, str] = {}
     for record in records:
         if not isinstance(record, dict) or record.get("id") in (None, ""):
             continue
         key = str(record["id"])
         if record.get("pollutant") not in (None, ""):
+            pollutant_raw_by_id[key] = record.get("pollutant")
             pollutant_by_id[key] = normalize_factor(record.get("pollutant"))
         if record.get("callType"):
             call_type_by_id[key] = str(record["callType"])
@@ -124,7 +128,12 @@ def build_groups(
         return call_type_by_id.get(str(tag.get("clue_id") or ""))
 
     def reading(tag: dict[str, Any]):
-        """一条线索的 (rule, factor, parameter, device_model, issue)；受控模板规则先按模板解析。"""
+        """一条线索的 (rule, factor, parameter, device_model, issue)；受控模板规则逐线索核对。
+
+        因子来源优先级：结构化字段（证据记录 pollutant，先归一化别名）→ 登记模板 tag_object。
+        结构化因子未知编码、模板因子未知编码、结构化与模板因子互相矛盾分别记不同原因；
+        模板不匹配、单位不在允许值、数值与方向明确矛盾也各记原因。问题只落在出问题的线索上。
+        """
         rule = str(tag.get("tag_name") or "").strip()
         call_type = call_type_of(tag)
         template = mapping.template_for(rule, call_type=call_type)
@@ -133,11 +142,31 @@ def build_groups(
         parsed = parse_instrument_parameter_alarm(tag.get("tag_object"))
         if parsed is None:
             return rule, None, None, None, ("info_missing", f"仪器告警模板不匹配（{template}）")
-        factor = normalize_factor(parsed.factor)
-        allowed = mapping.units_for(rule, call_type=call_type, parameter=parsed.parameter)
-        issue = None
-        if allowed and parsed.unit.strip().lower() not in allowed:
-            issue = ("conflict", f"参数 {parsed.parameter} 的单位 {parsed.unit!r} 不在允许范围")
+        raw_pollutant = pollutant_raw_by_id.get(str(tag.get("clue_id") or ""))
+        template_factor = normalize_factor(parsed.factor)
+        factor: str | None = None
+        issue: tuple[str, str] | None = None
+        if raw_pollutant not in (None, ""):
+            structured = normalize_factor(raw_pollutant)
+            if structured is None:
+                issue = ("info_missing", f"结构化因子编码未知：{str(raw_pollutant)!r}（证据记录 pollutant）")
+            elif template_factor is None:
+                issue = ("info_missing", f"模板因子编码未知：{parsed.factor!r}（tag_object 模板）")
+                factor = structured
+            elif template_factor != structured:
+                issue = ("conflict", f"结构化因子 {structured} 与模板因子 {template_factor} 冲突"
+                                     f"（证据记录 pollutant / tag_object 模板）")
+                factor = structured
+            else:
+                factor = structured
+        else:
+            factor = template_factor
+        if issue is None:
+            allowed = mapping.units_for(rule, call_type=call_type, parameter=parsed.parameter)
+            if allowed and parsed.unit.strip().lower() not in allowed:
+                issue = ("conflict", f"参数 {parsed.parameter} 的单位 {parsed.unit!r} 不在允许范围（tag_object 模板）")
+        if issue is None:
+            issue = instrument_template_issue(parsed)
         return rule, factor, parsed.parameter, parsed.device_model, issue
 
     # 分组键：普通规则（规则，因子）；受控模板规则（规则，因子，参数，型号，模板问题）。
@@ -162,9 +191,10 @@ def build_groups(
             if parameter and resolution.reason in {"该参数未登记现象", "该因子的此参数未登记现象"}:
                 reason = f"{resolution.reason}（{parameter}）"
             key = (rule, resolution.status, factor, parameter, reason)
-            note = notes.setdefault(key, {"count": 0, "patterns": Counter()})
+            note = notes.setdefault(key, {"count": 0, "patterns": Counter(), "refs": set()})
             note["count"] += len(bucket)
             note["patterns"].update(patterns)
+            note["refs"].update(str(tag.get("tag_id")) for tag in bucket if tag.get("tag_id"))
             continue
         refs = tuple(sorted({str(tag.get("tag_id")) for tag in bucket if tag.get("tag_id")}))
         scope = SINGLE_FACTOR if factor is not None and len(bucket) == len(clue_tags) else None
@@ -185,7 +215,7 @@ def build_groups(
                                 accompanies=accompanies, conflicts=()))
     ordered_notes = tuple(
         ClueNote(rule=rule, status=status, count=note["count"], factor=factor, reason=reason,
-                 hint_patterns=dict(sorted(note["patterns"].items())))
+                 hint_patterns=dict(sorted(note["patterns"].items())), refs=tuple(sorted(note["refs"])))
         for (rule, status, factor, _parameter, reason), note in sorted(
             notes.items(), key=lambda item: (item[0][0], item[0][1], item[0][2] or "", item[0][3] or "", item[0][4]))
     )

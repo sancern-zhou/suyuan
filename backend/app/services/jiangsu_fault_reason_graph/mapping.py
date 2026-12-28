@@ -20,6 +20,7 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 # 六项污染物及其常见写法。因子只在这个封闭集合里认定，别的一律当作未知。
@@ -91,6 +92,27 @@ def parse_instrument_parameter_alarm(text: Any) -> InstrumentParameterAlarm | No
         factor=parts["factor"], vendor=parts["vendor"].strip(), model=parts["model"].strip(),
         parameter=parts["parameter"].strip(), value=parts["value"], unit=parts["unit"].strip(),
         direction=parts["direction"], limit=parts["limit"])
+
+
+def instrument_template_issue(parsed: InstrumentParameterAlarm) -> tuple[str, str] | None:
+    """核对模板数值与方向的矛盾（评审 16.1）：同一语句内同单位比较显示值与限定值。
+
+    显示值与限定值明确矛盾（「超过」却小于、「低于」却大于）→ ``("conflict", 原因)``；
+    两者相等时比较规则与舍入精度未核实，不能当作正常越限也不判冲突 → ``("info_missing", 原因)``；
+    正常越限返回 None。只用于映射核对，不据此认定设备故障或数据无效。
+    """
+    try:
+        value, limit = Decimal(parsed.value), Decimal(parsed.limit)
+    except (InvalidOperation, ValueError):
+        return ("info_missing", "数值无法解析为十进制，不能核对与限定值的关系")
+    if value == limit:
+        return ("info_missing",
+                f"显示值等于限定值（{parsed.value} / {parsed.limit}），比较规则与舍入精度未核实")
+    if parsed.direction == "超过" and value < limit:
+        return ("conflict", f"数值 {parsed.value} 未超过限定值 {parsed.limit}，与「超过」方向矛盾")
+    if parsed.direction == "低于" and value > limit:
+        return ("conflict", f"数值 {parsed.value} 未低于限定值 {parsed.limit}，与「低于」方向矛盾")
+    return None
 
 
 @dataclass(frozen=True, slots=True)

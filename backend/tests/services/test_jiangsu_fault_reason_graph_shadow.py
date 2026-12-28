@@ -362,7 +362,7 @@ def test_unmapped_event_is_an_explicit_empty_not_an_error(tmp_path):
     assert record["retrieval"]["status"] == "empty" and record["retrieval"]["paths"] == []
     assert record["grouping"]["notes"] == [
         {"rule": "仪器状态超上下限报警", "status": "unmapped", "count": 1, "factor": None,
-         "reason": "规则未登记", "hint_patterns": {}}]
+         "reason": "规则未登记", "hint_patterns": {}, "refs": ["alarm:9:alarm"]}]
     assert "不表示已排除任何故障" in record["summary"]
 
 

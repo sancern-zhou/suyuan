@@ -129,3 +129,34 @@ def test_four_conditions_are_identical_for_mapping_and_paths():
         outputs.append((grouping.groups[0].to_dict(), guidance.status,
                         [p.cause_id for p in guidance.paths], block.to_dict()))
     assert all(item == outputs[0] for item in outputs[1:])
+
+
+def test_same_budget_checks_preserving_alternative_offline_comparison():
+    """评审 16.3：350 字预算下现版只剩候选名；离线给出同预算保留鉴别检查的对照（未改生产渲染器）。"""
+    from app.services.jiangsu_fault_reason_graph import render as render_module
+
+    mapping = _mapping()
+    _, index = _replay_index()
+    grouping = build_groups(_event([_flow_tag()]), mapping)
+    guidance = retrieve_guidance(index, grouping.groups)
+    block = render_block(guidance, index, phenomena=1)
+    assert block.degraded == (DROP_SUPPORTS, CHECK_ONLY, NAMES_ONLY) and "：查" not in block.text
+
+    paths = guidance.render(index)["data"]["paths"]
+    lines = [render_module._candidate_lines(index, path)["check"] for path in paths]
+    assert len(lines) == 6
+    keep = 0
+    alternative = ""
+    for k in range(len(lines) + 1):
+        body = [TITLE, *(f"- {line}" for line in lines[:k]), LIMITS]
+        if k < len(lines):
+            body.append(render_module.OMITTED.format(n=len(lines) - k))
+        candidate = "\n".join(body)
+        if len(candidate) > block.limit:
+            break
+        keep, alternative = k, candidate
+    # 同预算（≤350）：保留 3 个候选的检查与削弱条件，其余 3 项显式计数
+    assert 0 < keep < len(lines) and len(alternative) <= block.limit
+    assert alternative.startswith(TITLE) and LIMITS in alternative
+    assert "另有3项未展示，可按需查询。" in alternative and alternative.count("：查") == keep == 3
+    assert "则削弱" in alternative
