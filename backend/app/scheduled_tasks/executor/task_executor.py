@@ -34,6 +34,11 @@ _COMPACT_VALUE_MAX_CHARS = 200
 _COMPACT_CONTAINER_MAX_CHARS = 400
 SCHEDULED_HISTORY_SEARCH_TOOL = "search_scheduled_task_history"
 SCHEDULED_BROADCAST_TOOL = "broadcast_social_users"
+# 事件发布方可在 payload 里携带一段可信参考文本（如诊断指引），任务执行器把它渲染成
+# 独立区块（不参与事件上下文 JSON，不参与超限压缩，避免同一内容重复注入或被截断）。
+# 本层只做通用渲染，不解释内容；是否携带、写什么由事件发布方决定，默认不携带。
+TRUSTED_GUIDANCE_KEY = "trusted_guidance"
+TRUSTED_GUIDANCE_TITLE = "## 可信指引（待核假设，不作证据）"
 
 
 def task_model_scope(task: ScheduledTask):
@@ -79,6 +84,10 @@ def _compact_value(value):
 def _render_event_context(event) -> str:
     """Render trusted event context, compacting oversized payloads."""
     data = event.model_dump(mode="json")
+    payload = data.get("payload")
+    if isinstance(payload, dict) and TRUSTED_GUIDANCE_KEY in payload:
+        # 可信指引在独立区块里出现一次（见 _build_task_prompt），不进事件上下文 JSON。
+        data["payload"] = {key: value for key, value in payload.items() if key != TRUSTED_GUIDANCE_KEY}
     rendered = json.dumps(data, ensure_ascii=False, indent=2, default=str)
     if len(rendered) <= EVENT_CONTEXT_MAX_CHARS:
         return f"## 可信事件上下文\n{rendered}"
@@ -902,6 +911,9 @@ class ScheduledTaskExecutor:
         if business_section:
             sections.append(business_section)
         if event is not None:
+            guidance = (event.payload or {}).get(TRUSTED_GUIDANCE_KEY)
+            if isinstance(guidance, str) and guidance.strip():
+                sections.append(f"{TRUSTED_GUIDANCE_TITLE}\n{guidance.strip()}")
             sections.append(_render_event_context(event))
         if execution_id:
             sections.append(

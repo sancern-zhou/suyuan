@@ -594,6 +594,59 @@ def test_review_prompt_binds_subject_and_evidence_path(tmp_path):
     assert "真实文件路径" in prompt
 
 
+GUIDANCE = "诊断指引｜待核假设，不能作证\n- 候选A：查比对邻站"
+
+
+def _guidance_event(**extra):
+    return TaskEvent(event_id="event-guide", event_type="test.review", attributes={"business_id": "event-guide"},
+                     payload={"trusted_guidance": GUIDANCE, "evidence_package_path": "backend/x/index.json", **extra})
+
+
+def _guide_task():
+    return ScheduledTask(task_id="task-guide", name="审核", description="审核", prompt="审核",
+                         trigger_type="event", event_type="test.review")
+
+
+def test_trusted_guidance_renders_once_outside_the_event_context():
+    """payload 携带可信参考文本时渲染成独立区块：只出现一次，事件上下文 JSON 不再重复携带。"""
+    prompt = ScheduledTaskExecutor._build_task_prompt("审核", _guide_task(), event=_guidance_event(),
+                                                      execution_id="exec-guide")
+
+    assert prompt.count("诊断指引｜待核假设") == 1
+    assert "## 可信指引（待核假设，不作证据）\n" + GUIDANCE in prompt
+    event_context = prompt[prompt.find("## 可信事件上下文"):]
+    assert "trusted_guidance" not in event_context
+    assert '"evidence_package_path": "backend/x/index.json"' in event_context
+    # 区块在事件上下文之前，历史案例之后、执行标识之前的分区顺序保持不变
+    assert prompt.find("## 可信指引（待核假设，不作证据）") < prompt.find("## 可信事件上下文")
+
+
+def test_payload_without_guidance_is_unchanged_and_blank_guidance_is_ignored():
+    plain = TaskEvent(event_id="event-guide", event_type="test.review", attributes={}, payload={"k": "v"})
+    prompt = ScheduledTaskExecutor._build_task_prompt("审核", _guide_task(), event=plain)
+    assert "可信指引" not in prompt and '"k": "v"' in prompt
+    blank = _guidance_event(trusted_guidance="   ")
+    prompt = ScheduledTaskExecutor._build_task_prompt("审核", _guide_task(), event=blank)
+    assert "可信指引" not in prompt
+
+
+def test_trusted_guidance_survives_event_context_compaction_boundaries():
+    """超限压缩时区块不参与：payload 整体省略后，独立区块与属性里的证据入口仍完整在首次请求里。"""
+    huge = {f"pad{index}": "字" * 300 for index in range(100)}
+    prompt = ScheduledTaskExecutor._build_task_prompt("审核", _guide_task(), event=_guidance_event(**huge))
+    assert GUIDANCE in prompt                            # 独立区块完整
+    event_context = prompt[prompt.find("## 可信事件上下文"):]
+    assert "trusted_guidance" not in event_context       # JSON 里不重复
+    assert "<payload 过大，已整体省略" in event_context  # 压缩照常发生，不因区块被绕过
+
+
+def test_stale_guidance_type_in_payload_is_ignored():
+    event = TaskEvent(event_id="event-guide", event_type="test.review", attributes={},
+                      payload={"trusted_guidance": ["不是字符串"]})
+    prompt = ScheduledTaskExecutor._build_task_prompt("审核", _guide_task(), event=event)
+    assert "可信指引" not in prompt
+
+
 class _SubmissionTool:
     expects_submission = True
 
