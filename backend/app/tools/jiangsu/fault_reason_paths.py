@@ -57,16 +57,39 @@ def _record_payload(record: dict[str, Any]) -> dict[str, Any]:
     asset = record.get("asset") or {}
     detail = record.get("detail") or {}
     paths = detail.get("paths") or []
+    gaps = detail.get("gaps") or (record.get("retrieval") or {}).get("gaps") or []
     return {
         "asset": {"version": asset.get("version"), "released": asset.get("released"),
                   "content_digest": asset.get("content_digest")},
         "judgment_attempt": record.get("judgment_attempt"),
         "block_text": (record.get("block") or {}).get("text") or "",
         "paths": paths,
-        "gaps": detail.get("gaps") or [],
+        "gaps": gaps,
         "omitted": detail.get("omitted") or [],
         "edge_ids": sorted({edge for path in paths for edge in path.get("tail_edge_ids") or []}),
     }
+
+
+def _delivery_policy_problem(record: dict[str, Any], config: dict[str, Any]) -> str | None:
+    """发布隔离与版本复核（评审 10.1 P0）：交付前确认当前仍以已发布的同一版本资产服务。
+
+    ``production_asset_digest`` 按生产闸门加载当前配置的资产：未发布、已撤回（retired 过不了
+    闸门）、缺失或校验失败都返回错误原因；摘要与冻结记录不一致即视为版本已切换，停止引用。
+    """
+    from app.services.jiangsu_fault_reason_graph.shadow import (
+        ALLOW_UNRELEASED_KEY, ASSET_KEY, production_asset_digest)
+
+    if config.get(ALLOW_UNRELEASED_KEY) is True:
+        return "配置处于允许未发布资产的隔离影子模式"
+    asset = record.get("asset") or {}
+    if asset.get("released") is not True:
+        return "本轮记录使用的资产未发布"
+    digest, error = production_asset_digest(str(config.get(ASSET_KEY) or ""))
+    if error:
+        return f"当前知识资产不可用：{error[:120]}"
+    if digest != asset.get("content_digest"):
+        return "知识版本已变化"
+    return None
 
 
 class JiangsuQueryFaultReasonPathsTool(LLMTool):
@@ -83,16 +106,15 @@ class JiangsuQueryFaultReasonPathsTool(LLMTool):
 
     async def execute(self, context=None, **kwargs) -> dict[str, Any]:
         if kwargs:
-            return {"success": False, "status": "failed",
-                    "summary": "本工具不接受任何参数：事件、轮次与知识版本由服务端绑定，防止跨事件越权查询。"}
+            return _failed("本工具不接受任何参数：事件、轮次与知识版本由服务端绑定，防止跨事件越权查询。")
         try:
             return await asyncio.to_thread(self._read_round, context)
         except ValueError as exc:
-            return {"success": False, "status": "failed", "summary": str(exc)}
+            return _failed(str(exc))
         except Exception as exc:  # noqa: BLE001 - 查询失败如实回执，不编造路径
             logger.warning("jiangsu_fault_reason_paths_query_failed", error=f"{type(exc).__name__}: {str(exc)[:160]}")
-            return {"success": False, "status": "failed",
-                    "summary": f"诊断路径查询失败：{type(exc).__name__}。按本案证据继续研判，稍后可重试。"}
+            return _failed(f"诊断路径查询失败：{type(exc).__name__}。按本案证据继续研判，稍后可重试。",
+                           reason="query_error")
 
     def _read_round(self, context) -> dict[str, Any]:
         from app.services.jiangsu_fault_reason_graph.shadow import log_query_read
@@ -103,14 +125,25 @@ class JiangsuQueryFaultReasonPathsTool(LLMTool):
         root = service.packages.root
         config = service.load_config()
         if config.get(QUERY_TOOL_KEY) is not True:
-            return {"success": False, "status": "failed",
-                    "summary": "诊断图谱主动查询未开启；按本案证据继续研判。"}
+            return _failed("诊断图谱主动查询未开启；按本案证据继续研判。", event_id=event_id, reason="disabled")
+        if service._graph_config_conflict():
+            return _failed("执行记忆与本轮图谱交付存在配置冲突；本轮不交付图谱，按本案证据继续研判。",
+                           event_id=event_id, reason="history_learning_conflict")
         data = read_dispatch(root, event_id, attrs)
         record = (data.get("payload") or {}).get("diagnostic_guidance")
         if not record:
-            return {"success": True, "status": "empty", "summary": "本轮派发没有诊断图谱记录"
-                    "（图谱预检索未开启或未运行）；这不表示已排除任何故障，按本案证据继续研判。",
-                    "data": {"event_id": event_id, "paths": []}}
+            return {
+                "status": "empty", "success": True,
+                "summary": "本轮派发没有诊断图谱记录（图谱预检索未开启或未运行）；"
+                           "这不表示已排除任何故障，按本案证据继续研判。",
+                "data": {"event_id": event_id, "paths": [], "gaps": []},
+                "metadata": {"tool_name": TOOL_NAME, "event_id": event_id, "path_count": 0, "attempt": None},
+            }
+        problem = _delivery_policy_problem(record, config)
+        if problem:
+            logger.warning("jiangsu_fault_reason_paths_rejected", event_id=event_id, reason=problem)
+            return _failed(f"本轮冻结的诊断路径不再可交付（{problem}）；已停止引用，按本案证据继续研判。",
+                           event_id=event_id, reason=problem)
         payload = _record_payload(record)
         log_error = None
         try:
@@ -120,19 +153,39 @@ class JiangsuQueryFaultReasonPathsTool(LLMTool):
         except Exception as exc:  # noqa: BLE001 - 轨迹写不下不吞查询结果
             log_error = f"{type(exc).__name__}: {str(exc)[:120]}"
             logger.warning("jiangsu_fault_reason_paths_log_failed", error=log_error)
+        metadata = {
+            "tool_name": TOOL_NAME, "event_id": event_id, "path_count": len(payload["paths"]),
+            "gap_count": len(payload["gaps"]), "attempt": payload["judgment_attempt"],
+            "asset_version": payload["asset"]["version"], "asset_digest": payload["asset"]["content_digest"],
+            **({"read_log_error": log_error} if log_error else {}),
+        }
         if not payload["paths"]:
-            payload["gaps"] = payload["gaps"] or ((record.get("retrieval") or {}).get("gaps") or [])
-            return {"success": True, "status": "empty",
-                    "summary": "本轮图谱没有匹配到已发布路径；这不表示已排除任何故障，按本案证据继续研判。",
-                    "data": {"event_id": event_id, "paths": [], "gaps": payload["gaps"],
-                             "asset": payload["asset"], **({"read_log_error": log_error} if log_error else {})}}
-        summary = (f"已展开本轮 {len(payload['paths'])} 条获准路径（知识版本 {payload['asset']['version']}，"
-                   f"released={payload['asset']['released']}）；待核假设不能作为本案证据引用。")
+            return {
+                "status": "empty", "success": True,
+                "summary": "本轮图谱没有匹配到已发布路径；这不表示已排除任何故障，按本案证据继续研判。",
+                "data": {"event_id": event_id, "paths": [], "gaps": payload["gaps"],
+                         "asset": payload["asset"]},
+                "metadata": metadata,
+            }
+        summary = (f"已展开本轮 {len(payload['paths'])} 条获准路径（知识版本 {payload['asset']['version']}）；"
+                   "待核假设不能作为本案证据引用。")
         if payload["omitted"]:
             summary += f" 另有{len(payload['omitted'])}条路径本轮未获准展示。"
-        return {"success": True, "status": "success", "summary": summary,
-                "data": {"event_id": event_id, **payload,
-                         **({"read_log_error": log_error} if log_error else {})}}
+        status = "partial" if payload["gaps"] else "success"
+        if payload["gaps"]:
+            summary += f" 部分线索组没有已发布路径（{len(payload['gaps'])} 项缺口），按本案证据继续研判。"
+        return {"status": status, "success": True, "summary": summary,
+                "data": {"event_id": event_id, **payload}, "metadata": metadata}
+
+
+def _failed(summary: str, *, event_id: str | None = None, reason: str | None = None) -> dict[str, Any]:
+    """执行失败 / 拒绝交付：data 置空，不下发任何路径（查询规范四态之 failed）。"""
+    metadata: dict[str, Any] = {"tool_name": TOOL_NAME}
+    if event_id:
+        metadata["event_id"] = event_id
+    if reason:
+        metadata["reason"] = reason
+    return {"status": "failed", "success": False, "summary": summary, "data": None, "metadata": metadata}
 
 
 def _execution_id(context) -> str:

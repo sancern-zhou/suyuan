@@ -349,6 +349,18 @@ def test_settings_validation():
         sh.validate_settings({"fault_reason_graph_shadow_allow_unreleased": True})
     sh.validate_settings({"fault_reason_graph_shadow_enabled": True, "fault_reason_graph_asset": "kg.json",
                           "fault_reason_graph_shadow_allow_unreleased": True})
+    # 发布隔离（评审 10.1 P0）：允许未发布资产只用于隔离影子，不得与任何正式交付开关同时开启
+    for combo in ({"fault_reason_graph_direct_inject_enabled": True},
+                  {"fault_reason_graph_detail_file_enabled": True},
+                  {"fault_reason_graph_query_tool_enabled": True}):
+        with pytest.raises(ValueError, match="只允许隔离影子"):
+            sh.validate_settings({"fault_reason_graph_shadow_enabled": True, "fault_reason_graph_asset": "kg.json",
+                                  "fault_reason_graph_shadow_allow_unreleased": True, **combo})
+    # 未发布影子 + 正式交付同时开启，即使未开主开关也拒绝
+    with pytest.raises(ValueError):
+        sh.validate_settings({"fault_reason_graph_asset": "kg.json",
+                              "fault_reason_graph_shadow_allow_unreleased": True,
+                              "fault_reason_graph_direct_inject_enabled": True})
 
 
 # ---------- 影子预检索 ----------
@@ -389,6 +401,12 @@ def test_shadow_guidance_budget_class_follows_the_number_of_phenomena(tmp_path):
     # 断数已登记但没有已发布路径：只报缺口，不编造候选
     assert record["retrieval"]["status"] == "partial" and record["retrieval"]["path_count"] == 2
     assert record["retrieval"]["gaps"] == ["无已发布的适用路径"]
+    # 评审 10.1 P0 部分命中：partial 也必须有区块与明细——有可用路径就保留鉴别方法，缺口随块标明
+    assert record["block"] and record["block"]["text"].startswith("诊断指引｜待核假设")
+    assert "待定解释：无已发布的适用路径" in record["block"]["text"]
+    assert sorted(record["block"]["included_causes"]) == ["cause.env_change", "cause.instrument"]
+    assert sorted(item["cause_id"] for item in record["detail"]["paths"]) == ["cause.env_change", "cause.instrument"]
+    assert record["detail"]["gaps"] == ["无已发布的适用路径"]
 
 
 def test_unmapped_event_is_an_explicit_empty_not_an_error(tmp_path):
@@ -521,3 +539,72 @@ def test_replay_script_refuses_a_non_empty_output_directory_before_touching_the_
          "--out", str(tmp_path), "--env-file", str(tmp_path / "missing.env")],
         capture_output=True, text=True, encoding="utf-8", timeout=120)
     assert completed.returncode == 2 and "须为空" in completed.stderr
+
+
+# ---------- 评审 10.1 整改：冻结与重试、渲染失败、空/失败不出区块 ----------
+
+def _pm10_event() -> dict:
+    return _event([_tag("监测数据实时报警", "alarm:1:alarm", start=T0, clue_id="1")],
+                  alarms=[{"id": "1", "callType": "RealTimeAlarm", "pollutant": "PM10"}])
+
+
+def test_empty_and_failed_records_have_no_block_or_detail(tmp_path):
+    _write_asset(tmp_path)
+    asset = sh.load_asset("kg.json", allow_unreleased=True, project_root=tmp_path)
+    empty = sh.shadow_guidance(_event([_tag("断数报警", "alarm:2:alarm", start=T0, clue_id="2")]), None,
+                               card=_card(), asset=asset)
+    assert empty["retrieval"]["status"] == "empty" and "block" not in empty and "detail" not in empty
+    failed = sh.failed_record(_event([]), card=_card(), settings=sh.ShadowSettings(False, "", False), problems=["x"])
+    assert "block" not in failed and "detail" not in failed
+
+
+def test_render_failure_is_recorded_without_block_and_does_not_break_the_record(tmp_path, monkeypatch):
+    from app.services.jiangsu_fault_reason_graph import render as render_module
+
+    _write_asset(tmp_path, released=True)
+    asset = sh.load_asset("kg.json", allow_unreleased=False, project_root=tmp_path)
+    monkeypatch.setattr(render_module, "render_block",
+                        lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("render boom")))
+    record = sh.shadow_guidance(_pm10_event(), None, card=_card(), asset=asset)
+    assert record["error"] is None and record["retrieval"]["status"] == "success"
+    assert record["block"] is None and record["render_error"].startswith("RuntimeError")
+    assert "detail" not in record
+
+
+def test_same_card_retry_reuses_the_frozen_record_and_stops_when_the_asset_changes(tmp_path):
+    """评审 10.1 P1 冻结与重试：同轮重试复用获准的 V1；资产变版则停止引用并记录，禁止静默换版。"""
+    import os
+    from dataclasses import replace as _replace
+
+    _write_asset(tmp_path, released=True)
+    settings = sh.ShadowSettings.from_config(
+        {"fault_reason_graph_shadow_enabled": True, "fault_reason_graph_asset": "kg.json"})
+    first = sh.run_shadow_sync(settings, _pm10_event(), _card(dispatch_token="tok-1"), None,
+                               tmp_path, None, tmp_path)
+    assert first["error"] is None and first["block"] and first.get("record_ref")
+    freeze = {"task_id": "task:1", "record_ref": first["record_ref"],
+              "asset": {"ref": "kg.json", "version": first["asset"]["version"],
+                        "content_digest": first["asset"]["content_digest"], "released": True}}
+    retry = sh.run_shadow_sync(settings, _pm10_event(),
+                               _card(dispatch_token="tok-2", automatic_attempts=2, guidance_freeze=freeze),
+                               None, tmp_path, None, tmp_path)
+    assert retry.get("frozen_reuse") is True
+    assert retry["block"] == first["block"] and retry["detail"] == first["detail"]
+    assert retry["dispatch_token"] == "tok-1"          # 记录内容保持首试冻结版本
+    assert len(list((tmp_path / sh.SHADOW_DIRNAME).glob("*/*.json"))) == 1   # 复用不写新文件
+
+    # 资产换版（内容摘要变化）：同轮重试停止引用，不静默换到新版本
+    folder = tmp_path / "projects" / "jiangsu-ops" / "fault_reason_graph"
+    graph = _asset_graph(released=True)
+    renamed = _replace(graph, nodes=tuple(
+        _replace(node, name="仪器异常（新版）") if node.id == "cause.instrument" else node for node in graph.nodes))
+    graph2 = _replace(renamed, version=_replace(renamed.version, content_digest=renamed.content_digest()))
+    path = folder / "kg.json"
+    path.write_text(json.dumps(graph_to_dict(graph2), ensure_ascii=False), encoding="utf-8")
+    stamp = (path.stat().st_mtime_ns + 10 ** 9)
+    os.utime(path, ns=(stamp, stamp))
+    stopped = sh.run_shadow_sync(settings, _pm10_event(),
+                                 _card(dispatch_token="tok-3", automatic_attempts=3, guidance_freeze=freeze),
+                                 None, tmp_path, None, tmp_path)
+    assert stopped["retrieval"]["status"] == "failed" and stopped["error"] is not None
+    assert "停止引用" in stopped["error"]["message"] and "block" not in stopped

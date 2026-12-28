@@ -7,13 +7,16 @@
 三条硬约束：
 
 - **唯一性**：``row_id`` 全局唯一；``order_id`` 只能属于一个 ``event_id``；同一 ``order_id``
-  的各行 ``target`` 必须一致（一单多行不能被标成互相矛盾的层）。违反即抛错，不静默覆盖。
-- **事件级来源隔离**：分组单位是 ``event_id``（智能事件及其关联的全部工单）。同一事件的
-  所有工单、所有行只落一侧。``excluded_source_ids`` 给出归纳时必须整体排除的事件与工单。
+  的各行 ``target`` 必须一致（一单多行不能被标成互相矛盾的层）；同一事件的全部行必须标成
+  同一个主要验证目标（主层），辅助标签放 ``extra_labels``——跨层冲突交专家确认，不静默选层。
+- **事件级来源隔离与抽样单位**：分组与抽签单位都是 ``event_id``（智能事件及其关联的全部
+  工单）。同一事件的所有工单、所有行只落一侧，也只在它的主层里计一个可用事件。分层计划
+  与缺口都按事件计；工单数与行数另存供追溯。``excluded_source_ids`` 给出归纳时必须整体
+  排除的事件与工单。
 - **完整内容版本冻结**：``digest`` 覆盖全部候选的全部字段、种子与计划表。任何标注、顺序
   无关的内容变化都会改变 digest；输入书写顺序不改变 digest。
 
-抽签顺序由 ``sha256(seed|row_id)`` 决定，与输入顺序无关。
+抽签顺序由 ``sha256(seed|event_id)`` 决定，与输入顺序无关。
 """
 from __future__ import annotations
 
@@ -90,10 +93,12 @@ class Candidate:
 @dataclass(frozen=True, slots=True)
 class Stratum:
     target: str
-    planned: int                   # 计划抽的工单数
-    available: int                 # 该层可抽的工单数（与 planned 同单位；一单多行只算一单）
-    selected: tuple[str, ...]      # 抽中的工单的代表行
-    short_by: int                  # 0 表示满足；正数表示缺口
+    planned: int                   # 计划抽的事件数
+    available: int                 # 该层可抽的独立事件数（一事件多工单多行只算一个事件）
+    selected: tuple[str, ...]      # 抽中的事件号（排序）
+    short_by: int                  # 0 表示满足；正数表示缺口（按事件计）
+    order_count: int = 0           # 该层可用事件关联的工单数（追溯用，不参与抽签）
+    row_count: int = 0             # 该层可用事件的候选行数（追溯用，不参与抽签）
 
 
 @dataclass(frozen=True, slots=True)
@@ -157,6 +162,7 @@ def validate_candidates(candidates: tuple[Candidate, ...]) -> None:
     seen_rows: dict[str, Candidate] = {}
     order_event: dict[str, str] = {}
     order_target: dict[str, ValidationTarget] = {}
+    event_target: dict[str, ValidationTarget] = {}
     for cand in candidates:
         if not cand.row_id or not cand.order_id or not cand.event_id:
             raise HoldoutError(f"候选 {cand.row_id!r} 缺少 row_id / order_id / event_id")
@@ -174,50 +180,55 @@ def validate_candidates(candidates: tuple[Candidate, ...]) -> None:
                 f"{order_target[cand.order_id]} 与 {cand.target}"
             )
         order_target[cand.order_id] = cand.target
+        if cand.event_id in event_target and event_target[cand.event_id] != cand.target:
+            # 每事件一个主层；跨层冲突不能静默选层，交专家确认标注。
+            raise HoldoutError(
+                f"事件 {cand.event_id} 的候选行被标到不同主层："
+                f"{event_target[cand.event_id]} 与 {cand.target}（跨层冲突需专家确认；辅助标签放 extra_labels）"
+            )
+        event_target[cand.event_id] = cand.target
 
 
 def split(
     candidates: tuple[Candidate, ...], *, seed: str, ratios: dict[str, float] | None = None
 ) -> Split:
-    """按层抽样。``ratios`` 可对稀有层过采样（默认每层按计划例数抽，不足则全取）。
+    """按层抽样。``ratios`` 可对稀有层过采样（默认每层按计划事件数抽，不足则全取）。
 
-    抽签顺序由 ``sha256(seed|row_id)`` 决定，与输入顺序无关。同一事件（``event_id``）的全部行
-    只会整体落在一侧；多版本工单与已撤回工单优先选入留出集以覆盖冲突表单。
+    抽签单位是独立事件：抽签顺序由 ``sha256(seed|event_id)`` 决定，与输入顺序无关。
+    抽中一个事件即整体落入留出集（其全部工单与版本一起隔离）。含多版本或已撤回工单的
+    事件优先选入留出集，以覆盖冲突表单。分层计数 realized 与缺口都按事件计。
     """
     validate_candidates(candidates)
     digest = content_digest(candidates, seed=seed)
-    by_layer: dict[str, list[Candidate]] = {}
+    events: dict[str, list[Candidate]] = {}
     for cand in candidates:
-        by_layer.setdefault(_layer_of(cand.target), []).append(cand)
+        events.setdefault(cand.event_id, []).append(cand)
+    by_layer: dict[str, dict[str, list[Candidate]]] = {}
+    for event_id, rows in events.items():
+        by_layer.setdefault(_layer_of(rows[0].target), {})[event_id] = rows
     uncovered = set(by_layer) - set(PLANNED)
     if uncovered:
         # 计划表漏了某个层：该层候选会被静默跳过，既抽不到也不出现在任何层的记录里。
         raise HoldoutError(f"候选落在计划表没有的层：{sorted(uncovered)}")
 
-    chosen: dict[str, Candidate] = {}
+    selected_events: set[str] = set()
     strata: list[Stratum] = []
-    held_orders: set[str] = set()
     for layer, planned in PLANNED.items():
-        pool = sorted(by_layer.get(layer, ()), key=lambda c: (_draw_key(seed, c.row_id), c.row_id))
-        pool.sort(key=lambda c: (not c.multi_version and not c.revoked_order))
+        pool = by_layer.get(layer, {})
+        ordered = sorted(pool, key=lambda event_id: (_draw_key(seed, event_id), event_id))
+        ordered.sort(key=lambda event_id: not any(c.multi_version or c.revoked_order for c in pool[event_id]))
         target_n = planned if ratios is None else max(1, round(planned * ratios.get(layer, 1.0)))
-        taken: list[str] = []
-        for cand in pool:
-            if len(taken) >= target_n:
-                break
-            if cand.order_id in held_orders:
-                continue  # 同一工单的行只计一次
-            held_orders.add(cand.order_id)
-            chosen[cand.row_id] = cand
-            taken.append(cand.row_id)
+        taken = ordered[:target_n]
+        selected_events.update(taken)
         strata.append(Stratum(
-            layer, target_n, len({c.order_id for c in pool}), tuple(taken), max(0, target_n - len(taken)),
+            layer, target_n, len(pool), tuple(sorted(taken)), max(0, target_n - len(taken)),
+            order_count=sum(len({c.order_id for c in pool[event_id]}) for event_id in pool),
+            row_count=sum(len(pool[event_id]) for event_id in pool),
         ))
 
     # 事件级隔离：留出集触及的全部事件，其所有行都进留出集（不能留在训练侧）。
-    held_events = {c.event_id for c in chosen.values()}
-    holdout = tuple(c for c in candidates if c.event_id in held_events)
-    train = tuple(c for c in candidates if c.event_id not in held_events)
+    holdout = tuple(c for c in candidates if c.event_id in selected_events)
+    train = tuple(c for c in candidates if c.event_id not in selected_events)
 
     def sort_key(c: Candidate) -> tuple[str, ...]:
         return (c.event_id, c.order_id, c.row_id)
@@ -225,7 +236,7 @@ def split(
     holdout = tuple(sorted(holdout, key=sort_key))
     train = tuple(sorted(train, key=sort_key))
     exclusion = Exclusion(
-        event_ids=tuple(sorted(held_events)),
+        event_ids=tuple(sorted(selected_events)),
         order_ids=tuple(sorted({c.order_id for c in holdout})),
     )
     split_payload = {

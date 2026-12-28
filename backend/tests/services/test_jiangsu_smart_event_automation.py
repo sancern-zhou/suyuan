@@ -1255,9 +1255,23 @@ def test_shadow_settings_are_validated_on_save(setup):
 
 # ---------- 诊断图谱阶段 C：直接注入、详细文件、查询工具 ----------
 
+# 交付通道只接受已发布资产（评审 10.1 P0）：合成样例是草稿，测试用 _released 夹具把它当作
+# 已发布加载；真正的发布闸门拒绝路径由 test_unreleased_asset_is_never_delivered_... 覆盖。
 _PM10_SETTINGS = {'fault_reason_graph_shadow_enabled': True,
-                  'fault_reason_graph_asset': 'synthetic_pm_high.json',
-                  'fault_reason_graph_shadow_allow_unreleased': True}
+                  'fault_reason_graph_asset': 'synthetic_pm_high.json'}
+
+
+def _released(monkeypatch):
+    """测试夹具：把合成样例当作已发布资产加载（只影响 load_asset 的 released 标记）。"""
+    from dataclasses import replace as _replace
+    from app.services.jiangsu_fault_reason_graph import shadow as _shadow
+
+    real = _shadow.load_asset
+
+    def fake(ref, *, allow_unreleased=False, project_root=_shadow.PROJECT_ROOT):
+        return _replace(real(ref, allow_unreleased=True, project_root=project_root), released=True, release_notes=())
+
+    monkeypatch.setattr(_shadow, 'load_asset', fake)
 
 
 def _auto_enable(service):
@@ -1278,8 +1292,9 @@ def _seed_realtime_pm10(service):
 
 
 @pytest.mark.asyncio
-async def test_direct_inject_puts_the_block_into_the_first_request_payload(setup):
+async def test_direct_inject_puts_the_block_into_the_first_request_payload(setup, monkeypatch):
     """C1 开启：区块文本只经 payload 的 trusted_guidance 进首轮请求；记录本身仍只在快照里。"""
+    _released(monkeypatch)
     service, _, scheduler = setup
     await _seed_realtime_pm10(service)
     service.save_config({**_PM10_SETTINGS, 'fault_reason_graph_direct_inject_enabled': True})
@@ -1298,10 +1313,11 @@ async def test_direct_inject_puts_the_block_into_the_first_request_payload(setup
 
 
 @pytest.mark.asyncio
-async def test_detail_file_is_written_and_registered_in_snapshot_and_payload(setup):
+async def test_detail_file_is_written_and_registered_in_snapshot_and_payload(setup, monkeypatch):
     """C2 开启：命中时按事件和轮次落只读文件，引用进 payload 与冻结快照，注册表内可读。"""
     from app.utils.path_config import is_agent_readable_path, resolve_agent_path
 
+    _released(monkeypatch)
     service, _, scheduler = setup
     await _seed_realtime_pm10(service)
     service.save_config({**_PM10_SETTINGS, 'fault_reason_graph_detail_file_enabled': True})
@@ -1330,8 +1346,9 @@ async def test_detail_file_is_written_and_registered_in_snapshot_and_payload(set
 
 
 @pytest.mark.asyncio
-async def test_detail_file_requires_an_actual_hit(setup):
+async def test_detail_file_requires_an_actual_hit(setup, monkeypatch):
     """未命中（规则没登记现象）：不开空文件，不注入空指引。"""
+    _released(monkeypatch)
     service, _, scheduler = setup
     await seed(service, [(1, 'A')])
     service.save_config({**_PM10_SETTINGS, 'fault_reason_graph_direct_inject_enabled': True,
@@ -1348,6 +1365,7 @@ async def test_stage_c_failures_never_block_dispatch(setup, monkeypatch):
     """详细文件写不下：注入照常，入口缺省，派发与原来一样完成。"""
     from app.services.jiangsu_fault_reason_graph import shadow
 
+    _released(monkeypatch)
     service, _, scheduler = setup
     await _seed_realtime_pm10(service)
     service.save_config({**_PM10_SETTINGS, 'fault_reason_graph_direct_inject_enabled': True,
@@ -1380,3 +1398,112 @@ def test_stage_c_settings_are_validated_on_save(setup):
         service.save_config({'fault_reason_graph_detail_file_enabled': True})
     saved = service.save_config({'fault_reason_graph_query_tool_enabled': True})
     assert saved['fault_reason_graph_query_tool_enabled'] is True
+    # 发布隔离（评审 10.1 P0）：允许未发布资产的隔离影子模式不得与任何正式交付通道同时开启
+    service.save_config({'fault_reason_graph_query_tool_enabled': False})
+    base = {'fault_reason_graph_shadow_enabled': True, 'fault_reason_graph_asset': 'synthetic_pm_high.json',
+            'fault_reason_graph_shadow_allow_unreleased': True}
+    for combo in ({'fault_reason_graph_direct_inject_enabled': True},
+                  {'fault_reason_graph_detail_file_enabled': True},
+                  {'fault_reason_graph_query_tool_enabled': True}):
+        with pytest.raises(ValueError, match='只允许隔离影子'):
+            service.save_config({**base, **combo})
+
+
+def _write_raw_config(service, **overrides):
+    """绕过 save_config 直接写配置：模拟整改前落盘的旧配置（运行时必须同样拦住）。"""
+    cfg = {**service.load_config(), **overrides}
+    service.config_path.write_text(json.dumps(cfg, ensure_ascii=False), encoding='utf-8')
+
+
+@pytest.mark.asyncio
+async def test_unreleased_asset_is_never_delivered(setup):
+    """合成样例是草稿：加载即失败（生产闸门），不产出区块也不交付，派发照常。"""
+    service, _, scheduler = setup
+    await _seed_realtime_pm10(service)
+    service.save_config({**_PM10_SETTINGS, 'fault_reason_graph_direct_inject_enabled': True,
+                         'fault_reason_graph_detail_file_enabled': True})
+    assert (await JiangsuSmartEventAutomation(service).dispatch_queue(
+        now=datetime.now().astimezone()))['dispatched'] == 1
+    sent = scheduler.events[0]
+    assert 'trusted_guidance' not in sent.payload and 'diagnostic_guidance_path' not in sent.payload
+    frozen = _frozen(service, sent)
+    assert frozen['payload']['diagnostic_guidance']['delivery_blocked'] == 'unreleased_asset'
+    assert 'block' not in frozen['payload']['diagnostic_guidance']
+    card = service.list_tasks()[0]
+    assert card['guidance_delivery_blocked'] == 'unreleased_asset'
+    assert not (service.data_root / 'jiangsu_smart_events' / 'diagnostic_guidance').exists()
+
+
+@pytest.mark.asyncio
+async def test_old_config_mixing_unreleased_shadow_with_injection_is_blocked_at_runtime(setup, monkeypatch):
+    """旧配置（绕过保存校验直接落盘）与配置切换：记录已发布也不交付，原因写明。"""
+    _released(monkeypatch)
+    service, _, scheduler = setup
+    await _seed_realtime_pm10(service)
+    _write_raw_config(service, fault_reason_graph_shadow_enabled=True,
+                      fault_reason_graph_asset='synthetic_pm_high.json',
+                      fault_reason_graph_shadow_allow_unreleased=True,
+                      fault_reason_graph_direct_inject_enabled=True,
+                      fault_reason_graph_detail_file_enabled=True)
+    assert (await JiangsuSmartEventAutomation(service).dispatch_queue(
+        now=datetime.now().astimezone()))['dispatched'] == 1
+    sent = scheduler.events[0]
+    assert 'trusted_guidance' not in sent.payload and 'diagnostic_guidance_path' not in sent.payload
+    frozen = _frozen(service, sent)
+    assert frozen['payload']['diagnostic_guidance']['delivery_blocked'] == 'unreleased_asset'
+    assert service.list_tasks()[0]['guidance_delivery_blocked'] == 'unreleased_asset'
+
+
+@pytest.mark.asyncio
+async def test_history_learning_conflict_blocks_delivery(setup, monkeypatch):
+    """§4.4 配置冲突：执行记忆与图谱同时启用时，图谱不交付，原证据链路照常。"""
+    _released(monkeypatch)
+    service, _, scheduler = setup
+    await _seed_realtime_pm10(service)
+    monkeypatch.setattr(JiangsuSmartEventService, '_graph_config_conflict',
+                        lambda self: 'history_learning_enabled')
+    service.save_config({**_PM10_SETTINGS, 'fault_reason_graph_direct_inject_enabled': True})
+    assert (await JiangsuSmartEventAutomation(service).dispatch_queue(
+        now=datetime.now().astimezone()))['dispatched'] == 1
+    sent = scheduler.events[0]
+    assert 'trusted_guidance' not in sent.payload
+    frozen = _frozen(service, sent)
+    assert frozen['payload']['diagnostic_guidance']['delivery_blocked'] == 'history_learning_enabled'
+    assert service.list_tasks()[0]['guidance_delivery_blocked'] == 'history_learning_enabled'
+
+
+@pytest.mark.asyncio
+async def test_same_card_retry_reuses_the_frozen_guidance(setup, monkeypatch):
+    """同轮（同卡）重试复用冻结记录：不重新检索、不写新影子文件；区块与首试一致。"""
+    _released(monkeypatch)
+    service, _, scheduler = setup
+    await _seed_realtime_pm10(service)
+    service.save_config({**_PM10_SETTINGS, 'fault_reason_graph_direct_inject_enabled': True})
+    assert (await JiangsuSmartEventAutomation(service).dispatch_queue(
+        now=datetime.now().astimezone()))['dispatched'] == 1
+    first = scheduler.events[0]
+    frozen_first = _frozen(service, first)['payload']['diagnostic_guidance']
+    card = next(c for c in service.list_tasks() if c['task_id'] == first.attributes['smart_event_task_id'])
+    assert card.get('guidance_freeze') and card['guidance_freeze']['record_ref']
+    shadow_files = list((service.data_root / 'jiangsu_smart_events' / 'shadow_guidance').glob('*/*.json'))
+    assert len(shadow_files) == 1
+    # 模拟自动重试：上一笔断言失败（claim failed）、同卡回到待调度，attempt 加一，重新派发（新令牌、新快照）
+    claim = scheduler.claim_storage.get(scheduler.task.task_id, 'alarm:7')
+    scheduler.claim_storage.mark_status(claim.claim_id, 'failed')
+    store = service._load_store()
+    for item in store['tasks']:
+        if item['task_id'] == card['task_id']:
+            item['status'] = '待调度'
+            item['automatic_attempts'] = int(item.get('automatic_attempts') or 1) + 1
+            item['last_attempt_at'] = datetime.now().astimezone().isoformat()
+    service._save_store(store)
+    assert (await JiangsuSmartEventAutomation(service).dispatch_queue(
+        now=datetime.now().astimezone()))['dispatched'] == 1
+    second = scheduler.events[1]
+    assert second.attributes['smart_event_dispatch_token'] != first.attributes['smart_event_dispatch_token']
+    frozen_second = _frozen(service, second)['payload']['diagnostic_guidance']
+    assert frozen_second.get('frozen_reuse') is True
+    assert frozen_second['block'] == frozen_first['block']
+    assert second.payload['trusted_guidance'] == first.payload['trusted_guidance']
+    # 复用不写新影子文件（记录仍只有首试一份）
+    assert len(list((service.data_root / 'jiangsu_smart_events' / 'shadow_guidance').glob('*/*.json'))) == 1

@@ -31,7 +31,7 @@ from app.services.jiangsu_fault_reason_graph.retrieve import (
     build_index,
     retrieve_guidance,
 )
-from app.utils.path_config import PROJECT_ROOT
+from app.utils.path_config import PROJECT_ROOT, format_agent_path
 
 SHADOW_SCHEMA = "jiangsu_fault_reason_shadow/v1"
 ENABLED_KEY = "fault_reason_graph_shadow_enabled"
@@ -85,6 +85,11 @@ class ShadowSettings:
             problems.append(f"{ALLOW_UNRELEASED_KEY} 需要先配置 {ASSET_KEY}")
         if (self.direct_inject or self.detail_file) and not self.enabled:
             problems.append(f"{DIRECT_INJECT_KEY} / {DETAIL_FILE_KEY} 需要先开启 {ENABLED_KEY}（预检索是注入内容的来源）")
+        # 发布隔离（评审 10.1 P0）：允许未发布资产只用于隔离影子，不得与任何正式交付通道同时开启。
+        if self.allow_unreleased and (self.direct_inject or self.detail_file or self.query_tool):
+            problems.append(
+                f"{ALLOW_UNRELEASED_KEY} 只允许隔离影子，不能与正式交付开关同时开启"
+                f"（{DIRECT_INJECT_KEY} / {DETAIL_FILE_KEY} / {QUERY_TOOL_KEY}）")
         return problems
 
 
@@ -285,8 +290,10 @@ def shadow_guidance(
         },
         "error": None,
     }
-    # 阶段 C1/C2 的交付内容：命中时的独立区块与可读明细。渲染失败只记录，不影响记录其余部分。
-    if rendered["status"] == "success" and result.paths:
+    # 阶段 C1/C2 的交付内容：只要有可用路径（success 或 partial）就保留鉴别方法与可读明细。
+    # partial 表示部分组有路径、部分组有缺口：路径照常呈现，缺口由区块的缺口行与 detail.gaps 标明。
+    # 空匹配与加载失败不产出区块；渲染失败只记录，不影响记录其余部分。
+    if result.paths:
         try:
             from app.services.jiangsu_fault_reason_graph.render import render_block  # 延迟导入：render 反向引用本模块的 BUDGET
 
@@ -297,6 +304,21 @@ def shadow_guidance(
             record["block"] = None
             record["render_error"] = f"{type(exc).__name__}: {str(exc)[:160]}"
     return record
+
+
+def production_asset_digest(asset_ref: str, *, project_root: Path = PROJECT_ROOT) -> tuple[str | None, str | None]:
+    """运行时复核：当前配置的资产按生产闸门加载，返回 ``(content_digest, 错误原因)``。
+
+    C2 读取护栏与 C3 查询在放行前调用：资产未发布、已撤回（retired 过不了闸门）、
+    文件缺失或校验失败都返回错误原因，调用方据此停止引用本轮冻结结果（禁止静默换版）。
+    """
+    if not asset_ref:
+        return None, f"未配置 {ASSET_KEY}"
+    try:
+        asset = load_asset(asset_ref, allow_unreleased=False, project_root=project_root)
+    except ShadowAssetError as exc:
+        return None, str(exc)
+    return asset.index.content_digest, None
 
 
 def failed_record(
@@ -319,13 +341,62 @@ def failed_record(
     }
 
 
+def _reuse_frozen(freeze: dict[str, Any], event: dict[str, Any], card: dict[str, Any],
+                  settings: ShadowSettings, project_root: Path) -> dict[str, Any] | None:
+    """同轮（同卡）重试复用冻结记录（评审 10.1 P1 冻结与重试）。
+
+    返回复用的记录；资产已变化/不可用时返回一条 failed 记录（停止引用并记录，禁止静默换版）；
+    冻结文件缺失或损坏返回 None，由调用方按新检索处理。
+    """
+    import json
+
+    from app.utils.path_config import resolve_agent_path
+
+    try:
+        path = resolve_agent_path(str(freeze.get("record_ref") or ""))
+        frozen = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(frozen, dict) or frozen.get("event_id") != str(event.get("event_id") or ""):
+            return None
+    except (OSError, ValueError):
+        return None
+    current: str | None = None
+    reason: str | None = None
+    if settings.asset:
+        try:
+            asset = load_asset(settings.asset, allow_unreleased=settings.allow_unreleased, project_root=project_root)
+        except ShadowAssetError as exc:
+            reason = str(exc)
+        else:
+            current = asset.index.content_digest
+    else:
+        reason = f"未配置 {ASSET_KEY}"
+    frozen_asset = frozen.get("asset") or {}
+    if reason is None and (current != frozen_asset.get("content_digest")
+                           or (frozen_asset.get("ref") and frozen_asset.get("ref") != settings.asset)):
+        reason = (f"本轮冻结的知识版本已变化（{frozen_asset.get('version') or '?'} → 当前资产），"
+                  "停止引用冻结结果；新轮次重新检索")
+    if reason is not None:
+        return failed_record(event, card=card, settings=settings, problems=[reason])
+    reused = dict(frozen)
+    reused["frozen_reuse"] = True
+    reused["record_ref"] = str(freeze.get("record_ref"))
+    reused["task_id"] = freeze.get("task_id") or reused.get("task_id")
+    return reused
+
+
 def run_shadow_sync(
     settings: ShadowSettings, event: dict[str, Any], card: dict[str, Any], package: dict[str, Any] | None,
     root: Path, factor_hint, project_root: Path,
 ) -> dict[str, Any]:
     record: dict[str, Any]
+    freeze = card.get("guidance_freeze") if isinstance(card, dict) else None
+    if isinstance(freeze, dict) and freeze.get("record_ref"):
+        reused = _reuse_frozen(freeze, event, card, settings, project_root)
+        if reused is not None:
+            # 同轮复用不改写原冻结文件；只在新派发令牌的快照里带 reused 记录。
+            return reused
     problems = settings.errors()
-    if not settings.asset:
+    if not problems and not settings.asset:
         problems.append(f"未配置 {ASSET_KEY}")
     if problems:
         record = failed_record(event, card=card, settings=settings, problems=problems)
@@ -341,7 +412,8 @@ def run_shadow_sync(
                 record = failed_record(
                     event, card=card, settings=settings, problems=[f"{type(exc).__name__}: {str(exc)[:160]}"])
     try:
-        write_record(root, record)
+        path = write_record(root, record)
+        record["record_ref"] = format_agent_path(path)
     except Exception as exc:  # noqa: BLE001 - 写不下也要把记录交回快照
         record["write_error"] = f"{type(exc).__name__}: {str(exc)[:160]}"
     return record
@@ -568,6 +640,6 @@ __all__ = [
     "BUDGET", "ENABLED_KEY", "ASSET_KEY", "ALLOW_UNRELEASED_KEY", "DIRECT_INJECT_KEY", "DETAIL_FILE_KEY",
     "QUERY_TOOL_KEY", "GRAPH_DIRNAME", "MAPPING_FILE", "SHADOW_DIRNAME", "DETAIL_DIRNAME", "LoadedAsset",
     "ShadowAssetError", "ShadowSettings", "asset_path", "failed_record", "load_asset", "log_query_read",
-    "read_records", "run_shadow", "shadow_guidance", "summarize", "to_snapshot_block", "validate_settings",
-    "write_detail_file", "write_record",
+    "production_asset_digest", "read_records", "run_shadow", "shadow_guidance", "summarize", "to_snapshot_block",
+    "validate_settings", "write_detail_file", "write_record",
 ]

@@ -173,7 +173,7 @@ def test_short_layer_is_recorded_not_filled():
 
 
 def test_available_counts_orders_not_rows():
-    """配额单位是工单：一单多行时 available 只算一单，缺口按工单数算。"""
+    """配额单位是独立事件：一事件多工单多行只算一个可用事件（本例 3 事件各 1 单），缺口按事件算。"""
     rows = _c(ValidationTarget.POWER_NETWORK, 6, prefix="pw", event_per=2)  # 3 张工单、6 行
     result = split(rows, seed="s1")
     stratum = next(s for s in result.strata if s.target == ValidationTarget.POWER_NETWORK)
@@ -202,3 +202,31 @@ def test_multi_version_and_revoked_orders_are_preferred():
         Candidate(row_id="rv", order_id="rv-o", event_id="rv-e", target=ValidationTarget.QC_CALIBRATION, revoked_order=True),
     )
     assert {"mv", "rv"} <= {c.row_id for c in split(plain + flagged, seed="s1").holdout}
+
+
+def test_event_is_the_sampling_unit_review_example():
+    """评审 10.1 P1 抽样单位：同一事件 12 张工单只算 1 个可用事件（可用 1、入选 1、缺 11），不是 12 例已满。"""
+    rows = tuple(
+        Candidate(row_id=f"e1-r{i}", order_id=f"e1-o{i}", event_id="e1", target=ValidationTarget.REAL_POLLUTION)
+        for i in range(12)
+    )
+    result = split(rows, seed="s1")
+    stratum = next(s for s in result.strata if s.target == "real_pollution_or_site_normal")
+    assert stratum.planned == 12 and stratum.available == 1 and stratum.selected == ("e1",)
+    assert stratum.short_by == 11
+    # 原始行数与工单数保留供追溯（不参与抽签与缺口）
+    assert stratum.order_count == 12 and stratum.row_count == 12
+    # 抽中事件即整体隔离：12 行全部进留出集，训练侧为空
+    assert {c.event_id for c in result.holdout} == {"e1"} and len(result.holdout) == 12
+    assert result.train == ()
+    assert result.exclusion.event_ids == ("e1",)
+
+
+def test_event_primary_layer_conflict_requires_expert_confirmation():
+    """每事件一个主层；同一事件的行标到不同主层时交专家确认，不静默选层。"""
+    rows = (
+        Candidate(row_id="a", order_id="o1", event_id="e1", target=ValidationTarget.PM_SAMPLING),
+        Candidate(row_id="b", order_id="o2", event_id="e1", target=ValidationTarget.QC_CALIBRATION),
+    )
+    with pytest.raises(HoldoutError, match="跨层冲突需专家确认"):
+        split(rows, seed="s1")

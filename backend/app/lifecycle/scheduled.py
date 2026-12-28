@@ -47,11 +47,14 @@ async def start_scheduled_task_service() -> None:
 
         agent_factory = create_react_agent
         if context.manifest.project == "jiangsu-ops":
+            from app.services.jiangsu_fault_reason_graph.detail_access import register_detail_read_guard
             from app.services.jiangsu_smart_event import persist_scheduled_task_result
             from app.services.jiangsu_task_review_hooks import register_task_review_hooks
             from app.tools.jiangsu.submit_fault_work_order_review import work_order_agent_factory
 
             register_task_review_hooks()
+            # 阶段 C2 详细文件的读取护栏：只有当前研判执行能读本轮快照登记的详细文件。
+            register_detail_read_guard()
             register_event_result_handler(persist_scheduled_task_result)
             agent_factory = work_order_agent_factory(create_react_agent)
 
