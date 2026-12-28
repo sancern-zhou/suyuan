@@ -2166,7 +2166,9 @@ def test_linked_app_fault_order_blocks_dispatch_until_voided(tmp_path):
 
     def link(status):
         store = service._load_store()
-        store['events'][0]['app_fault_orders'] = {'FA1': {'workingOrderCode': 'FA1', 'orderStatus': status}}
+        store['events'][0]['app_fault_orders'] = {'FA1': {
+            'workingOrderCode': 'FA1', 'orderStatus': status, 'match': 'station_day_device',
+        }}
         service._save_store(store)
 
     link('Doing')

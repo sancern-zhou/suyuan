@@ -288,6 +288,7 @@
 
                   <section v-else-if="section.key === 'disposal'" v-show="!selectedEvent.archived" class="special-panel confirmation" aria-label="处置操作">
                     <div class="disposal-actions">
+                      <span v-if="selectedEvent.closure_blocker">{{ selectedEvent.closure_blocker }}</span>
                       <button type="button" class="disposal-button primary" :disabled="!['待复核', '待归档', '已反馈'].includes(selectedEvent.event_status) || selectedEvent.dispatch_allowed === false" @click="openDispatchPage">派单处理</button>
                         <button v-if="!hosted" type="button" class="disposal-button" @click="reviewDialogVisible = true" :disabled="!selectedEvent.review_id">审核与归档</button>
                     </div>
@@ -1544,7 +1545,8 @@ const submitDispatchOrder = async () => {
     })
     selectedEvent.value = payload.event || selectedEvent.value
     dispatchDialogVisible.value = false
-    actionMessage.value = '派单已提交，事件进入待反馈'
+    actionMessage.value = payload.dispatch_state === 'failed' ? '平台未建单，请核对后重试'
+      : payload.dispatch_state === 'unknown' ? '派单结果待回查，请勿重复提交' : '平台工单已确认，待反馈'
   } catch (err) {
     actionMessage.value = err?.message || '派单提交失败'
   } finally {

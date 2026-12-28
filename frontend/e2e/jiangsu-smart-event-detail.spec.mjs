@@ -557,9 +557,10 @@ test('关联故障工单：左栏按故障审核页版式完整展示该工单�
   const code = 'FA2612260001'
   const linked = {
     ...baseEvent,
+    round_changes: ["数据影响 待确认 → 无数据影响"],
     app_fault_orders: {
       [code]: {
-        workingOrderCode: code, orderStatus: 'Doing', orderStatusStr: '处理中', orderTitle: '靖江站 PM2.5 采样流量低',
+        workingOrderCode: code, match: 'station_day_device', approval: '待省中心审核', orderStatus: 'Doing', orderStatusStr: '处理中', orderTitle: '靖江站 PM2.5 采样流量低',
         forms: [{ step: 's2', remark: '更换采样泵膜片，流量恢复 0.5L/min。', processed_at: '2026-12-04 10:40:00', process_type_label: '现场维修' }],
         // 回查落盘的完整视图：与工单审核页 work_order 来源同构
         view: { built_at: '2026-12-27T09:00:00+08:00', data: {
@@ -593,7 +594,9 @@ test('关联故障工单：左栏按故障审核页版式完整展示该工单�
   const { attachments } = await mountDetail(page, { event: linked })
   const pane = page.getByRole('complementary', { name: '事件档案' })
   await expect(pane.getByRole('heading', { name: '关联故障工单' })).toBeVisible()
-  await expect(pane).toContainText('运维人员在运维平台自建的故障单，按同站同建单日关联，非本系统派发')
+  await expect(pane).toContainText('同站同日同设备匹配')
+  await expect(pane).toContainText('待省中心审核')
+  await expect(page.getByLabel('本轮变化')).toContainText('数据影响 待确认 → 无数据影响')
   const order = pane.locator(`.sep-app-order[data-order-code="${code}"]`)
   await expect(order.locator('.sep-app-order-head')).toContainText(`${code} · 处理中`)
   // 与故障审核页左栏同一版式：步骤条 → 工单类型 → 工单信息 → 故障设备 → 步骤处理 → 日志表

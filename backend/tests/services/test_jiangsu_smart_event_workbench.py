@@ -212,7 +212,7 @@ def test_dispatch_draft_is_prefilled_from_event_and_review():
         "platform_order_type": "PersonIntrusion", "platform_order_type_label": "人员入侵报警",
         "dispatch_draft": dispatch_draft({"site_name": "丙站", "ai_event_type": "疑似人员进入采样区干扰操作",
                                           "platform_order_type": "PersonIntrusion"}, None),
-        "dispatch_draft_updated_at": None, "dispatch_allowed": True,
+        "dispatch_draft_updated_at": None, "dispatch_allowed": True, "closure_blocker": "", "round_changes": [],
     }
     assert workbench_event_fields({"ai_event_type": "疑似人员进入采样区干扰操作"})["platform_order_type_label"] == "人员入侵报警"
     other_fields = workbench_event_fields({"ai_event_type": "合规运维核查"})
@@ -376,11 +376,11 @@ def test_linked_app_fault_order_closes_the_dispatch_entry_until_voided():
     linked = {
         "event_id": "EVT-1", "event_status": "待复核", "site_name": "丙站",
         "ai_event_type": "疑似仪器故障",
-        "app_fault_orders": {"FA1": {"workingOrderCode": "FA1", "orderStatus": "Doing"}},
+        "app_fault_orders": {"FA1": {"workingOrderCode": "FA1", "match": "station_day_device", "orderStatus": "Doing"}},
     }
     review = {"review_id": "r1", "status": "pending_review", "version": 1}
     row = project_workbench_event(linked, review)
-    assert row["actions"] == {"dispatch": False, "archive": True} and row["app_fault_order_count"] == 1
+    assert row["actions"] == {"dispatch": False, "archive": False} and row["app_fault_order_count"] == 1
     view = work_order_view(linked, review)
     assert view["pending_dispatch"] is None and view["pending_dispatch_editable"] is False
     assert workbench_event_fields(linked, review)["dispatch_allowed"] is False
@@ -393,7 +393,7 @@ def test_linked_app_fault_order_closes_the_dispatch_entry_until_voided():
     dispatched = dict(linked, event_status="待反馈", platform_order_code="WO-9")
     dispatched_view = work_order_view(dispatched, None)
     assert dispatched_view["dispatched"] is True and dispatched_view["platform_order_code"] == "WO-9"
-    assert project_workbench_event(dispatched, review)["actions"] == {"dispatch": False, "archive": True}
+    assert project_workbench_event(dispatched, review)["actions"] == {"dispatch": False, "archive": False}
 
 
 def test_detail_review_columns_exclude_history_and_submission():

@@ -4,7 +4,11 @@
 
 ## 一期范围
 
-从智能事件队列点击「详情」。左侧按工单处置过程阅读，右侧对照告警与监测曲线。派单和归档仍从队列发起。2026-12-16 起移除人工「事件反馈」入口（队列操作列、研判中心按钮弹窗）与 `POST /api/jiangsu/smart-events/{event_id}/feedback` 接口（含 worker 代理）：事件反馈只由平台工单完结回流写入并触发增量研判，人工核实结论写在归档的审核意见里；平台工单作废时事件回到「待复核」，可重新派单或归档。本次只改前端展示和测试，复用 `GET /api/jiangsu/smart-events/{event_id}/workbench`。没有新增平台调用、数据库迁移或审核动作。
+从智能事件队列点击「详情」。左侧按工单处置过程阅读，右侧对照告警与监测曲线。派单和归档仍从队列发起。2026-12-16 起移除人工「事件反馈」入口（队列操作列、研判中心按钮弹窗）与 `POST /api/jiangsu/smart-events/{event_id}/feedback` 接口（含 worker 代理）：平台告警单完结与同设备 APP 工单现场填报均可触发增量研判，人工核实结论写在归档的审核意见里；平台工单作废时事件回到「待复核」，可重新派单或归档。详情复用 `GET /api/jiangsu/smart-events/{event_id}/workbench`。
+
+### 处置完成条件
+
+运维填报后可重研。每张有效关联 APP 单均须收到省中心审核通过回执且平台状态为 Finish，才允许确认归档。平台告警单按其独立流程核对完结回执。工单退回时撤销对应的待研判反馈。工作台只列出本轮类型、影响、等级中实际变化的项，不展开取证过程。
 
 ### 左侧工单与反馈
 
@@ -13,7 +17,7 @@
 | 场景 | 数据来源与展示规则 |
 | --- | --- |
 | 未派单 | 显示站点、时段、类型和数据影响。仅当最终事件类型对应平台三类告警工单（设备故障类、疑似雾炮喷淋、疑似人员进入采样区干扰操作）、允许派单、未归档、没有未作废的关联故障单且 `dispatch_draft` 有标题或内容时显示预填草稿；其他事件类型不生成待派发工单。 |
-| 关联故障单 | `event.app_fault_orders` 有未作废的单时，运维已在处置，不再显示待派发工单。左栏列出「关联故障工单」并注明非本系统派发；带 `view`（回查落盘的完整视图）的单用 `JiangsuFaultWorkOrderFullView.vue` 完整展示——与故障审核页左栏同一组件、同一版式（步骤条 → 工单类型 → 工单信息 → 故障设备 → 步骤处理与附件 → 日志表），派生逻辑在 `services/jiangsuFaultWorkOrderView.js`。没有 `view` 时退回摘要（标题、内容、已提交的处理表单）。附件文件经 `GET /api/jiangsu/smart-events/{event_id}/app-fault-orders/{code}/attachments/{index}` 取，视图里不带本机路径。单号可折叠。 |
+| 关联故障单 | `event.app_fault_orders` 中同设备且未作废、未排除的工单收起派单入口。设备缺失、冲突或模型判为不同故障的单仅供核对。左栏列出「关联故障工单」并注明非本系统派发；带 `view`（回查落盘的完整视图）的单用 `JiangsuFaultWorkOrderFullView.vue` 完整展示——与故障审核页左栏同一组件、同一版式（步骤条 → 工单类型 → 工单信息 → 故障设备 → 步骤处理与附件 → 日志表），派生逻辑在 `services/jiangsuFaultWorkOrderView.js`。没有 `view` 时退回摘要（标题、内容、已提交的处理表单）。附件文件经 `GET /api/jiangsu/smart-events/{event_id}/app-fault-orders/{code}/attachments/{index}` 取，视图里不带本机路径。单号可折叠。 |
 | 已派单 | 有 `platform_order_code` 或 `dispatch_order` 记录即进入已派单视图。平台号未回写时显示「回查中」。派单时间、人员取记录时间和操作人，标题、内容、指派人员等取派单快照 `details`。历史缺失字段不从新草稿补写。 |
 | 平台回执 | `operation_records` 按时间正序展示。首条派单记录已用于派单信息，后续 `platform_dispatch` 和 `platform_order_sync` 在流转列表各显示一次。 |
 | 反馈 | `event_feedback` 中 `details.source=platform_sync` 标为平台工单反馈，其余（存量人工反馈、审核退回反馈）为事件反馈。读取 `details.feedback`，缺失时展示记录摘要。`details.attachments` 仅展示文件名。平台工单完结时现从 `AlarmOrder/GetWorkingOrderInfo` 详单解析现场填报与审核字段写入 `details.feedback` 并回传附件文件名；详单读取失败保留待重试，不落通用完成文案。 |

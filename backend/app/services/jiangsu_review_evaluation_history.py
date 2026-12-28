@@ -166,7 +166,7 @@ def station_day_signals(event, row, review):
     signals = []
     for code, link in (event.get("app_fault_orders") or {}).items():
         created = parse_time(link.get("createTime"))
-        if (link.get("match") != "station_day" or link.get("orderStatus") == "Invalid"
+        if (link.get("match") not in {"station_day", "station_day_device", "device_unknown"} or link.get("orderStatus") == "Invalid"
                 or not completed or not created or created <= completed):
             continue
         signal = dict(action="fault_order_created", strength="station_day",

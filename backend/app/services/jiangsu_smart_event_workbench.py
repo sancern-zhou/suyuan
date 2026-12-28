@@ -14,6 +14,7 @@ from __future__ import annotations
 from datetime import date, datetime, time, timedelta
 from typing import Any, Mapping
 
+from app.services.jiangsu_smart_event_closure import changes, closure_blocker, dispatch_available
 from app.services.jiangsu_smart_event_app_orders import FORM_LABEL, FORM_SOURCE, active_fault_orders
 from app.tools.jiangsu.alarm_order_types import (
     ALARM_ORDER_TYPE_LABELS,
@@ -327,7 +328,9 @@ def workbench_event_fields(event: dict[str, Any], review: dict[str, Any] | None 
         "dispatch_draft": draft,
         "dispatch_draft_updated_at": event.get("dispatch_draft_updated_at") if draft else None,
         # 已关联运维自建的故障单时不需要本系统派单。
-        "dispatch_allowed": draft is not None and not active_fault_orders(event),
+        "dispatch_allowed": draft is not None and dispatch_available(event) and not active_fault_orders(event),
+        "closure_blocker": closure_blocker(event),
+        "round_changes": changes(event),
     }
 
 
@@ -368,8 +371,8 @@ def work_order_view(event: dict[str, Any], review: dict[str, Any] | None = None,
     fields = workbench_event_fields(event, review, suggested_assignee=suggested_assignee)
     records = [record for record in event.get("operation_records") or [] if isinstance(record, dict)]
     ordered = sorted(records, key=lambda record: _time_value(record.get("created_at")))
-    dispatch_record = next((record for record in ordered if record.get("action") == "dispatch_order"), None)
-    dispatched = bool(event.get("platform_order_code") or dispatch_record)
+    dispatch_record = next((record for record in reversed(ordered) if record.get("action") == "dispatch_order"), None)
+    dispatched = bool(event.get("platform_order_code") or dispatch_record) and event.get("dispatch_state") not in {"failed", "voided"}
     archived = event.get("archived") is True or event.get("event_status") == "已归档"
     dispatch = None
     if dispatch_record is not None:
@@ -430,6 +433,7 @@ def project_workbench_event(event: dict[str, Any], review: dict[str, Any] | None
     # 派单不看审核版本，只按派单接口的状态准入（待复核 / 待归档 / 已反馈）且事件类型属于三类可派单类型；
     # 已关联未作废的运维故障单时不给派单入口（dispatch_order 同口径拒绝）。
     current = state == "awaiting_review"
+    blocker = closure_blocker(event)
     draft = dispatch_draft(event, review, suggested_assignee=suggested_assignee)
     return {
         "event_id": event.get("event_id"),
@@ -442,7 +446,8 @@ def project_workbench_event(event: dict[str, Any], review: dict[str, Any] | None
         "ai_data_impact": event.get("ai_data_impact"),
         "event_start_time": event.get("event_start_time"),
         "occurred_at": event.get("latest_occurrence_time") or event.get("event_start_time") or "",
-        "status": state_label(state, status, card_status),
+        "closure_blocker": blocker,
+        "status": blocker if blocker and current else state_label(state, status, card_status),
         "event_status": status,
         "review_state": state,
         "stage": STAGE_BY_STATE[state],
@@ -461,14 +466,14 @@ def project_workbench_event(event: dict[str, Any], review: dict[str, Any] | None
         "dispatch_draft_updated_at": event.get("dispatch_draft_updated_at") if draft else None,
         "platform_order_type": event.get("platform_order_type"),
         "platform_order_code": event.get("platform_order_code"),
-        "app_fault_order_count": len(event.get("app_fault_orders") or {}),
+        "app_fault_order_count": len(active_fault_orders(event)),
         "app_claim": event.get("app_claim"),
         "pending_delta": event.get("pending_delta") if isinstance(event.get("pending_delta"), dict) else None,
         "clue_count": event.get("clue_count"),
         "archived": state == "archived",
         "actions": {
-            "dispatch": status in DISPATCH_STATUSES and draft is not None and not active_fault_orders(event),
-            "archive": current and bool(review) and review_status in ARCHIVE_REVIEW_STATUSES,
+            "dispatch": status in DISPATCH_STATUSES and draft is not None and dispatch_available(event) and not active_fault_orders(event),
+            "archive": not blocker and current and bool(review) and review_status in ARCHIVE_REVIEW_STATUSES,
         },
         "updated_at": updated_at,
     }

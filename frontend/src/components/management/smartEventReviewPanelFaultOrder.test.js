@@ -95,9 +95,9 @@ const view = title => ({ built_at: '2026-12-27T09:00:00+08:00', data: {
 const draft = { title: '丙站智能事件处置工单', description: '请现场核查', assignee: '运维处置人员', order_type_label: '疑似仪器故障' }
 
 test('关联到未作废的故障单：左栏完整展示该工单，不再显示待派发工单', async () => {
-  const { html } = await renderPanel({ orders: { FA1: { workingOrderCode: 'FA1', orderStatus: 'Doing', orderStatusStr: '处理中', view: view('CO 零点漂移') } }, draft })
+  const { html } = await renderPanel({ orders: { FA1: { workingOrderCode: 'FA1', match: 'station_day_device', orderStatus: 'Doing', orderStatusStr: '处理中', view: view('CO 零点漂移') } }, draft })
   assert.match(html, /sep-heading">关联故障工单</)
-  assert.match(html, /运维人员在运维平台自建的故障单，按同站同建单日关联，非本系统派发/)
+  assert.match(html, /同站同日同设备匹配/)
   assert.match(html, /sep-app-order"[^>]*data-order-code="FA1"/)
   assert.match(html, /<strong>FA1 · 处理中<\/strong>/)
   assert.match(html, /<span>收起<\/span>/)
@@ -119,7 +119,7 @@ test('工单作废后恢复待派发工单；作废的工单仍可查看', async
 
 test('没有完整视图时退回摘要；只要有关联的在办单就不显示待派发工单', async () => {
   const orders = {
-    FA1: { workingOrderCode: 'FA1', orderStatus: 'Doing', orderTitle: 'CO 零点漂移', createTime: '2026-12-26 08:00:00',
+    FA1: { workingOrderCode: 'FA1', match: 'station_day_device', orderStatus: 'Doing', orderTitle: 'CO 零点漂移', createTime: '2026-12-26 08:00:00',
       creator: '张三', forms: [{ operator: '李四', processed_at: '2026-12-26 09:00:00', process_type_label: '现场维修', remark: '已校准' }] },
     FA2: { workingOrderCode: 'FA2', orderStatus: 'Wait', orderTitle: '标气核查', view_error: 'RuntimeError', forms: [] },
   }
@@ -146,7 +146,7 @@ test('没有关联故障单时保持原样：显示待派发工单，不出现�
 })
 
 test('附件经附件接口取成对象地址，附件集合没变时不重复取；卸载时释放', async () => {
-  const orders = { FA1: { workingOrderCode: 'FA1', orderStatus: 'Doing', view: view('CO 零点漂移') } }
+  const orders = { FA1: { workingOrderCode: 'FA1', match: 'station_day_device', orderStatus: 'Doing', view: view('CO 零点漂移') } }
   const { html, state, fetched, unmounted } = await renderPanel({ orders, draft, loadAttachments: true })
   // 只有下载成功的附件去取文件；失败的那个只在卡片上标出
   assert.deepEqual(fetched, [['alarm:1', 'FA1', 0], ['alarm:1', 'FA1', 2]])
@@ -167,7 +167,7 @@ test('附件经附件接口取成对象地址，附件集合没变时不重复�
 })
 
 test('单号可折叠完整视图', async () => {
-  const orders = { FA1: { workingOrderCode: 'FA1', orderStatus: 'Doing', orderStatusStr: '处理中', view: view('CO 零点漂移') } }
+  const orders = { FA1: { workingOrderCode: 'FA1', match: 'station_day_device', orderStatus: 'Doing', orderStatusStr: '处理中', view: view('CO 零点漂移') } }
   const { html, state } = await renderPanel({ orders, draft, collapsed: ['FA1'] })
   assert.doesNotMatch(html, /data-full-view/)
   assert.match(html, /<span>展开<\/span>/)
@@ -176,4 +176,14 @@ test('单号可折叠完整视图', async () => {
   assert.deepEqual([...state.collapsedOrders.value], [])
   state.toggleOrder('FA1')
   assert.deepEqual([...state.collapsedOrders.value], ['FA1'])
+})
+
+
+test('异设备或待核对的工单不拦截派单', async () => {
+  for (const link of [{ match: 'device_mismatch' }, { match: 'device_unknown' },
+    { match: 'station_day_device', fault_relation: '不同故障' }]) {
+    const { html } = await renderPanel({ orders: { F1: { ...link, workingOrderCode: 'F1', orderStatus: 'Doing' } }, draft })
+    assert.match(html, /未关联/)
+    assert.match(html, /待派发工单/)
+  }
 })

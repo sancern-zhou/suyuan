@@ -112,11 +112,11 @@ async def test_refresh_records_submitted_form_and_voids_with_order(tmp_path, mon
     now = datetime.now().astimezone()
     store = service._load_store()
     store["events"].append({
-        "event_id": "evt-form", "site_id": "A", "site_name": "示范站", "event_status": "待复核",
+        "event_id": "evt-form", "deviceId": 10, "site_id": "A", "site_name": "示范站", "event_status": "待复核",
         "ai_event_type": "疑似仪器故障",
         "ai_judgment": {"task_id": SMART_EVENT_TASK_ID, "execution_id": "exec:1", "status": "success",
                         "final_response": "上一轮结论"},
-        "app_fault_orders": {"F1": {"workingOrderCode": "F1", "stationCode": "A", "orderStatus": "Doing",
+        "app_fault_orders": {"F1": {"workingOrderCode": "F1", "deviceId": "10", "stationCode": "A", "orderStatus": "Doing",
                                     "match": "station_day"}},
     })
     service._save_store(store)
@@ -142,8 +142,8 @@ async def test_refresh_records_submitted_form_and_voids_with_order(tmp_path, mon
     assert (first["checked"], first["form_feedback"], first["voided"], first["view_failed"]) == (1, 1, 0, 0)
     assert stored()["app_fault_orders"]["F1"]["uniqueCode"] == "U1"
     assert stored()["app_fault_orders"]["F1"]["forms"][0]["remark"] == "更换采样泵"
-    assert stored()["event_status"] == "已反馈" and stored()["has_field_result"] is True
-    assert business_case(stored())["result"] == "处理方式：现场维修；处理说明：更换采样泵"
+    assert stored()["event_status"] == "已反馈" and stored()["has_field_result"] is False
+    assert business_case(stored()) is None  # 现场已填报，尚未审核
     card, = service._load_store()["tasks"]
     assert card["continuity"]["feedback"]["source"] == orders.FORM_SOURCE
 
@@ -158,6 +158,7 @@ async def test_refresh_records_submitted_form_and_voids_with_order(tmp_path, mon
     assert stored()["app_fault_orders"]["F1"]["orderStatus"] == "Invalid"
     assert stored()["has_field_result"] is False and business_case(stored()) is None
     card, = service._load_store()["tasks"]
+    assert stored()["event_status"] == "待复核"
     assert card["status"] == "已取消"
     assert service._continuity_context(stored(), card)["feedback"] is None
 
@@ -169,6 +170,7 @@ def test_void_preserves_other_feedback_and_new_clues(tmp_path, monkeypatch):
     service = JiangsuSmartEventService(data_root=tmp_path, evidence_fetcher=object())
     store = service._load_store()
     store["events"].append({
+        "app_fault_orders": {code: {"match": orders.MATCHED} for code in ("F1", "F2")},
         "event_id": "mixed", "site_id": "A", "event_status": "待复核",
         "ai_judgment": {"status": "success", "execution_id": "exec:1", "final_response": "首判"},
         "pending_delta": {"clue_ids": ["extra"]}, "clue_tags": [{"tag_id": "extra"}],
@@ -197,7 +199,7 @@ def test_void_preserves_other_feedback_and_new_clues(tmp_path, monkeypatch):
 
 
 def test_active_fault_orders_skip_voided_orders():
-    event = {"app_fault_orders": {"A": {"orderStatus": "Doing"}, "B": {"orderStatus": "Invalid"}}}
+    event = {"app_fault_orders": {"A": {"match": orders.MATCHED, "orderStatus": "Doing"}, "B": {"match": orders.MATCHED, "orderStatus": "Invalid"}}}
     assert set(orders.active_fault_orders(event)) == {"A"}
     assert orders.active_fault_orders({}) == {} and orders.active_fault_orders({"app_fault_orders": []}) == {}
 
@@ -337,7 +339,7 @@ async def test_in_progress_orders_refresh_every_ten_minutes_and_finished_daily(m
     now = datetime(2026, 12, 27, 10, 0).astimezone()
     doing = {"workingOrderCode": "D1", "orderStatus": "Doing", "view_at": "t",
              "checked_at": (now - timedelta(minutes=9)).isoformat()}
-    finished = {"workingOrderCode": "F1", "orderStatus": "Finish", "view_at": "t",
+    finished = {"workingOrderCode": "F1", "match": orders.MATCHED, "orderStatus": "Finish", "view_at": "t",
                 "closed_at": (now - timedelta(days=2)).isoformat(),
                 "checked_at": (now - timedelta(minutes=30)).isoformat()}
     event = {"event_id": "evt", "app_fault_orders": {"D1": doing, "F1": finished}}
@@ -484,3 +486,54 @@ async def test_bounded_fetch_isolates_failures_and_joins_on_cancel():
     with pytest.raises(asyncio.CancelledError):
         await task
     assert not running
+
+
+def test_device_id_conflict_wins_over_equal_names_and_unknown_is_not_a_match():
+    from app.services.jiangsu_smart_event import normalize_alarm_event
+    from app.services.jiangsu_smart_event_closure import device_match, MATCHED, changes
+    event = normalize_alarm_event({"id": "a", "code": "A", "alarmtime": "2026-12-20 00:00:00",
+                                   "deviceId": 7, "deviceName": "一号仪器"})
+    assert device_match(event, {"deviceId": "7"}) == MATCHED
+    assert device_match(event, {"deviceId": 8, "deviceName": "一号仪器"}) == "device_mismatch"
+    assert device_match(event, {}) == "device_unknown"
+    assert not changes(event)
+    event.update(ai_event_type="故障", ai_data_impact="无数据影响",
+                 judgment_history=[{"event_type": "故障", "data_impact": "待确认"}])
+    assert changes(event) == ["数据影响 待确认 → 无数据影响"]
+
+
+@pytest.mark.parametrize("flag,expected", [
+    ("  TRUE ", True), ("false", False), ("0", False), ("1", True),
+    (False, False), (1, True), (0, False), (1.0, None), ("yes", None), ([], None),
+])
+def test_platform_flags_are_strict(flag, expected):
+    assert orders.parse_flag(flag) is expected
+
+
+def test_only_final_provincial_approval_closes_matching_order():
+    from app.services.jiangsu_smart_event_closure import approval, closure_blocker, APPROVED, REJECTED, MATCHED
+    from app.services.jiangsu_smart_event_workbench import project_workbench_event
+
+    dto = {"isSubmit": True, "processStatus": True}
+    step = {"formCode": "FaultReview", "orderDetailDto": dto}
+    detail = {"wo": {"orderStatus": "Finish"}, "workFlowInfo": {"stepList": [step]}}
+    assert approval(detail) != APPROVED
+    step["formCode"] = "FaultApprove"
+    detail["wo"]["orderStatus"] = "Doing"
+    assert approval(detail) != APPROVED
+    detail["wo"]["orderStatus"] = "Finish"
+    assert approval(detail) == APPROVED
+    dto["isSubmit"] = "false"
+    assert approval(detail) != APPROVED
+    dto["isSubmit"] = True
+    detail["details"] = [{"processStep": "FaultApprove", "isSubmit": True, "processStatus": "false"}]
+    assert approval(detail) == REJECTED
+    link = {"match": MATCHED, "orderStatus": "Finish", "approval": APPROVED, "fault_relation": "同一故障"}
+    event = {"event_id": "E", "event_status": "已反馈", "app_fault_orders": {"A": link}}
+    review = {"review_id": "r", "version": 1, "status": "pending_review"}
+    assert project_workbench_event(event, review)["actions"]["archive"]
+    event["app_fault_orders"]["B"] = dict(link, approval=REJECTED)
+    assert closure_blocker(event) == REJECTED
+    assert not project_workbench_event(event, review)["actions"]["archive"]
+    event["app_fault_orders"]["B"]["fault_relation"] = "不同故障"
+    assert not closure_blocker(event)

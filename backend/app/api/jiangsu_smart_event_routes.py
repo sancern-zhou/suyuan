@@ -16,6 +16,7 @@ from structlog import get_logger
 from app.auth.dependencies import require_admin_user, require_current_user
 from app.auth.models import CurrentUser
 from app.services.jiangsu_smart_event import JiangsuSmartEventService, SmartEventUpstreamError
+from app.services.jiangsu_smart_event_closure import closure_blocker, dispatch_available, changes
 from app.services.jiangsu_smart_event_app_orders import (
     active_fault_orders,
     attachment_file,
@@ -391,8 +392,10 @@ async def get_smart_event(
     )
     event["platform_order_type"] = order_type or None
     event["platform_order_type_label"] = platform_order_type_label(order_type) if order_type else ""
+    event["closure_blocker"] = closure_blocker(event)
+    event["round_changes"] = changes(event)
     event["dispatch_allowed"] = (
-        dispatch_order_type_for_event(event) is not None and not active_fault_orders(event))
+        dispatch_order_type_for_event(event) is not None and dispatch_available(event) and not active_fault_orders(event))
     return await asyncio.to_thread(
         _json, {"event": event, "platform_order_types": platform_order_type_catalog()}
     )
@@ -568,8 +571,8 @@ async def dispatch_smart_event_order(
         if suggested:
             request = request.model_copy(update={"assignee": suggested})
     try:
-        event = service.dispatch_order(
-            event_id,
+        event = await asyncio.to_thread(
+            service.dispatch_order, event_id,
             title=request.title,
             order_type=request.order_type,
             urgency_type=request.urgency_type,
@@ -601,9 +604,13 @@ async def dispatch_smart_event_order(
             ),
             clue_json=build_clue_json(event),
         )
-        event = service.record_platform_dispatch(event_id, platform_result, actor=actor)
-    except Exception as exc:  # 平台编排异常不阻断本地派单
+    except Exception as exc:
         logger.warning("smart_event_platform_dispatch_failed", event_id=event_id, error=str(exc))
+        platform_result = {"status": "failed", "detail": "平台返回异常，待核对是否建单"}
+    event = await asyncio.to_thread(service.record_platform_dispatch, event_id, platform_result, actor=actor)
+    if event.get("dispatch_state") in {"failed", "unknown"}:
+        return {"event": event, "dispatch_state": event["dispatch_state"],
+                "wechat_push": {"status": "skipped", "reason": "platform_unconfirmed"}}
     # 派单落盘后推送运维单位微信群：入队失败/解析不到不影响派单结果，
     # 推送状态以 wechat_push 字段增量返回（业务回执证据）。
     wechat_push = await _enqueue_dispatch_wechat_push(

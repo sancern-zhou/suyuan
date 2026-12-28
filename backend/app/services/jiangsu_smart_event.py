@@ -40,6 +40,10 @@ from app.services.jiangsu_smart_event_automation import (
     update_task_priority,
 )
 from app.services.jiangsu_smart_event_app_orders import FORM_LABEL, FORM_SOURCE, active_fault_orders
+from app.services.jiangsu_smart_event_closure import MATCHED, REJECTED, device_fields, device_match, dispatch_available
+from app.services.jiangsu_smart_event_feedback import (
+    feedback_parts, merge_feedback_payload, set_card_feedback, withdraw_order_feedback,
+)
 from app.services.jiangsu_smart_event_store import SCHEMA as EVENT_STORE_SCHEMA
 from app.services.jiangsu_smart_event_store import EventStoreConflict
 from app.services.jiangsu_smart_event_store import JiangsuEventPackages
@@ -458,6 +462,7 @@ def normalize_alarm_event(record: dict[str, Any]) -> dict[str, Any]:
     alarm_content = str(_first(record, "content", "alarmContent", "description") or "").strip()
     rule_type = str(_first(record, "ddRuleType", "ddruletype", "ruleType") or "").strip() or None
     tag = {
+        **device_fields(record),
         "tag_id": f"{event_id}:alarm",
         "tag_source": "子站报警",
         "tag_category": "报警",
@@ -651,7 +656,7 @@ class JiangsuSmartEventService:
             "primary_clue_tag", "source_alarm_rule_type", "pending_delta", "archived",
             "has_field_result", "merged_alarm_ids",
             "ai_event_type", "ai_data_impact", "ai_suggested_level", "clue_count", "review_id",
-            "ai_task_priority", "platform_order_code", "platform_order_type",
+            "ai_task_priority", "platform_order_code", "platform_order_type", "dispatch_state", "platform_order_status",
             "dispatch_draft_override", "dispatch_draft_updated_at",
         }
         return {**{key: item[key] for key in fields if key in item},
@@ -1365,6 +1370,9 @@ class JiangsuSmartEventService:
             if str(tag.get("tag_id")) in delta_ids
         ]
         feedback = continuity.get("feedback") if isinstance(continuity.get("feedback"), dict) else None
+        parts = feedback_parts(event, continuity)
+        codes = sorted({part["work_order_code"] for part in parts
+                        if part.get("source") == FORM_SOURCE and part.get("work_order_code")})
         previous = event.get("ai_judgment") if isinstance(event.get("ai_judgment"), dict) else {}
         # 指令控制在 200 字以内：payload 超长时引擎会把更长的字符串截断。完整要求写进本轮简报。
         if feedback and feedback.get("source") == "review_reject":
@@ -1372,6 +1380,11 @@ class JiangsuSmartEventService:
                 "本次为人工审核退回后的增量研判：先读证据全景，再用 read_file 读取 round_brief_path 指向的本轮简报。"
                 "人工判定意见是权威基准，优先于上一轮 AI 推断与证据缺口；除非有确凿的新证据并逐条列明分歧，"
                 "否则按人工意见更新事件类型、数据影响与结论。"
+            )
+        elif codes:
+            instruction = (
+                "先读证据全景和本轮简报。逐单核对设备、时段与异常机理，填写 fault_relations。"
+                "同设备不代表同一故障，未审核的现场说明只作线索，不同故障不用于本次归因。"
             )
         elif feedback:
             instruction = (
@@ -1396,6 +1409,9 @@ class JiangsuSmartEventService:
             "new_clue_tags": new_tags,
             "new_clue_count": len(new_tags),
             "feedback": feedback,
+            "fault_order_codes": codes,
+            "fault_order_versions": {code: (event.get("app_fault_orders") or {}).get(code, {}).get("form_version")
+                                     for code in codes},
             "instruction": instruction,
         }
 
@@ -2016,6 +2032,7 @@ class JiangsuSmartEventService:
             if not key or key[1] != day_text:
                 continue
             for code, link in links.get(key[0], {}).items():
+                link = {**link, "match": device_match(event, link)}
                 orders = event.setdefault("app_fault_orders", {})
                 if code not in orders:
                     linked += 1
@@ -2025,6 +2042,8 @@ class JiangsuSmartEventService:
                                     "execution_id": judgment.get("execution_id"),
                                     "judged_at": judgment.get("completed_at")}
                 if any(orders[code].get(k) != v for k, v in link.items()):
+                    if orders[code].get("match") != link.get("match"):
+                        orders[code].pop("fault_relation", None)
                     orders[code].update(link)
                     event["updated_at"] = datetime.now().astimezone().isoformat()
             if not _is_archived(event):
@@ -2531,7 +2550,7 @@ class JiangsuSmartEventService:
             isinstance(record, dict) and record.get("action") == "dispatch_order"
             for record in event.get("operation_records") or []
         )
-        if already_dispatched:
+        if active_fault_orders(event) or (already_dispatched and event.get("dispatch_state") not in {"failed", "voided"}):
             raise ValueError("smart_event_already_dispatched")
         if event.get("event_status") not in DISPATCH_STATUSES:
             raise ValueError("smart_event_dispatch_not_allowed")
@@ -2566,10 +2585,9 @@ class JiangsuSmartEventService:
         if event.get("event_status") not in {"待复核", "待归档", "已反馈"}:
             raise ValueError("smart_event_dispatch_not_allowed")
         # 运维已经自建故障单在处置，不再由本系统派单；工单作废后恢复。已派单的事件不受影响。
-        dispatched = bool(event.get("platform_order_code")) or any(
-            isinstance(record, dict) and record.get("action") == "dispatch_order"
-            for record in event.get("operation_records") or [])
-        if active_fault_orders(event) and not dispatched:
+        if not dispatch_available(event):
+            raise ValueError("平台工单已提交，请先核对平台回执")
+        if active_fault_orders(event):
             raise ValueError("已关联运维故障单，无需再派单")
         if not dispatch_order_type_for_event(event):
             raise ValueError("smart_event_dispatch_type_not_allowed")
@@ -2579,6 +2597,13 @@ class JiangsuSmartEventService:
         # 平台工单类型必须是平台定义值；客户端仍可能传事件中文类型，这里统一归一。
         resolved_order_type = normalise_platform_order_type(order_type, event=event)
         requested_alarm_type = str(order_type or "").strip() or None
+        event["dispatch_previous_status"] = event["event_status"]
+        event["dispatch_state"] = "submitting"
+        event["dispatch_started_at"] = datetime.now().astimezone().isoformat()
+        event["dispatch_title"] = order_title
+        event["dispatch_station"] = event.get("site_id")
+        event.pop("platform_order_code", None)
+        event.pop("platform_order_status", None)
         event["platform_order_type"] = resolved_order_type
         # 正式派单已提交，待派发草稿覆盖不再保留，避免后续回退状态误用旧草稿。
         for key in ("dispatch_draft_override", "dispatch_draft_updated_at", "dispatch_draft_updated_by"):
@@ -2621,6 +2646,15 @@ class JiangsuSmartEventService:
         result_order_type = str((result or {}).get("order_type") or "").strip()
         if status in {"synced", "linked"} and order_code:
             event["platform_order_code"] = order_code
+            event["dispatch_state"] = "confirmed"
+        elif status == "disabled" or (result or {}).get("not_created") is True:
+            event["dispatch_state"] = "failed"
+            event["event_status"] = event.get("dispatch_previous_status") or _judged_status(event)
+        else:
+            event["dispatch_state"] = "unknown"
+        station = (result or {}).get("station") or {}
+        if station.get("station_code"):
+            event["dispatch_station"] = station["station_code"]
         if result_order_type:
             event["platform_order_type"] = result_order_type
         self._append_operation(
@@ -2630,7 +2664,7 @@ class JiangsuSmartEventService:
             summary={
                 "synced": f"平台告警工单已创建：{order_code or '回查中'}",
                 "linked": f"已关联平台在办告警工单：{order_code or '—'}",
-                "disabled": "平台写回开关未开启，仅本地派单",
+                "disabled": "平台写回未开启，未派单",
                 "failed": f"平台工单创建失败：{(result or {}).get('detail', '')}",
             }.get(status, f"平台派单结果：{status}"),
             details={"result": result or {}},
@@ -2641,104 +2675,7 @@ class JiangsuSmartEventService:
         self._save_store(store)
         return event
 
-    @staticmethod
-    def _merge_feedback_payload(existing: Any, incoming: dict[str, Any]) -> dict[str, Any]:
-        """Merge a newly arrived feedback into a pending card without dropping earlier text."""
-        if not isinstance(existing, dict):
-            return incoming
-        if not str(existing.get("feedback") or "").strip():
-            merged = {**existing, **incoming}
-            merged["attachments"] = list(dict.fromkeys(
-                [*(existing.get("attachments") or []), *(incoming.get("attachments") or [])]
-            ))[:20]
-            return merged
-        old_text = str(existing.get("feedback") or "").strip()
-        new_text = str(incoming.get("feedback") or "").strip()
-        merged = {**existing, **incoming}
-        if new_text and new_text != old_text:
-            labels = {"platform_sync": "平台工单反馈", "review_reject": "审核退回反馈",
-                      FORM_SOURCE: FORM_LABEL}
-            old_label = labels.get(existing.get("source"), "事件反馈")
-            new_label = labels.get(incoming.get("source"), "事件反馈")
-            merged["feedback"] = f"【{old_label}】{old_text}\n【{new_label}】{new_text}"
-        else:
-            merged["feedback"] = old_text or new_text
-        attachments: list[str] = []
-        for item in [*(existing.get("attachments") or []), *(incoming.get("attachments") or [])]:
-            text = str(item).strip()
-            if text and text not in attachments:
-                attachments.append(text)
-        merged["attachments"] = attachments[:20]
-        if existing.get("human_decision") and not merged.get("human_decision"):
-            merged["human_decision"] = existing["human_decision"]
-        return merged
-
-    @classmethod
-    def _feedback_parts(cls, event, continuity):
-        if continuity.get("feedback_parts"):
-            return continuity["feedback_parts"]
-        feedback = continuity.get("feedback")
-        if not feedback:
-            return []
-        # 旧卡只保存合并正文。按审计记录逆序找出能精确重放该正文的反馈，不拆用户文本。
-        text = feedback.get("feedback") or ""
-        if text.startswith("【"):
-            parts = []
-            for record in reversed(event.get("operation_records") or []):
-                if record.get("action") != "event_feedback":
-                    continue
-                details = record.get("details") or {}
-                if not details.get("feedback") or details["feedback"] not in text:
-                    continue
-                part = {key: value for key, value in details.items() if key != "field_conclusion"}
-                part["submitted_at"] = record.get("created_at")
-                parts.insert(0, part)
-                merged = parts[0]
-                for item in parts[1:]:
-                    merged = cls._merge_feedback_payload(merged, item)
-                if merged["feedback"] == text:
-                    return parts
-                if len(merged["feedback"]) >= len(text):
-                    break
-        return [feedback]
-
-    @classmethod
-    def _set_card_feedback(cls, continuity, parts):
-        """按来源保留合并前的反馈，作废时可单独撤销某张单，模型只接收合并结果。"""
-        continuity.pop("feedback_parts", None)
-        if not parts:
-            continuity.pop("feedback", None)
-            return
-        merged = parts[0]
-        for part in parts[1:]:
-            merged = cls._merge_feedback_payload(merged, part)
-        if len(parts) > 1:
-            continuity["feedback_parts"] = parts
-        continuity["feedback"] = merged
-
-    @classmethod
-    def _withdraw_order_feedback(cls, store, event, code, now):
-        for card in store.get("tasks", []):
-            if (card.get("event_id") != event["event_id"] or card.get("task_type") != "ai_judgment"
-                    or card.get("status") not in {"待执行", "待调度", "执行失败"}):
-                continue
-            continuity = card.get("continuity") or {}
-            feedback = continuity.get("feedback")
-            if not feedback:
-                continue
-            parts = cls._feedback_parts(event, continuity)
-            kept = [part for part in parts if not (
-                part.get("source") in {FORM_SOURCE, "platform_sync"}
-                and str(part.get("work_order_code") or "").casefold() == code.casefold())]
-            if len(kept) == len(parts):
-                continue
-            cls._set_card_feedback(continuity, kept)
-            card["updated_at"] = now
-            if not kept and continuity.get("reason") == "feedback":
-                if event.get("pending_delta"):
-                    continuity["reason"] = "merged_new_clues"
-                else:
-                    card.update(status="已取消", cancel_reason="工单作废，撤销待研判反馈")
+    _merge_feedback_payload = staticmethod(merge_feedback_payload)
 
     def record_case_recheck(self, event_id, *, code, status, conclusion, expected):
         """只更新已关闭业务的案例依据，不改审核、派单、研判及归档状态。"""
@@ -2781,9 +2718,9 @@ class JiangsuSmartEventService:
             raise KeyError(event_id)
         from app.services.jiangsu_smart_event_cases import platform_order_states
 
-        # 已记过完结或处理表单反馈的工单被作废：结论必须失效，不受事件当前状态限制
+        # 已记过完结或处理表单反馈的工单被作废或退回：结论必须失效，不受事件当前状态限制
         # （人工退回后事件回到待复核，工单仍可能在平台上被作废）。
-        voids_recorded = (status_text == "Invalid"
+        voids_recorded = (bool(status_text) and status_text != "Finish"
                           and (platform_order_states(event).get(code.casefold()) or {}).get("state") == "finished")
         if status_text == "Finish":
             current = platform_order_states(event).get(code.casefold())
@@ -2819,12 +2756,19 @@ class JiangsuSmartEventService:
                 "order_type": event.get("platform_order_type"),
             },
         )
+        platform = str(event.get("platform_order_code") or "").casefold() == code.casefold()
+        if platform:
+            event["platform_order_status"] = status_text
+            event["dispatch_state"] = "voided" if status_text == "Invalid" else "confirmed"
         self._sync_field_result(event)
-        if status_text == "Invalid" and event.get("event_status") == "待反馈":
-            event["event_status"] = "待复核"
         now = datetime.now().astimezone().isoformat()
-        if status_text == "Invalid" and code:
-            self._withdraw_order_feedback(store, event, code, now)
+        if code and (status_text == "Invalid" or voids_recorded):
+            withdraw_order_feedback(store, event, code, now)
+            remaining = any(item["state"] == "finished" for item in platform_order_states(event).values())
+            if not remaining and event.get("event_status") in {"已反馈", "待反馈"}:
+                waiting = (platform and status_text != "Invalid") or (
+                    not platform and event.get("dispatch_state") in {"confirmed", "unknown", "submitting"})
+                event["event_status"] = "待反馈" if waiting else _judged_status(event)
         event["updated_at"] = now
         store["updated_at"] = now
         self._save_store(store)
@@ -2849,6 +2793,9 @@ class JiangsuSmartEventService:
         event = self._stored_event(store, event_id)
         if event is None:
             raise KeyError(event_id)
+        link = (event.get("app_fault_orders") or {}).get(code) or {}
+        if link.get("match") != MATCHED or link.get("orderStatus") == "Invalid" or link.get("approval") == REJECTED:
+            return event, False
         if not code or not conclusion or _is_archived(event) or not self._bucket_judged(event):
             return event, False
         cards = [item for item in store.get("tasks", [])
@@ -2917,6 +2864,8 @@ class JiangsuSmartEventService:
             summary=f"{summary_prefix}：{feedback_text[:120]}",
             details=details,
         )
+        if source == "platform_sync" and str(event.get("platform_order_code") or "").casefold() == str(work_order_code).casefold():
+            event.update(platform_order_status="Finish", dispatch_state="completed")
         # 记录落盘后按仍有效的结论回写：更正、撤回（再次完结时结论清空）都会改变它。
         self._sync_field_result(event)
         event["event_status"] = "已反馈"
@@ -2943,8 +2892,8 @@ class JiangsuSmartEventService:
             # 已有待执行增量卡（如新线索合并触发）：把反馈并入该卡，不重复排队。
             if isinstance(pending_card.get("continuity"), dict):
                 continuity = pending_card["continuity"]
-                parts = self._feedback_parts(event, continuity)
-                self._set_card_feedback(continuity, [*parts, feedback_payload])
+                parts = feedback_parts(event, continuity)
+                set_card_feedback(continuity, [*parts, feedback_payload])
                 incremental_task = pending_card
         elif not any(item.get("status") == "执行中" for item in cards):
             base = next((item for item in reversed(cards) if item.get("status") == "已完成"), None)
@@ -3136,6 +3085,11 @@ class JiangsuSmartEventService:
         if success or not (previous and previous.get("final_response")):
             event["ai_judgment"] = result
         if structured is not None:
+            for code, link in (event.get("app_fault_orders") or {}).items():
+                relation = fields.get(f"fault_relation@{code}")
+                if relation and link.get("match") == MATCHED and link.get("orderStatus") != "Invalid":
+                    link["fault_relation"] = relation
+            self._sync_field_result(event)
             event["ai_structured_judgment"] = structured
             event_type = fields.get("event_type")
             data_impact = fields.get("data_impact")

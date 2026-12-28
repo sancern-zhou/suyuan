@@ -840,7 +840,7 @@ def _form_event(service, key, *, status="待复核", judged=True):
         target.pop("ai_event_type", None)
     target["app_fault_orders"] = {"FA-FORM": {
         "workingOrderCode": "FA-FORM", "stationCode": target["site_id"], "orderStatus": "Doing",
-        "match": "station_day", "createTime": "2026-12-27T08:30:00"}}
+        "match": "station_day_device", "createTime": "2026-12-27T08:30:00"}}
     service._save_store(store)
     return _stored(service, event["event_id"])
 
@@ -864,7 +864,7 @@ def _form_cards(service, event_id):
 
 
 def test_fault_order_form_records_conclusion_and_queues_incremental_round(service):
-    """运维提交处理表单：记为现场反馈（案例的现场结论），排一轮增量研判，不发群消息。"""
+    """运维提交处理表单：记为待核实现场反馈，排一轮增量研判，不发群消息。"""
     from app.services import jiangsu_smart_event_app_orders as orders
     from app.services.jiangsu_smart_event_automation import incremental_ready_at, is_human_review_continuation
     from app.services.jiangsu_smart_event_brief import render_round_brief
@@ -876,7 +876,7 @@ def test_fault_order_form_records_conclusion_and_queues_incremental_round(servic
     forms = _form(remote=1, change_time="2026-12-27 10:00:00")
     recorded, changed = _record_form(service, event["event_id"], forms)
     assert changed is True
-    assert recorded["event_status"] == "已反馈" and recorded["has_field_result"] is True
+    assert recorded["event_status"] == "已反馈" and recorded["has_field_result"] is False
     conclusion = "处理方式：现场维修；远程处理：是；换机时间：2026-12-27 10:00:00；处理说明：更换采样泵"
     record, = _form_records(recorded)
     assert record["details"]["field_conclusion"] == conclusion
@@ -894,7 +894,11 @@ def test_fault_order_form_records_conclusion_and_queues_incremental_round(servic
     assert incremental_ready_at(recorded, card, service.load_config()) is None
 
     assert platform_order_states(recorded)["fa-form"]["state"] == "finished"
-    assert business_case(recorded) == {**business_case(recorded), "order": "FA-FORM", "result": conclusion}
+    assert business_case(recorded) is None
+    recorded["app_fault_orders"]["FA-FORM"].update(orderStatus="Finish", approval="省中心审核通过")
+    assert business_case(recorded) is None
+    recorded["app_fault_orders"]["FA-FORM"]["fault_relation"] = "同一故障"
+    assert business_case(recorded)["result"] == conclusion
     assert case_from_event(recorded).field_conclusion and case_from_event(recorded).handling == {"现场反馈": conclusion}
     brief = render_round_brief(reason="feedback", previous=None, ledger=[], new_clues=[],
                                feedback=card["continuity"]["feedback"], instruction="按反馈更新结论")
@@ -908,6 +912,10 @@ def test_fault_order_form_is_idempotent_then_tracks_correction_and_void(service)
     from app.services.jiangsu_smart_event_cases import business_case, case_from_event
 
     event = _form_event(service, 2)
+    store = service._load_store()
+    store["events"][0]["app_fault_orders"]["FA-FORM"].update(
+        orderStatus="Finish", approval="省中心审核通过", fault_relation="同一故障")
+    service._save_store(store)
     forms = _form()
     first = _record_form(service, event["event_id"], forms)[0]
     version = case_from_event(first).version
@@ -1022,3 +1030,52 @@ def test_fault_order_form_round_enqueues_no_alarm_push(service, monkeypatch):
     # 推送记录视图里只有告警自己的消息：这一轮没有留下任何推送。
     view = notices.push_view(_stored(service, event["event_id"]), {"alarm_notifications": {}})
     assert view["alarm_pushes"] == [] and view["alarm_notices"] == {}
+
+
+def test_returned_platform_order_revokes_unconsumed_feedback(service):
+    event_id = _seed_event(service)["event_id"]
+    _dispatch(service, event_id)
+    service.record_platform_order_sync(event_id, work_order_code="AL2601", order_status="Finish",
+                                       feedback="首次完工", field_conclusion="首次完工")
+    updated = service.record_platform_order_sync(event_id, work_order_code="AL2601", order_status="Doing")
+    assert updated["event_status"] == "待反馈" and not updated["has_field_result"]
+    card, = _form_cards(service, event_id)
+    assert card["status"] == "已取消"
+    assert service._continuity_context(updated, card)["feedback"] is None
+
+
+def test_receipt_distinguishes_definite_failure_from_unknown(service):
+    from app.services.jiangsu_smart_event_closure import closure_blocker
+
+    event_id = _seed_event(service)["event_id"]
+    service.dispatch_order(event_id, title="首次")
+    failed = service.record_platform_dispatch(event_id, {"status": "failed", "not_created": True})
+    assert failed["event_status"] == "待复核" and failed["dispatch_state"] == "failed"
+    service.dispatch_order(event_id, title="重试")
+    unknown = service.record_platform_dispatch(event_id, {"status": "synced", "work_order_code": ""})
+    assert closure_blocker(unknown) == "平台派单待回查"
+    with pytest.raises(ValueError):
+        service.dispatch_order(event_id, title="不允许重复派单")
+    resolved = service.record_platform_dispatch(event_id, {"status": "linked", "work_order_code": "AL1"})
+    assert resolved["platform_order_code"] == "AL1" and resolved["dispatch_state"] == "confirmed"
+
+
+def test_rejected_app_order_drops_card_feedback_and_allows_resubmission(service):
+    from app.services.jiangsu_smart_event_app_orders import reconcile
+    from app.services.jiangsu_smart_event_closure import REJECTED
+
+    event = _form_event(service, 12)
+    code = "FA-FORM"
+    link = event["app_fault_orders"][code]
+    link["forms"] = _form()
+    assert reconcile(service, event, code) == "form"
+    card, = _form_cards(service, event["event_id"])
+    context = service._continuity_context(event, card)
+    assert context["fault_order_codes"] == [code]
+    assert "同设备不代表同一故障" in context["instruction"]
+    event = _stored(service, event["event_id"])
+    event["app_fault_orders"][code]["approval"] = REJECTED
+    assert reconcile(service, event, code) == "voided"
+    assert _form_cards(service, event["event_id"])[0]["status"] == "已取消"
+    event["app_fault_orders"][code].update(approval="待省中心审核", forms=_form("复查后更换"))
+    assert reconcile(service, event, code) == "form"

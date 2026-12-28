@@ -18,6 +18,9 @@ from uuid import uuid4
 import structlog
 
 from app.services.jiangsu_smart_event_automation import parse_time
+from app.services.jiangsu_smart_event_closure import (
+    APPROVED, MATCHED, REJECTED, approval, associated, device_fields, device_match, parse_flag,
+)
 from app.utils.path_config import get_data_registry, is_path_within, resolve_agent_path
 
 logger = structlog.get_logger(__name__)
@@ -63,7 +66,7 @@ def active_fault_orders(event) -> dict[str, dict]:
     """
     return {
         code: order for code, order in (event.get("app_fault_orders") or {}).items()
-        if isinstance(order, dict) and order.get("orderStatus") != "Invalid"
+        if isinstance(order, dict) and associated(order) and order.get("orderStatus") != "Invalid"
     }
 
 
@@ -77,7 +80,7 @@ def order_link(row, day):
     return {key: row[key] for key in (
         "workingOrderCode", "uniqueCode", "orderTitle", "orderContent", "orderCreateType",
         "orderCreateTypeStr", "deviceId", "deviceInfo", "createTime", "orderStatus", "orderStatusStr"
-    ) if key in row} | {"workingOrderCode": code, "stationCode": station, "match": "station_day"}
+    ) if key in row} | device_fields(row) | {"workingOrderCode": code, "stationCode": station, "match": "station_day"}
 
 
 def submitted_forms(detail):
@@ -87,7 +90,7 @@ def submitted_forms(detail):
         if step.get("formCode") != "FaultProcess":
             continue
         dto = step.get("orderDetailDto") or {}
-        if dto.get("isSubmit") not in (True, 1, "1", "true"):
+        if parse_flag(dto.get("isSubmit")) is not True:
             continue
         fault = dto.get("faultDto") or {}
         process_type = dto.get("faultProcessType")
@@ -144,7 +147,7 @@ def form_conclusion(forms) -> str:
 
 def form_feedback(code: str, forms) -> str:
     """增量研判与处置记录看的反馈正文：比现场结论多带每次处理的时间。"""
-    return "\n".join([f"故障工单 {code}（同站同日关联的 APP 故障单）已提交现场处理表单。",
+    return "\n".join([f"故障工单 {code}（同站同日同设备的 APP 故障单，需判断是否同一故障）已提交现场处理表单。",
                       _render(_rounds(forms, with_time=True))])
 
 
@@ -315,11 +318,12 @@ def reconcile(service, event: dict, code: str) -> str | None:
     if _is_archived(event):
         return None  # 已归档的事件不再接受回流，以归档时的有效结论为准
     link = (event.get("app_fault_orders") or {}).get(code) or {}
-    if link.get("orderStatus") == "Invalid":
+    invalid = link.get("orderStatus") == "Invalid"
+    if invalid or link.get("match") != MATCHED or link.get("approval") == REJECTED or not form_conclusion(link.get("forms")):
         state = platform_order_states(event).get(code.casefold())
         if state and state["state"] == "finished":
             service.record_platform_order_sync(
-                event["event_id"], work_order_code=code, order_status="Invalid",
+                event["event_id"], work_order_code=code, order_status="Invalid" if invalid else "Doing",
                 actor={"user_id": "system", "username": "app-orders"})
             return "voided"
         return None
@@ -362,6 +366,8 @@ async def refresh(service, now, *, limit=30):
     首次研判、或在上一轮研判执行期间到达，那时不记，等事件具备条件后的下一次回查补上。
     同一轮顺带刷新左栏用的完整视图：视图取不到只记 ``view_error``，不影响表单对账。
     """
+    from app.services.jiangsu_smart_event_cases import effective_field_conclusion
+
     snapshot = await service.aload_store()
     links: dict[str, dict] = {}
     due = {}
@@ -375,7 +381,8 @@ async def refresh(service, now, *, limit=30):
             # 否则已完结的单要等到下一次按天复查才有完整内容。取过（成功或失败）之后按常规间隔。
             unviewed = (not order.get("view_at") and not order.get("view_error")) or order.get("view_error") == "Deferred"
             closed = parse_time(order.get("closed_at"))
-            settled = finished and last and not order.get("error")
+            settled = finished and last and not order.get("error") and (
+                order.get("orderStatus") == "Invalid" or order.get("approval") == APPROVED)
             if settled and closed and now - closed > timedelta(days=7):
                 continue
             if last and not unviewed and now - last < interval:
@@ -387,7 +394,8 @@ async def refresh(service, now, *, limit=30):
     async def update(code):
         detail = await asyncio.wait_for(read_detail(code), timeout=12)
         wo = detail["wo"]
-        patch = {"forms": submitted_forms(detail), "error": None}
+        patch = {"forms": submitted_forms(detail), "error": None, "approval": approval(detail),
+                 **device_fields(wo)}
         for key in ("orderStatus", "orderStatusStr"):
             if wo.get(key):
                 patch[key] = wo[key]
@@ -441,13 +449,23 @@ async def refresh(service, now, *, limit=30):
             if link is None:
                 continue
             previous = {key: link.get(key) for key in compared}
+            match = device_match(event, {**link, **patch})
+            relation_changed = match != link.get("match") or (
+                "forms" in patch and form_conclusion(patch["forms"]) != form_conclusion(link.get("forms")))
+            if patch.get("approval") == REJECTED or patch.get("orderStatus") == "Invalid":
+                link.pop("fault_relation", None)
+            if relation_changed:
+                link.pop("fault_relation", None)
+                link["form_version"] = uuid4().hex
+            link["match"] = match
             link.update(patch, checked_at=now.isoformat())
             if link.get("orderStatus") in _FINISHED_STATES:
                 link.setdefault("closed_at", now.isoformat())
             else:
                 link.pop("closed_at", None)
-            if previous != compared or view_changed:
+            if previous != compared or view_changed or relation_changed:
                 event["updated_at"] = now.isoformat()
+            event["has_field_result"] = bool(effective_field_conclusion(event)[0])
             linked.append(event)
         if store.get("events"):
             await service.asave_store(store)

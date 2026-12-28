@@ -390,6 +390,7 @@ async def resolve_created_alarm_order_code(
     order_type: str,
     order_title: str,
     created_after: datetime,
+    strict: bool = False,
 ) -> str | None:
     """Re-query the newest created order of one type by title.
 
@@ -404,6 +405,7 @@ async def resolve_created_alarm_order_code(
             ("CreateTime", (datetime.now() + timedelta(minutes=10)).strftime("%Y-%m-%d %H:%M:%S")),
         ],
     )
+    matches = set()
     best: tuple[tuple[datetime, int], str] | None = None
     for item in _list_items(payload):
         if str(item.get("orderTitle") or "").strip().casefold() != order_title.strip().casefold():
@@ -414,9 +416,19 @@ async def resolve_created_alarm_order_code(
         code = str(item.get("workingOrderCode") or "").strip()
         if not code:
             continue
+        if strict:
+            if not (created_after - timedelta(seconds=5) <= created <= created_after + timedelta(minutes=5)):
+                continue
+            if item.get("orderStatus") == "Invalid" or item.get("orderType") not in (None, order_type):
+                continue
+            if str(item.get("stationCodeStr") or item.get("stationCode") or station_code) != station_code:
+                continue
+            matches.add(code)
         key = (created, _row_id(item))
         if best is None or key > best[0]:
             best = (key, code)
+    if strict:
+        return next(iter(matches)) if len(matches) == 1 else None
     return best[1] if best else None
 
 
@@ -454,6 +466,8 @@ async def create_smart_event_dispatch_order(
     device and the platform ``work_order_code``.
     """
     action_name = "dispatch_order"
+    attempted = False
+    station = None
     if not platform_writeback_enabled():
         return _result("disabled", "", action_name, "平台写回开关未开启")
     order_title = str(title or "").strip()
@@ -566,15 +580,14 @@ async def create_smart_event_dispatch_order(
                     payload["deviceId"] = device["device_id"]
                     payload["checkTask"] = ["other"]
             create_path = _alarm_order_create_path()
+        attempted = True
         response = await api.post(create_path, payload)
         # AlarmOrderAppService/CreateAsync 以裸 true/false 表示成败；false 必须显式失败，
         # 否则会把“未创建”记成 synced 并进入无工单号的状态。
-        if isinstance(response, dict):
-            result_value = response.get("result")
-            if result_value is False or str(result_value).strip().lower() == "false":
-                raise ValueError(
-                    "平台未创建工单（CreateAsync 返回 false）：请检查告警类型工作流配置与登录账号权限"
-                )
+        result_value = response.get("result") if isinstance(response, dict) else response
+        if result_value is False or str(result_value).strip().lower() == "false":
+            return _result("failed", "", action_name, "平台未创建工单（CreateAsync 返回 false），请核对权限和配置",
+                           not_created=True)
         # 回查时的 created_after 必须与平台返回的 naive createTime 同一口径，
         # 否则 aware/naive 比较抛 TypeError 且发生在建单之后。
         created_at = datetime.now()
@@ -590,7 +603,7 @@ async def create_smart_event_dispatch_order(
                 station_code=station["station_code"],
                 order_type=resolved_type,
                 order_title=payload["orderTitle"],
-                created_after=created_at,
+                created_after=created_at, strict=True,
             )
         logger.info("jiangsu_smart_event_dispatch_created", event_id=event_id,
                     work_order_code=order_code, order_type=resolved_type,
@@ -603,7 +616,8 @@ async def create_smart_event_dispatch_order(
     except Exception as exc:  # noqa: BLE001 - 契约承诺永不抛出，意外异常也落成 failed 描述符
         logger.warning("jiangsu_smart_event_dispatch_create_failed", event_id=event_id,
                        error=str(exc))
-        return _result("failed", "", action_name, f"平台工单创建失败：{exc}")
+        return _result("failed", "", action_name, f"平台工单创建失败：{exc}",
+                       not_created=not attempted, station=station)
 
 
 def _audit_path() -> str:
