@@ -39,6 +39,7 @@ from app.services.llm_failover import (
 from app.services.llm_concurrency import llm_request_slot
 from app.services.llm_thinking_policy import reset_request_tier, set_request_tier
 from app.utils.async_cleanup import reset_context_var
+from app.utils.http_client import client_request_kwargs, shared_http_client_scope
 from app.utils.token_budget import ContextBudgetExceeded, check_request_budget, resolve_model_budget
 from app.services.chat_completions_adapter import (
     ChatCompletionsStreamAdapter,
@@ -1952,9 +1953,10 @@ class LLMService:
                 full_content = ""
 
                 # 🔥 使用流式API（600秒超时）
-                async with httpx.AsyncClient(timeout=self.provider_http_timeout(streaming=True, total=stream_timeout)) as client:
+                timeout_config = self.provider_http_timeout(streaming=True, total=stream_timeout)
+                async with shared_http_client_scope() as client:
                     await record_provider_request(self, payload)
-                    async with client.stream("POST", url, headers=headers, json=payload) as response:
+                    async with client.stream("POST", url, headers=headers, json=payload, **client_request_kwargs(client, timeout_config)) as response:
                         response.raise_for_status()
 
                         # 使用辅助方法解析 SSE 流
@@ -2176,9 +2178,9 @@ class LLMService:
         for attempt in range(max_retries):
             try:
                 timeout = self.provider_http_timeout()
-                async with httpx.AsyncClient(timeout=timeout) as client:
+                async with shared_http_client_scope() as client:
                     await record_provider_request(self, payload)
-                    response = await client.post(url, headers=headers, json=payload)
+                    response = await client.post(url, headers=headers, json=payload, **client_request_kwargs(client, timeout))
                     response.raise_for_status()
                     data = response.json()
                     record_json_trajectory_usage(data.get("usage"))
@@ -2736,7 +2738,7 @@ class LLMService:
         )
         timeout = self.provider_http_timeout(streaming=True)
         on_request = partial(record_provider_request, self)
-        async with httpx.AsyncClient(timeout=timeout) as client:
+        async with shared_http_client_scope() as client:
             try:
                 return await collect_chat_completions_stream(
                     client=client,
@@ -2746,6 +2748,7 @@ class LLMService:
                     model=self.model,
                     first_block_timeout=self.first_token_timeout_seconds,
                     on_request=on_request,
+                    timeout=timeout,
                 )
             except ToolCallArgumentsError as exc:
                 if not tools or not exc.tool_name:
@@ -2776,6 +2779,7 @@ class LLMService:
                     empty_retry=False,
                     first_block_timeout=self.first_token_timeout_seconds,
                     on_request=on_request,
+                    timeout=timeout,
                 )
 
     async def _chat_completions_create(
@@ -2818,9 +2822,9 @@ class LLMService:
             has_tools=bool(payload.get("tools")),
         )
         timeout = self.provider_http_timeout()
-        async with httpx.AsyncClient(timeout=timeout) as client:
+        async with shared_http_client_scope() as client:
             await record_provider_request(self, payload)
-            response = await client.post(url, headers=headers, json=payload)
+            response = await client.post(url, headers=headers, json=payload, **client_request_kwargs(client, timeout))
             response.raise_for_status()
             raw_response = response.json()
             try:
@@ -2894,9 +2898,9 @@ class LLMService:
             pending, buffered[:] = list(buffered), []
             return pending
 
-        async with httpx.AsyncClient(timeout=timeout) as client:
+        async with shared_http_client_scope() as client:
             await record_provider_request(self, payload)
-            async with client.stream("POST", url, headers=headers, json=payload) as response:
+            async with client.stream("POST", url, headers=headers, json=payload, **client_request_kwargs(client, timeout)) as response:
                 response.raise_for_status()
                 async for line in response.aiter_lines():
                     if not started and time.monotonic() > first_block_deadline:

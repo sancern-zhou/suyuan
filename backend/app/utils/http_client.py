@@ -3,11 +3,63 @@ HTTP client utilities with retry logic and error handling.
 """
 import httpx
 import asyncio
+from contextlib import asynccontextmanager
 from typing import Optional, Dict, Any
 from config.settings import settings
 import structlog
 
 logger = structlog.get_logger()
+
+# 导入时捕获真实类：单测常把 httpx.AsyncClient 替换成假实现（假类甚至工厂函数），
+# isinstance 对照导入时的真实类才稳定——假实例不会被缓存复用，也不会被带上
+# per-request timeout。
+_HTTP_CLIENT_CLS = httpx.AsyncClient
+
+
+# —— LLM provider 出站请求的进程级共享 AsyncClient ——
+# 每次请求新建 AsyncClient，构造时会在事件循环线程上同步创建 SSL 上下文并加载
+# 整个 Windows 证书库：健康机器实测约 156ms；机器加密/网络栈被安全软件钩挂时，
+# 同一同步路径可把事件循环冻结分钟级（2026-12-28 事故：LLM 三个候选连续把循环
+# 冻住 120s×3，平台整体无响应）。进程级复用后只在首次承担这笔开销，后续请求走
+# 既有连接池（TLS 握手复用）。
+_shared_http_client: Optional[httpx.AsyncClient] = None
+_shared_http_client_loop: Optional[asyncio.AbstractEventLoop] = None
+
+
+def get_shared_http_client() -> httpx.AsyncClient:
+    """按事件循环复用共享 AsyncClient。
+
+    只复用真实的 httpx.AsyncClient：单测里 AsyncClient 常被替换成假实现，那
+    种场景直接每次新建，既保持与逐请求建客户端相同的行为，也不会把假实例缓存
+    成跨用例污染。测试进程的事件循环逐用例关闭，按循环重建即可。
+    """
+    global _shared_http_client, _shared_http_client_loop
+    loop = asyncio.get_running_loop()
+    client = _shared_http_client
+    if (
+        isinstance(client, _HTTP_CLIENT_CLS)
+        and not client.is_closed
+        and _shared_http_client_loop is loop
+    ):
+        return client
+    # 切循环时不主动 aclose 旧客户端：旧循环多半已随用例关闭，await 会失败，
+    # 遗留连接交给 GC。本函数体内没有 await，同循环内无并发创建竞态。
+    _shared_http_client = httpx.AsyncClient()
+    _shared_http_client_loop = loop
+    return _shared_http_client
+
+
+@asynccontextmanager
+async def shared_http_client_scope():
+    """与 `async with httpx.AsyncClient(...) as client` 同形，但退出不关闭共享客户端。"""
+    yield get_shared_http_client()
+
+
+def client_request_kwargs(client: Any, timeout: Optional[httpx.Timeout]) -> Dict[str, Any]:
+    """逐请求超时只对真实 httpx 客户端启用：单测假 client 不接受 timeout 关键字。"""
+    if isinstance(client, _HTTP_CLIENT_CLS):
+        return {"timeout": timeout}
+    return {}
 
 
 class HTTPClient:

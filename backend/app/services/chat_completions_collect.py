@@ -10,11 +10,14 @@ import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+import httpx
+
 from app.services.chat_completions_adapter import (
     AttrDict,
     ChatCompletionsStreamAdapter,
     EmptyCompletionError,
 )
+from app.utils.http_client import client_request_kwargs
 
 
 class FirstBlockTimeoutError(TimeoutError):
@@ -92,6 +95,7 @@ async def _consume_stream(
     model: str,
     first_block_timeout: float | None = None,
     on_request: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
+    timeout: httpx.Timeout | None = None,
 ) -> list[dict[str, Any]]:
     if on_request is not None:
         await on_request(payload)
@@ -105,7 +109,9 @@ async def _consume_stream(
 
     def content_started() -> bool:
         return any(event.get("type") == "content_block_start" for event in events)
-    async with client.stream("POST", url, headers=headers, json=payload) as response:
+    # client 是进程级共享实例（不带默认超时），超时逐请求传入；
+    # 单测假 client 不接受 timeout 关键字，由 client_request_kwargs 决定是否携带。
+    async with client.stream("POST", url, headers=headers, json=payload, **client_request_kwargs(client, timeout)) as response:
         response.raise_for_status()
         async for line in response.aiter_lines():
             if not line or not line.startswith("data: "):
@@ -140,6 +146,7 @@ async def collect_chat_completions_stream(
     empty_retry: bool = True,
     first_block_timeout: float | None = None,
     on_request: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
+    timeout: httpx.Timeout | None = None,
 ) -> dict[str, Any]:
     """流式请求上游并聚合为完整响应。
 
@@ -147,6 +154,7 @@ async def collect_chat_completions_stream(
     时会先吐一个空帧，重投一次即可拿到正文；仍为空才抛错，交由上层换候选。
     ``first_block_timeout`` 兜住「上游只推空 delta 心跳」——此时 httpx 的 read
     timeout 永远不会触发（实测空转 140s+），必须用墙钟看门狗。
+    ``timeout`` 逐请求传给 httpx：client 是共享实例，必须显式带上超时。
     """
     try:
         events = await _consume_stream(
@@ -157,6 +165,7 @@ async def collect_chat_completions_stream(
             model=model,
             first_block_timeout=first_block_timeout,
             on_request=on_request,
+            timeout=timeout,
         )
         return aggregate_stream_events(events, model=model)
     except EmptyCompletionError:
@@ -170,5 +179,6 @@ async def collect_chat_completions_stream(
         model=model,
         first_block_timeout=first_block_timeout,
         on_request=on_request,
+        timeout=timeout,
     )
     return aggregate_stream_events(events, model=model)
