@@ -14,6 +14,7 @@ import pytest
 from app.services.jiangsu_fault_reason_graph import build_groups, graph_to_dict
 from app.services.jiangsu_fault_reason_graph.mapping import (
     CANONICAL_FACTORS,
+    INSTRUMENT_TEMPLATE,
     MappingError,
     PhenomenonMap,
     normalize_factor,
@@ -117,8 +118,11 @@ def test_repo_mapping_is_a_draft_that_parses_and_targets_the_synthetic_asset():
     assert mapping.status == "draft"
     assert mapping.resolve("监测数据实时报警", factor="PM10").phenomenon == "phenomenon.pm.high"
     assert mapping.resolve("质控不合格", call_type="QcFailure", factor="O3").status == "excluded"
-    assert mapping.unmapped_rules({"仪器状态超上下限报警": 1500, "断数报警": 60, "新规则": 3}) == [
-        ("仪器状态超上下限报警", 1500), ("新规则", 3)]
+    assert mapping.unmapped_rules({"仪器状态超上下限报警": 1500, "断数报警": 60, "新规则": 3}) == [("新规则", 3)]
+    # 仪器参数规则按受控模板（参数 × 因子）映射：首批只登记 PM10 的采样流量越限（评审 14.2）
+    assert mapping.template_for("仪器状态超上下限报警", call_type="Instrument") == INSTRUMENT_TEMPLATE
+    assert mapping.resolve("仪器状态超上下限报警", call_type="Instrument", factor="PM10",
+                           parameter="采样流量").phenomenon == "phenomenon.pm.flow_alarm"
 
 
 def test_check_against_names_phenomena_missing_from_the_asset(tmp_path):

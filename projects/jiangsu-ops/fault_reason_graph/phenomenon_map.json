@@ -1,5 +1,5 @@
 {
-  "version": "phenomenon-map-0.1.0",
+  "version": "phenomenon-map-0.2.0",
   "status": "draft",
   "rules": [
     {
@@ -24,6 +24,16 @@
       "rule": "偏差报警",
       "phenomenon": null,
       "note": "偏差告警只作旁证，不建事件、不推送，不是诊断现象。"
+    },
+    {
+      "rule": "仪器状态超上下限报警",
+      "call_type": "Instrument",
+      "param_template": "instrument_parameter_v1",
+      "param_units": {"采样流量": ["l/min", "ml/min", "lpm", "slpm"]},
+      "params": [
+        {"parameter": "采样流量", "factor": "PM10", "phenomenon": "phenomenon.pm.flow_alarm"}
+      ],
+      "note": "受控模板 instrument_parameter_v1 只解析 tag_object 的因子、厂商、型号、参数、数值与单位，用来定位现象，不判定故障原因。首批只登记（采样流量 × PM10）；PM2.5 采样流量与其他参数/因子显式未登记（out_of_scope），模板不匹配记 info_missing，单位不在允许值内记 conflict。"
     }
   ]
 }
