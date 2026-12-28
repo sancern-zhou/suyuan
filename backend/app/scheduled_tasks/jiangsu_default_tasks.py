@@ -137,6 +137,9 @@ def build_jiangsu_smart_event_task(event_type_dictionary: list[str] | None = Non
         history_learning={"enabled": False, "active_retrieval_enabled": False},
         # 业务记忆只从本任务的合格业务事件归纳；模式（off/shadow/active）由部署选择，默认 off。
         business_memory={"source": JIANGSU_SMART_EVENT_CASE_SOURCE},
+        # 2026-12-28 用户决定：研判不加载、不维护模式长期记忆。无人值守运行里模型把自己的结论写进
+        # MEMORY.md 再注入下一轮（35K 字符、超容量上限 3 倍），结论依据只应是本事件证据与技能。
+        long_term_memory=False,
         trigger_type=TriggerType.EVENT,
         event_type="jiangsu.smart_event.alarm",
         enabled=True,

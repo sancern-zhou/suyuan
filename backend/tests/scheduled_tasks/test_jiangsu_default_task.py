@@ -74,6 +74,23 @@ def test_smart_event_default_task_uses_unified_judgment_skill():
     assert task.workspace_entry.enabled is True
 
 
+def test_smart_event_default_task_skips_mode_long_term_memory():
+    """研判任务不加载、不维护模式长期记忆；其他任务保持默认，更新接口可改这一项。"""
+    from app.api.scheduled_task_routes import UpdateTaskRequest
+    from app.scheduled_tasks.models import ScheduledTask
+
+    assert build_jiangsu_smart_event_task().long_term_memory is False
+    assert build_jiangsu_station_fault_task().long_term_memory is True
+    assert ScheduledTask.model_fields["long_term_memory"].default is True
+    assert UpdateTaskRequest.model_validate({"long_term_memory": False}).model_dump(exclude_unset=True) == {
+        "long_term_memory": False,
+    }
+    # 旧任务定义没有这一项时按原行为加载。
+    stored = build_jiangsu_smart_event_task().model_dump(mode="json")
+    stored.pop("long_term_memory")
+    assert ScheduledTask(**stored).long_term_memory is True
+
+
 def test_work_order_review_default_task_uses_custom_mode_and_compact_submit_tool():
     task = build_jiangsu_fault_work_order_review_task()
 
