@@ -39,6 +39,21 @@ SCHEDULED_BROADCAST_TOOL = "broadcast_social_users"
 # 本层只做通用渲染，不解释内容；是否携带、写什么由事件发布方决定，默认不携带。
 TRUSTED_GUIDANCE_KEY = "trusted_guidance"
 TRUSTED_GUIDANCE_TITLE = "## 可信指引（待核假设，不作证据）"
+# 事件发布方可在 payload 里声明哪些键是可信入口（事件 ID、证据全景与增量入口等）。
+# payload 超限被整体省略时，执行器独立保留这些键（小字段按原值），避免只剩知识或省略摘要。
+TRUSTED_ENTRIES_KEY = "trusted_entries"
+_TRUSTED_ENTRY_LIMIT = 8
+_TRUSTED_ENTRY_MAX_CHARS = 240
+_RENDER_CONTROL_KEYS = frozenset({TRUSTED_GUIDANCE_KEY, TRUSTED_ENTRIES_KEY})
+
+
+def _trusted_entry_keys(payload) -> list:
+    """payload 声明的可信入口键名（字符串列表，去重保序，限 8 个）；非法声明按空处理。"""
+    keys = payload.get(TRUSTED_ENTRIES_KEY) if isinstance(payload, dict) else None
+    if not isinstance(keys, list):
+        return []
+    ordered = [key for key in keys if isinstance(key, str) and key and key not in _RENDER_CONTROL_KEYS]
+    return list(dict.fromkeys(ordered))[:_TRUSTED_ENTRY_LIMIT]
 
 
 def task_model_scope(task: ScheduledTask):
@@ -85,9 +100,13 @@ def _render_event_context(event) -> str:
     """Render trusted event context, compacting oversized payloads."""
     data = event.model_dump(mode="json")
     payload = data.get("payload")
-    if isinstance(payload, dict) and TRUSTED_GUIDANCE_KEY in payload:
-        # 可信指引在独立区块里出现一次（见 _build_task_prompt），不进事件上下文 JSON。
-        data["payload"] = {key: value for key, value in payload.items() if key != TRUSTED_GUIDANCE_KEY}
+    entry_keys: list = []
+    if isinstance(payload, dict):
+        entry_keys = _trusted_entry_keys(payload)
+        if _RENDER_CONTROL_KEYS & payload.keys():
+            # 可信指引在独立区块里出现一次（见 _build_task_prompt）；trusted_entries 是渲染控制键。
+            # 两者都不进事件上下文 JSON。
+            data["payload"] = {key: value for key, value in payload.items() if key not in _RENDER_CONTROL_KEYS}
     rendered = json.dumps(data, ensure_ascii=False, indent=2, default=str)
     if len(rendered) <= EVENT_CONTEXT_MAX_CHARS:
         return f"## 可信事件上下文\n{rendered}"
@@ -99,8 +118,19 @@ def _render_event_context(event) -> str:
     data["payload"] = {key: _compact_value(value) for key, value in data.get("payload", {}).items()}
     rendered = json.dumps(data, ensure_ascii=False, indent=2, default=str)
     if len(rendered) > EVENT_CONTEXT_MAX_CHARS:
-        data["payload"] = "<payload 过大，已整体省略，请使用事件关联的持久化文件>"
-        rendered = json.dumps(data, ensure_ascii=False, indent=2, default=str)
+        # 整体省略也要保留发布方声明的可信入口（事件 ID、证据全景与增量入口、获准的详情入口）：
+        # 小字段按原值保留，其余省略；没有声明或声明项全部过大时退回整体省略。
+        kept = {
+            key: data["payload"][key] for key in entry_keys
+            if key in data["payload"]
+            and len(json.dumps(data["payload"][key], ensure_ascii=False, default=str)) <= _TRUSTED_ENTRY_MAX_CHARS
+        }
+        if kept:
+            data["payload"] = {**kept, "_omitted": "<payload 过大，其余字段已省略；声明的可信入口按原值保留>"}
+            rendered = json.dumps(data, ensure_ascii=False, indent=2, default=str)
+        if len(rendered) > EVENT_CONTEXT_MAX_CHARS:
+            data["payload"] = "<payload 过大，已整体省略，请使用事件关联的持久化文件>"
+            rendered = json.dumps(data, ensure_ascii=False, indent=2, default=str)
     return f"## 可信事件上下文\n{rendered}\n\n{note}"
 
 

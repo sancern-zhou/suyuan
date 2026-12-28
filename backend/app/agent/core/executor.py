@@ -518,11 +518,22 @@ class ToolExecutor:
             step = current_context_step(run_id=run_id) if run_id else None
             started = time.monotonic() if step is not None else None
             try:
-                with trajectory_tool_scope(tool_call_id):
-                    if execution_context:
-                        result = await tool_func(__execution_context=execution_context, **tool_args)
-                    else:
-                        result = await tool_func(**tool_args)
+                # 读路径护栏（path_config.check_read_guards）按工具执行上下文放行受保护资源：
+                # 这里只把本次调用的 ExecutionContext 挂到 contextvar，不解释任何项目规则。
+                from app.utils.path_config import (
+                    reset_current_execution_context,
+                    set_current_execution_context,
+                )
+
+                context_token = set_current_execution_context(execution_context)
+                try:
+                    with trajectory_tool_scope(tool_call_id):
+                        if execution_context:
+                            result = await tool_func(__execution_context=execution_context, **tool_args)
+                        else:
+                            result = await tool_func(**tool_args)
+                finally:
+                    reset_current_execution_context(context_token)
             finally:
                 if step is not None and started is not None:
                     step.record("tool_attempt", tool=tool_name, tool_call_id=tool_call_id,
