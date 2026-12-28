@@ -363,6 +363,117 @@ def failed_record(
     }
 
 
+def _frozen_delivery_problems(record: dict[str, Any]) -> list[str]:
+    """核对冻结记录的检索状态、命中数与交付内容，区分合法省略与损坏（评审 14.1 P2）。
+
+    合法形状就是 shadow_guidance 可能产出的全部组合：
+    - 空命中：status=empty、path_count=0、没有区块与明细；
+    - 命中（success / partial）：path_count≥1，retrieval.paths 与 detail.paths 逐项同序同数，
+      明细的缺口与省略清单和检索结果一致；区块的在场与未展示候选恰好覆盖全部路径原因
+      （预算裁剪只移动 included/omitted 的分界，并记下 fewer_lines / block_cap 降级）；
+    - partial 必须带缺口或省略，success 两者皆空。
+
+    其余组合（缺少明细、类型错误、数量对不上、渲染失败）一律视为损坏，停止引用，不重新检索。
+    """
+    if record.get("error") is not None:
+        return ["冻结记录是失败记录，不能复用"]
+    retrieval = record.get("retrieval")
+    if not isinstance(retrieval, dict):
+        return ["冻结记录损坏：缺少检索结果（retrieval）"]
+    problems: list[str] = []
+    status = retrieval.get("status")
+    if status not in {"empty", "success", "partial"} or retrieval.get("success") is not True:
+        problems.append(f"冻结记录损坏：检索状态异常（{status!r}）")
+    count = retrieval.get("path_count")
+    paths = retrieval.get("paths")
+    if not isinstance(count, int) or isinstance(count, bool) or count < 0:
+        return problems + ["冻结记录损坏：命中数（path_count）缺失或类型错误"]
+    if not isinstance(paths, list) or len(paths) != count:
+        got = len(paths) if isinstance(paths, list) else "非列表"
+        return problems + [f"冻结记录损坏：命中数 {count} 与路径列表数 {got} 不符"]
+    causes: list[str] = []
+    for index, item in enumerate(paths):
+        if not isinstance(item, dict) or not isinstance(item.get("cause_id"), str) or not item["cause_id"]:
+            return problems + [f"冻结记录损坏：第 {index + 1} 条检索路径类型错误"]
+        causes.append(item["cause_id"])
+    gaps, omitted = retrieval.get("gaps"), retrieval.get("omitted")
+    if not isinstance(gaps, list) or not isinstance(omitted, list):
+        return problems + ["冻结记录损坏：检索结果的缺口或省略清单类型错误"]
+    if status == "success" and (gaps or omitted):
+        problems.append("冻结记录损坏：状态为 success 但仍有缺口或省略")
+    if status == "partial" and not (gaps or omitted):
+        problems.append("冻结记录损坏：状态为 partial 但没有缺口或省略")
+    if status == "empty" and count != 0:
+        return problems + [f"冻结记录损坏：空命中状态与命中数 {count} 矛盾"]
+    block, detail = record.get("block"), record.get("detail")
+    if count == 0:
+        if block is not None or detail is not None:
+            problems.append("冻结记录损坏：空命中却带有交付区块或明细")
+        return problems
+    if status == "empty":
+        problems.append(f"冻结记录损坏：空命中状态与命中数 {count} 矛盾")
+        return problems
+    if record.get("render_error") is not None:
+        return problems + [f"冻结记录渲染失败，没有可复用的交付内容（{str(record.get('render_error'))[:80]}）"]
+    if detail is None:
+        return problems + ["冻结记录损坏：缺少交付明细（detail）"]
+    if not isinstance(detail, dict):
+        return problems + ["冻结记录损坏：交付明细（detail）类型错误"]
+    detail_paths = detail.get("paths")
+    if not isinstance(detail_paths, list):
+        return problems + ["冻结记录损坏：交付明细缺少路径列表（detail.paths）"]
+    if len(detail_paths) != count:
+        problems.append(f"冻结记录损坏：命中数 {count} 与交付明细路径数 {len(detail_paths)} 不符")
+    else:
+        for index, (item, cause) in enumerate(zip(detail_paths, causes)):
+            if not isinstance(item, dict):
+                problems.append(f"冻结记录损坏：第 {index + 1} 条交付明细类型错误")
+                break
+            if item.get("cause_id") != cause:
+                problems.append(f"冻结记录损坏：第 {index + 1} 条交付明细与检索路径的原因不一致")
+                break
+            if not isinstance(item.get("tail_edge_ids"), list) or not all(
+                    isinstance(edge, str) for edge in item["tail_edge_ids"]):
+                problems.append(f"冻结记录损坏：第 {index + 1} 条交付明细缺少关系编号")
+                break
+            if not all(isinstance(item.get(key), list) for key in ("checks", "supports", "weakens")):
+                problems.append(f"冻结记录损坏：第 {index + 1} 条交付明细的条件类型错误")
+                break
+    if detail.get("gaps") != gaps:
+        problems.append("冻结记录损坏：交付明细的缺口与检索结果不一致")
+    if detail.get("omitted") != omitted:
+        problems.append("冻结记录损坏：交付明细的省略清单与检索结果不一致")
+    if block is None:
+        return problems + ["冻结记录损坏：缺少交付区块（block）"]
+    if not isinstance(block, dict):
+        return problems + ["冻结记录损坏：交付区块（block）类型错误"]
+    text = block.get("text")
+    if not isinstance(text, str) or not text.strip():
+        problems.append("冻结记录损坏：交付区块缺少正文")
+    elif block.get("chars") != len(text):
+        problems.append("冻结记录损坏：交付区块字数与正文长度不符")
+    limit = block.get("limit")
+    if not isinstance(limit, int) or isinstance(limit, bool) or limit <= 0:
+        problems.append("冻结记录损坏：交付区块预算类型错误")
+    elif isinstance(text, str) and block.get("fits") is not (len(text) <= limit):
+        problems.append("冻结记录损坏：交付区块的预算结论与正文长度不符")
+    included = block.get("included_causes")
+    omitted_causes = block.get("omitted_causes")
+    degraded = block.get("degraded")
+    if not isinstance(included, list) or not isinstance(omitted_causes, list) or not isinstance(degraded, list):
+        problems.append("冻结记录损坏：交付区块的候选清单或降级记录类型错误")
+    else:
+        if included + omitted_causes != causes:
+            problems.append("冻结记录损坏：交付区块在场与未展示的候选合计与检索路径不符")
+        if omitted_causes and not ({"fewer_lines", "block_cap"} & set(degraded)):
+            problems.append("冻结记录损坏：交付区块省略了候选却没有对应的降级记录")
+        if causes and not included and "block_cap" not in degraded:
+            problems.append("冻结记录损坏：交付区块没有候选却没有封顶记录")
+    if block.get("gaps") != gaps:
+        problems.append("冻结记录损坏：交付区块的缺口与检索结果不一致")
+    return problems
+
+
 def _read_frozen(freeze: dict[str, Any], event: dict[str, Any], card: dict[str, Any]) -> tuple[dict[str, Any] | None, list[str]]:
     """读取并核对冻结记录文件，返回 ``(记录, 问题列表)``。
 
@@ -412,6 +523,11 @@ def _reuse_frozen(freeze: dict[str, Any], event: dict[str, Any], card: dict[str,
     不重新检索（禁止静默换版）；只有从未建立冻结的卡才由调用方首次检索。
     """
     frozen, problems = _read_frozen(freeze, event, card)
+    if frozen is not None:
+        delivery = _frozen_delivery_problems(frozen)
+        if delivery:
+            problems.extend(delivery)
+            frozen = None
     code = FROZEN_UNAVAILABLE if problems else GUIDANCE_FAILED
     # 仍须复核当前发布状态及版本：与卡上登记的摘要比，不依赖冻结文件是否可读。
     registered = freeze.get("asset") if isinstance(freeze.get("asset"), dict) else {}
@@ -446,8 +562,15 @@ def run_shadow_sync(
     root: Path, factor_hint, project_root: Path,
 ) -> dict[str, Any]:
     record: dict[str, Any]
-    freeze = card.get("guidance_freeze") if isinstance(card, dict) else None
-    if isinstance(freeze, dict) and freeze:
+    if isinstance(card, dict) and "guidance_freeze" in card:
+        # 评审 14.1 P1：卡上出现过这枚键就是已进入冻结阶段——空对象、异常类型同样是登记损坏，
+        # 不能按真假值当成"从未冻结"去重新检索；原登记原样留在卡上（派发链不会覆盖）。
+        freeze = card.get("guidance_freeze")
+        if not isinstance(freeze, dict) or not freeze:
+            problem = ("冻结登记损坏：空对象" if isinstance(freeze, dict)
+                       else f"冻结登记损坏：类型异常（{type(freeze).__name__}）")
+            return failed_record(event, card=card, settings=settings, code=FROZEN_UNAVAILABLE,
+                                 problems=[problem])
         # 已建立冻结的卡：只复用冻结记录或停止引用，绝不重新检索（评审 12.1）。
         return _reuse_frozen(freeze, event, card, settings, project_root)
     problems = settings.errors()

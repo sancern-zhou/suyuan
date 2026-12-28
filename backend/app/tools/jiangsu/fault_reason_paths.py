@@ -163,6 +163,13 @@ class JiangsuQueryFaultReasonPathsTool(LLMTool):
             return _failed(f"本轮冻结的诊断路径不再可交付（{problem}）；已停止引用，按本案证据继续研判。",
                            event_id=event_id, reason=problem)
         payload = _record_payload(record)
+        expected = (record.get("retrieval") or {}).get("path_count")
+        if not payload["paths"] and isinstance(expected, int) and not isinstance(expected, bool) and expected > 0:
+            # 评审 14.1 P2：检索记着有命中却没有交付明细（渲染失败或记录损坏）——按失败回执，不报空命中。
+            logger.warning("jiangsu_fault_reason_paths_detail_missing", event_id=event_id, path_count=expected)
+            return _failed(f"本轮图谱命中 {expected} 条路径，但交付明细不可用（记录损坏或渲染失败）；"
+                           "不返回路径，这不表示已排除任何故障，按本案证据继续研判。",
+                           event_id=event_id, reason="detail_missing")
         log_error = None
         try:
             # 读轨迹与详细文件同目录（数据注册表根部），不放进派发目录。

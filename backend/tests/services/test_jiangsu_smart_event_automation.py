@@ -1681,3 +1681,108 @@ async def test_frozen_record_restored_delivers_the_original_block_again(setup, m
     assert guidance.get('frozen_reuse') is True and guidance['error'] is None
     latest = _card_of(service, third)
     assert 'guidance_delivery_blocked' not in latest and latest['guidance_freeze'] == freeze
+
+
+# ---------- 评审 14.1 整改：冻结登记损坏与交付明细缺失（派发链集成） ----------
+
+@pytest.mark.asyncio
+async def test_damaged_freeze_registration_stops_delivery_and_keeps_the_registration(setup, monkeypatch, tmp_path_factory):
+    """评审 14.1 P1（派发链）：卡上 guidance_freeze 被改成 {} → 不得当成从未冻结重新检索并交付 V2；
+    原登记原样保留，证据入口保留、研判照常；C3 返回 failed 且不报空命中。"""
+    from app.scheduled_tasks.models.execution import ExecutionStatus
+    from app.tools.jiangsu import fault_reason_paths
+    from app.tools.jiangsu.fault_reason_paths import JiangsuQueryFaultReasonPathsTool
+
+    to_v2 = _real_asset(monkeypatch, tmp_path_factory)
+    service, _, scheduler = setup
+    await _seed_realtime_pm10(service)
+    service.save_config({**_REAL_SETTINGS, 'fault_reason_graph_direct_inject_enabled': True,
+                         'fault_reason_graph_query_tool_enabled': True})
+    monkeypatch.setattr(fault_reason_paths, '_smart_event_service', lambda: service)
+    automation = JiangsuSmartEventAutomation(service)
+    assert (await automation.dispatch_queue(now=datetime.now().astimezone()))['dispatched'] == 1
+    first = scheduler.events[0]
+    card = _card_of(service, first)
+
+    store = service._load_store()                        # 模拟登记损坏：卡上的冻结登记被改成空对象
+    for item in store['tasks']:
+        if item['task_id'] == card['task_id']:
+            item['guidance_freeze'] = {}
+    service._save_store(store)
+    to_v2()                                              # 资产同时换成已发布 V2
+    _retry_same_card(scheduler, service, card, 'alarm:7')
+    assert (await automation.dispatch_queue(now=datetime.now().astimezone()))['dispatched'] == 1
+    second = scheduler.events[1]
+    assert 'trusted_guidance' not in second.payload and 'diagnostic_guidance_path' not in second.payload
+    assert second.payload['trusted_entries'] == ['evidence_event_id', 'evidence_package_path', 'evidence_entry_path']
+    for key in ('evidence_event_id', 'evidence_package_path', 'evidence_entry_path', 'evidence_instruction'):
+        assert second.payload[key] == first.payload[key]
+    guidance = _frozen(service, second)['payload']['diagnostic_guidance']
+    assert guidance['retrieval']['status'] == 'failed' and guidance['error']['code'] == 'frozen_record_unavailable'
+    assert '冻结登记损坏' in guidance['error']['message'] and 'block' not in guidance
+    latest = _card_of(service, second)
+    assert latest['status'] == '执行中' and latest['guidance_freeze'] == {}   # 原登记不被覆盖
+    assert latest['guidance_delivery_blocked'] == 'frozen_record_unavailable'
+
+    scheduler.executions['exec:B'] = SimpleNamespace(
+        status=ExecutionStatus.RUNNING, task_id=scheduler.task.task_id, session_id='session:B',
+        event_id=second.event_id, trigger_type='event', event_attributes=dict(second.attributes))
+    result = await JiangsuQueryFaultReasonPathsTool().execute(context=SimpleNamespace(
+        session_id='session:B', scheduled_task_context={'task_id': scheduler.task.task_id, 'execution_id': 'exec:B'}))
+    assert result['status'] == 'failed' and result['data'] is None
+    assert '冻结登记损坏' in result['summary'] and '不表示已排除任何故障' in result['summary']
+
+
+@pytest.mark.asyncio
+async def test_frozen_record_without_detail_stops_delivery(setup, monkeypatch, tmp_path_factory):
+    """评审 14.1 P2（派发链）：保留合法 JSON/任务/事件/资产摘要、只删冻结记录的 detail →
+    重试不得复用成功；C1 无区块、C2 无详情入口、C3 failed 不报空命中，首试详情文件本轮读不到。"""
+    from app.scheduled_tasks.models.execution import ExecutionStatus
+    from app.services.jiangsu_fault_reason_graph import detail_access
+    from app.tools.jiangsu import fault_reason_paths
+    from app.tools.jiangsu.fault_reason_paths import JiangsuQueryFaultReasonPathsTool
+    from app.utils import path_config
+
+    _real_asset(monkeypatch, tmp_path_factory)
+    service, _, scheduler = setup
+    await _seed_realtime_pm10(service)
+    service.save_config({**_REAL_SETTINGS, 'fault_reason_graph_direct_inject_enabled': True,
+                         'fault_reason_graph_detail_file_enabled': True, 'fault_reason_graph_query_tool_enabled': True})
+    monkeypatch.setattr(fault_reason_paths, '_smart_event_service', lambda: service)
+    path_config.register_read_guard(service.data_root / detail_access.DETAIL_DIRNAME, detail_access.detail_read_guard)
+    automation = JiangsuSmartEventAutomation(service)
+    assert (await automation.dispatch_queue(now=datetime.now().astimezone()))['dispatched'] == 1
+    first = scheduler.events[0]
+    card = _card_of(service, first)
+    assert first.payload['trusted_guidance'] and first.payload['diagnostic_guidance_path']
+    freeze = dict(card['guidance_freeze'])
+    frozen_path = path_config.resolve_agent_path(freeze['record_ref'])
+    data = json.loads(frozen_path.read_text(encoding='utf-8'))
+    data.pop('detail')                                   # 只删交付明细，其余合法
+    frozen_path.write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')
+
+    _retry_same_card(scheduler, service, card, 'alarm:7')
+    assert (await automation.dispatch_queue(now=datetime.now().astimezone()))['dispatched'] == 1
+    second = scheduler.events[1]
+    assert 'trusted_guidance' not in second.payload and 'diagnostic_guidance_path' not in second.payload
+    assert second.payload['trusted_entries'] == ['evidence_event_id', 'evidence_package_path', 'evidence_entry_path']
+    guidance = _frozen(service, second)['payload']['diagnostic_guidance']
+    assert guidance['retrieval']['status'] == 'failed' and guidance['error']['code'] == 'frozen_record_unavailable'
+    assert '缺少交付明细' in guidance['error']['message'] and 'block' not in guidance
+    latest = _card_of(service, second)
+    assert latest['status'] == '执行中' and latest['guidance_freeze'] == freeze
+    assert latest['guidance_delivery_blocked'] == 'frozen_record_unavailable'
+
+    scheduler.executions['exec:B'] = SimpleNamespace(
+        status=ExecutionStatus.RUNNING, task_id=scheduler.task.task_id, session_id='session:B',
+        event_id=second.event_id, trigger_type='event', event_attributes=dict(second.attributes))
+    context_b = SimpleNamespace(session_id='session:B', scheduled_task_context={
+        'task_id': scheduler.task.task_id, 'execution_id': 'exec:B'})
+    result = await JiangsuQueryFaultReasonPathsTool().execute(context=context_b)
+    assert result['status'] == 'failed' and result['data'] is None and '缺少交付明细' in result['summary']
+    first_detail = path_config.resolve_agent_path(first.payload['diagnostic_guidance_path'])
+    token = path_config.set_current_execution_context(context_b)
+    try:
+        assert path_config.is_agent_readable_path(first_detail, roots=[service.data_root]) is False
+    finally:
+        path_config.reset_current_execution_context(token)

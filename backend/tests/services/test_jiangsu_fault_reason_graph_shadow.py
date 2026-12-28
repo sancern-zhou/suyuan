@@ -657,3 +657,169 @@ def test_new_card_may_retrieve_the_approved_v2_while_the_frozen_card_stops(tmp_p
     assert fresh["task_id"] == "task:2" and fresh["dispatch_token"] == "tok-9"
     assert "仪器异常（新版）" in json.dumps(fresh["block"], ensure_ascii=False)
     assert fresh["record_ref"] != first["record_ref"]
+
+# ---------- 评审 14.1 整改：冻结登记损坏与冻结记录的交付内容核验 ----------
+
+def _reuse(settings, card, tmp_path):
+    return sh.run_shadow_sync(settings, _pm10_event(), card, None, tmp_path, None, tmp_path)
+
+
+@pytest.mark.parametrize("registration, fragment", [
+    ({}, "冻结登记损坏"),
+    ("damaged", "冻结登记损坏"),
+    (["damaged"], "冻结登记损坏"),
+    (None, "冻结登记损坏"),
+    (7, "冻结登记损坏"),
+    ({"task_id": "task:1"}, "引用缺失"),
+])
+def test_damaged_freeze_registration_stops_reference_without_overwriting(tmp_path, monkeypatch, registration, fragment):
+    """评审 14.1 P1 反例：guidance_freeze 为 {} 或异常类型不得当成"从未冻结"重新检索并交付 V2。"""
+    import copy
+
+    first = _first_round(tmp_path)
+    assert first["error"] is None
+    calls = _forbid_retrieval(monkeypatch)
+    publish_v2(tmp_path)
+    card = _card(dispatch_token="tok-2", automatic_attempts=2, guidance_freeze=copy.deepcopy(registration))
+    before = copy.deepcopy(card["guidance_freeze"])
+    shadow_files = sorted((tmp_path / sh.SHADOW_DIRNAME).glob("*/*.json"))
+    retry = _reuse(sh.ShadowSettings.from_config(_settings()), card, tmp_path)
+    assert calls == []                                   # 检索调用次数为零
+    assert retry["retrieval"]["status"] == "failed" and retry["error"]["code"] == "frozen_record_unavailable"
+    assert fragment in retry["error"]["message"] and "block" not in retry
+    assert card["guidance_freeze"] == before             # 原登记不被覆盖
+    assert sorted((tmp_path / sh.SHADOW_DIRNAME).glob("*/*.json")) == shadow_files   # 不写新影子文件
+
+
+def test_card_without_a_freeze_registration_still_does_first_retrieval(tmp_path):
+    """正例：从未冻结的卡（含重试次数已大于 1 的历史卡）仍能首次检索。"""
+    write_asset(tmp_path, released=True)
+    card = _card(dispatch_token="tok-2", automatic_attempts=2)
+    assert "guidance_freeze" not in card
+    record = _reuse(sh.ShadowSettings.from_config(_settings()), card, tmp_path)
+    assert record["error"] is None and record["retrieval"]["status"] == "success"
+    assert record.get("frozen_reuse") is not True and record["block"] and record["detail"]
+
+
+def _damage_frozen_file(first: dict, mutate) -> None:
+    """改写首试冻结的记录文件：保留合法 JSON、任务、事件与资产摘要，只改交付内容。"""
+    from app.utils.path_config import resolve_agent_path
+
+    path = resolve_agent_path(first["record_ref"])
+    data = json.loads(path.read_text(encoding="utf-8"))
+    mutate(data)
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+
+def _causes(record: dict) -> list[str]:
+    return [path["cause_id"] for path in record["retrieval"]["paths"]]
+
+
+def _trim_without_degrade(record: dict) -> None:
+    causes = _causes(record)
+    record["block"]["included_causes"] = causes[:-1]
+    record["block"]["omitted_causes"] = causes[-1:]
+
+
+def _two_candidates_without_gaps_block(record: dict) -> None:
+    pass
+
+
+@pytest.mark.parametrize("damage", [
+    "missing_detail", "detail_type", "detail_paths_type", "detail_paths_short", "detail_item_type",
+    "detail_item_cause", "detail_item_edges", "detail_gaps", "detail_omitted", "retrieval_paths_short",
+    "path_count_wrong", "status_failed", "status_partial_without_gaps", "status_empty_with_paths",
+    "missing_block", "block_included_short", "block_omitted_extra", "block_trim_without_degrade",
+    "block_gaps", "block_chars", "block_fits", "render_error_with_block", "record_is_failed",
+])
+def test_damaged_frozen_delivery_content_stops_reference(tmp_path, monkeypatch, damage):
+    """评审 14.1 P2 反例：保留合法 JSON/任务/事件/摘要，仅破坏交付明细或制造解释不了的数量矛盾 → failed、不检索。"""
+    mutations = {
+        "missing_detail": (lambda r: r.pop("detail"), "缺少交付明细"),
+        "detail_type": (lambda r: r.__setitem__("detail", "text"), "交付明细（detail）类型错误"),
+        "detail_paths_type": (lambda r: r["detail"].__setitem__("paths", "not-a-list"), "缺少路径列表"),
+        "detail_paths_short": (lambda r: r["detail"].__setitem__("paths", r["detail"]["paths"][:1]), "交付明细路径数"),
+        "detail_item_type": (lambda r: r["detail"]["paths"].__setitem__(0, "x"), "交付明细类型错误"),
+        "detail_item_cause": (lambda r: r["detail"]["paths"][0].__setitem__("cause_id", "cause.other"), "原因不一致"),
+        "detail_item_edges": (lambda r: r["detail"]["paths"][0].pop("tail_edge_ids"), "缺少关系编号"),
+        "detail_gaps": (lambda r: r["detail"].__setitem__("gaps", ["x"]), "缺口与检索结果不一致"),
+        "detail_omitted": (lambda r: r["detail"].__setitem__("omitted", ["x"]), "省略清单与检索结果不一致"),
+        "retrieval_paths_short": (lambda r: r["retrieval"].__setitem__("paths", r["retrieval"]["paths"][:1]),
+                                  "命中数 2 与路径列表数 1 不符"),
+        "path_count_wrong": (lambda r: r["retrieval"].__setitem__("path_count", 3), "命中数 3 与路径列表数 2 不符"),
+        "status_failed": (lambda r: r["retrieval"].__setitem__("status", "failed"), "检索状态异常"),
+        "status_partial_without_gaps": (lambda r: r["retrieval"].__setitem__("status", "partial"),
+                                        "状态为 partial 但没有缺口或省略"),
+        "status_empty_with_paths": (lambda r: r["retrieval"].__setitem__("status", "empty"), "空命中"),
+        "missing_block": (lambda r: r.pop("block"), "缺少交付区块"),
+        "block_included_short": (lambda r: r["block"].__setitem__("included_causes", r["block"]["included_causes"][:1]),
+                                 "在场与未展示的候选合计"),
+        "block_omitted_extra": (lambda r: r["block"].__setitem__("omitted_causes", ["cause.x"]),
+                                "在场与未展示的候选合计"),
+        "block_trim_without_degrade": (_trim_without_degrade, "降级记录"),
+        "block_gaps": (lambda r: r["block"].__setitem__("gaps", ["x"]), "交付区块的缺口与检索结果不一致"),
+        "block_chars": (lambda r: r["block"].__setitem__("chars", r["block"]["chars"] + 5), "字数与正文长度不符"),
+        "block_fits": (lambda r: r["block"].__setitem__("fits", False), "预算结论与正文长度不符"),
+        "render_error_with_block": (lambda r: r.__setitem__("render_error", "RuntimeError: boom"), "渲染失败"),
+        "record_is_failed": (lambda r: r.__setitem__("error", {"type": "X", "code": "frozen_record_unavailable",
+                                                               "message": "x"}), "失败记录"),
+    }
+    mutate, fragment = mutations[damage]
+    first = _first_round(tmp_path)
+    freeze = _freeze_for(first)
+    calls = _forbid_retrieval(monkeypatch)
+    _damage_frozen_file(first, mutate)
+    card = _card(dispatch_token="tok-2", automatic_attempts=2, guidance_freeze=freeze)
+    retry = _reuse(sh.ShadowSettings.from_config(_settings()), card, tmp_path)
+    assert calls == []
+    assert retry["retrieval"]["status"] == "failed" and retry["error"]["code"] == "frozen_record_unavailable"
+    assert fragment in retry["error"]["message"] and "block" not in retry
+    assert card["guidance_freeze"] == freeze
+
+
+def test_empty_frozen_record_is_reused_not_misjudged_as_damage(tmp_path):
+    """合法省略一：正常空命中的冻结记录复用不误判为损坏。"""
+    write_asset(tmp_path, released=True)
+    settings = sh.ShadowSettings.from_config(_settings())
+    event = _event([_tag("仪器状态超上下限报警", "alarm:9:alarm", start=T0, clue_id="9")],
+                   alarms=[{"id": "9", "callType": "Instrument"}])
+    first = sh.run_shadow_sync(settings, event, _card(dispatch_token="tok-1"), None, tmp_path, None, tmp_path)
+    assert first["error"] is None and first["retrieval"]["status"] == "empty" and first.get("record_ref")
+    resumed = sh.run_shadow_sync(
+        settings, event, _card(dispatch_token="tok-2", automatic_attempts=2, guidance_freeze=_freeze_for(first)),
+        None, tmp_path, None, tmp_path)
+    assert resumed.get("frozen_reuse") is True and resumed["error"] is None
+    assert resumed["retrieval"]["status"] == "empty" and "block" not in resumed
+
+
+def test_partial_frozen_record_is_reused_not_misjudged_as_damage(tmp_path):
+    """合法省略二：部分命中（有路径也有缺口）的冻结记录复用不误判为损坏。"""
+    write_asset(tmp_path, released=True)
+    settings = sh.ShadowSettings.from_config(_settings())
+    event = _event([
+        _tag("监测数据实时报警", "alarm:1:alarm", start=T0, clue_id="1"),
+        _tag("断数报警", "alarm:2:alarm", start=T0, clue_id="2"),
+    ], alarms=[{"id": "1", "callType": "RealTimeAlarm", "pollutant": "PM10"}, {"id": "2", "callType": "BreakNumber"}])
+    first = sh.run_shadow_sync(settings, event, _card(dispatch_token="tok-1"), None, tmp_path, None, tmp_path)
+    assert first["error"] is None and first["retrieval"]["status"] == "partial" and first["retrieval"]["gaps"]
+    resumed = sh.run_shadow_sync(
+        settings, event, _card(dispatch_token="tok-2", automatic_attempts=2, guidance_freeze=_freeze_for(first)),
+        None, tmp_path, None, tmp_path)
+    assert resumed.get("frozen_reuse") is True and resumed["block"] == first["block"]
+
+
+@pytest.mark.parametrize("single_budget, expect_omitted", [(90, False), (80, True)])
+def test_budget_trimmed_frozen_block_is_reused_not_misjudged_as_damage(tmp_path, monkeypatch, single_budget, expect_omitted):
+    """合法省略三：预算降级与省略候选计数（按渲染规则可解释）复用不误判为损坏。"""
+    from app.services.jiangsu_fault_reason_graph import render as render_module
+
+    with monkeypatch.context() as context:
+        context.setattr(render_module, "BUDGET", {"single": single_budget, "compound": 600, "block": 800})
+        first = _first_round(tmp_path)
+    block = first["block"]
+    assert bool(block["omitted_causes"]) is expect_omitted
+    assert block["degraded"], "预假设剪必须留下降级记录"
+    assert len(block["included_causes"]) + len(block["omitted_causes"]) == 2
+    resumed = _reuse(sh.ShadowSettings.from_config(_settings()),
+                     _card(dispatch_token="tok-2", automatic_attempts=2, guidance_freeze=_freeze_for(first)), tmp_path)
+    assert resumed.get("frozen_reuse") is True and resumed["block"] == block

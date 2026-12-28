@@ -364,3 +364,24 @@ def test_tool_stays_unregistered_until_project_yaml_declares_it():
     for mode in ("smart_event_external", "smart_event_instrument"):
         assert "jiangsu_query_fault_reason_paths" not in ctx.manifest.backend.agent_mode_tools.get(mode, [])
         assert "jiangsu_query_fault_reason_paths" not in ctx.manifest.backend.agent_mode_deferred_tools.get(mode, [])
+
+
+# ---------- 评审 14.1：命中数与交付明细矛盾时不得报空命中 ----------
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("damage", ["detail_removed", "render_failed"])
+async def test_paths_without_delivery_detail_report_failure_not_empty(round_env, damage):
+    """快照记录命中数>0 但没有交付明细（损坏或渲染失败）→ C3 返回 failed，不报空命中。"""
+    service, make_round = round_env
+    _enable(service)
+    broken = record()
+    broken["retrieval"] = {**broken["retrieval"], "path_count": len(broken["detail"]["paths"])}
+    broken.pop("detail")
+    if damage == "render_failed":
+        broken["block"] = None
+        broken["render_error"] = "RuntimeError: boom"
+    result = await JiangsuQueryFaultReasonPathsTool().execute(context=make_round(broken))
+    assert result["status"] == "failed" and result["success"] is False and result["data"] is None
+    assert "交付明细" in result["summary"] and "不表示已排除任何故障" in result["summary"]
+    assert result["metadata"]["reason"] == "detail_missing"
+    assert not (service.data_root / "jiangsu_smart_events" / "diagnostic_guidance" / "reads.jsonl").exists()

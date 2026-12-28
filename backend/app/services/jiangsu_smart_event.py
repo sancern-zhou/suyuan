@@ -1656,7 +1656,7 @@ class JiangsuSmartEventService:
             guidance = await self._shadow_guidance(event, card, package)
             # 同轮（同卡）冻结（评审 10.1 P1）：首次算出已发布资产的有效记录后冻结到卡上，
             # 本轮重试复用同一份冻结结果；资产变化时 run_shadow 停止引用并记录，不静默换版。
-            if (guidance and guidance.get("error") is None and not card.get("guidance_freeze")
+            if (guidance and guidance.get("error") is None and "guidance_freeze" not in card
                     and guidance.get("record_ref") and (guidance.get("asset") or {}).get("released") is True):
                 asset = guidance.get("asset") or {}
                 card["guidance_freeze"] = {
