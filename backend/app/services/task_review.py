@@ -12,6 +12,7 @@ from typing import Literal
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from app.services.task_review_hooks import validate_review_decision
 from app.utils.path_config import get_data_registry
 
 
@@ -210,6 +211,7 @@ def decide_review(review_id, payload, actor):
                              for item in [*record["data_impact"], *decision["data_impact"]])
             if exclusions and not decision["intervals_confirmed"]:
                 raise ValueError("涉及数据剔除，必须人工核验时间区间与合理性")
+        validate_review_decision(record, decision)
         now = datetime.now().astimezone().isoformat()
         record["status"] = {"confirm": "archived", "reject": "rejected", "start_disposal": "in_disposal", "complete": "archived"}[decision["action"]]
         record["human_decision"] = {**decision, "actor": actor, "occurred_at": now}
