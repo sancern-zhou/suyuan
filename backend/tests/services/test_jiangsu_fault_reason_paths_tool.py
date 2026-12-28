@@ -254,6 +254,49 @@ async def test_partial_round_reports_paths_with_gaps_and_five_fields(round_env):
     assert "缺口" in result["summary"]
 
 
+# ---------- 评审 12.1：失败的记录不得报空命中 ----------
+
+def _failed_round_record(*, code, message):
+    """派发链验证失败时写进快照的记录：failed + 交付拦截标记（与派发链写入的形状一致）。"""
+    from app.services.jiangsu_fault_reason_graph import shadow
+
+    record = shadow.failed_record({"event_id": EVENT_ID}, card=CARD,
+                                  settings=shadow.ShadowSettings(True, "synthetic_pm_high.json", False),
+                                  problems=[message], code=code)
+    record["delivery_blocked"] = code
+    return record
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code, message", [
+    ("frozen_record_unavailable",
+     "冻结记录文件不可读：FileNotFoundError；本轮冻结的知识版本已变化（t-1 → 当前资产），停止引用冻结结果；新轮次重新检索"),
+    ("unreleased_asset", "知识资产未发布，且未允许影子使用未发布版本：缺少审核引用"),
+    ("asset_changed", "本轮冻结的知识版本已变化（t-1 → 当前资产），停止引用冻结结果；新轮次重新检索"),
+    (None, "旧记录没有类别码"),
+])
+async def test_failed_round_record_is_reported_as_failed_never_as_an_empty_hit(round_env, code, message):
+    """评审 12.1：派发链验证失败 → C3 不返回路径，且不得报空命中：failed、data=None、原因如实带回。"""
+    service, make_round = round_env
+    _enable(service)
+    context = make_round(_failed_round_record(code=code, message=message))
+    result = await JiangsuQueryFaultReasonPathsTool().execute(context=context)
+    assert result["status"] == "failed" and result["success"] is False and result["data"] is None
+    assert message in result["summary"] and "不表示已排除任何故障" in result["summary"]
+    assert result["metadata"]["reason"] == (code or "guidance_failed")
+    assert not (service.data_root / "jiangsu_smart_events" / "diagnostic_guidance" / "reads.jsonl").exists()
+
+
+@pytest.mark.asyncio
+async def test_shadow_enabled_round_without_a_record_is_a_failure_not_an_empty_hit(round_env):
+    """评审 12.1：预检索开着却没留下记录（派发链整体失败）→ failed；预检索未开启才是 empty。"""
+    service, make_round = round_env
+    _enable(service, fault_reason_graph_shadow_enabled=True)
+    result = await JiangsuQueryFaultReasonPathsTool().execute(context=make_round(None))
+    assert result["status"] == "failed" and result["data"] is None
+    assert result["metadata"]["reason"] == "record_missing" and "不表示已排除任何故障" in result["summary"]
+
+
 def test_tool_stays_unregistered_until_project_yaml_declares_it():
     """评审 10.1 P1 C3/Skill：§9.7 定义层补丁未落地前，项目工具门控使工具不注册、模式白名单不含它。"""
     from app.project_config.loader import load_project_context

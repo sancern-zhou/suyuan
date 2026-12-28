@@ -1472,6 +1472,19 @@ async def test_history_learning_conflict_blocks_delivery(setup, monkeypatch):
     assert service.list_tasks()[0]['guidance_delivery_blocked'] == 'history_learning_enabled'
 
 
+def _retry_same_card(scheduler, service, card, event_id):
+    """模拟自动重试：上一笔执行失败（claim failed）、同卡回到待调度，attempt 加一，重新派发（新令牌、新快照）。"""
+    claim = scheduler.claim_storage.get(scheduler.task.task_id, event_id)
+    scheduler.claim_storage.mark_status(claim.claim_id, 'failed')
+    store = service._load_store()
+    for item in store['tasks']:
+        if item['task_id'] == card['task_id']:
+            item['status'] = '待调度'
+            item['automatic_attempts'] = int(item.get('automatic_attempts') or 1) + 1
+            item['last_attempt_at'] = datetime.now().astimezone().isoformat()
+    service._save_store(store)
+
+
 @pytest.mark.asyncio
 async def test_same_card_retry_reuses_the_frozen_guidance(setup, monkeypatch):
     """同轮（同卡）重试复用冻结记录：不重新检索、不写新影子文件；区块与首试一致。"""
@@ -1487,16 +1500,7 @@ async def test_same_card_retry_reuses_the_frozen_guidance(setup, monkeypatch):
     assert card.get('guidance_freeze') and card['guidance_freeze']['record_ref']
     shadow_files = list((service.data_root / 'jiangsu_smart_events' / 'shadow_guidance').glob('*/*.json'))
     assert len(shadow_files) == 1
-    # 模拟自动重试：上一笔断言失败（claim failed）、同卡回到待调度，attempt 加一，重新派发（新令牌、新快照）
-    claim = scheduler.claim_storage.get(scheduler.task.task_id, 'alarm:7')
-    scheduler.claim_storage.mark_status(claim.claim_id, 'failed')
-    store = service._load_store()
-    for item in store['tasks']:
-        if item['task_id'] == card['task_id']:
-            item['status'] = '待调度'
-            item['automatic_attempts'] = int(item.get('automatic_attempts') or 1) + 1
-            item['last_attempt_at'] = datetime.now().astimezone().isoformat()
-    service._save_store(store)
+    _retry_same_card(scheduler, service, card, 'alarm:7')
     assert (await JiangsuSmartEventAutomation(service).dispatch_queue(
         now=datetime.now().astimezone()))['dispatched'] == 1
     second = scheduler.events[1]
@@ -1507,3 +1511,173 @@ async def test_same_card_retry_reuses_the_frozen_guidance(setup, monkeypatch):
     assert second.payload['trusted_guidance'] == first.payload['trusted_guidance']
     # 复用不写新影子文件（记录仍只有首试一份）
     assert len(list((service.data_root / 'jiangsu_smart_events' / 'shadow_guidance').glob('*/*.json'))) == 1
+
+
+# ---------- 评审 12.1 整改：已冻结的记录不可用时停止引用（真实资产加载 + 派发快照） ----------
+
+# 这里不用 _released 夹具：资产是真实的已发布临时资产，run_shadow / production_asset_digest 的项目根指到临时目录。
+_REAL_SETTINGS = {'fault_reason_graph_shadow_enabled': True, 'fault_reason_graph_asset': 'kg.json'}
+
+
+def _real_asset(monkeypatch, tmp_path_factory):
+    """把一份已发布的合成资产写进临时项目根并真实加载；返回"换成已发布 V2"的函数。"""
+    from app.services.jiangsu_fault_reason_graph import shadow
+    from tests.services.fault_reason_asset import publish_v2, write_asset
+
+    asset_root = tmp_path_factory.mktemp('kg')
+    write_asset(asset_root, released=True)
+    real_run, real_digest = shadow.run_shadow, shadow.production_asset_digest
+
+    async def run_shadow(config, event, card, package, *, root, factor_hint=None, project_root=None):
+        return await real_run(config, event, card, package, root=root, factor_hint=factor_hint,
+                              project_root=asset_root)
+
+    monkeypatch.setattr(shadow, 'run_shadow', run_shadow)
+    monkeypatch.setattr(shadow, 'production_asset_digest',
+                        lambda ref, **kwargs: real_digest(ref, project_root=asset_root))
+    return lambda: publish_v2(asset_root)
+
+
+def _card_of(service, sent):
+    return next(c for c in service.list_tasks() if c['task_id'] == sent.attributes['smart_event_task_id'])
+
+
+@pytest.mark.asyncio
+async def test_unusable_frozen_record_delivers_nothing_and_keeps_the_evidence_entries(setup, monkeypatch, tmp_path_factory):
+    """评审 12.1 反例（派发链）：同卡重试时冻结文件不可用 → C1 无指引、C2 无详情入口、C3 不返回路径且不报空命中；
+    原证据入口保留、研判照常、原冻结保留在卡上。"""
+    from app.scheduled_tasks.models.execution import ExecutionStatus
+    from app.services.jiangsu_fault_reason_graph import detail_access
+    from app.tools.jiangsu import fault_reason_paths
+    from app.tools.jiangsu.fault_reason_paths import JiangsuQueryFaultReasonPathsTool
+    from app.utils import path_config
+
+    to_v2 = _real_asset(monkeypatch, tmp_path_factory)
+    service, _, scheduler = setup
+    await _seed_realtime_pm10(service)
+    service.save_config({**_REAL_SETTINGS, 'fault_reason_graph_direct_inject_enabled': True,
+                         'fault_reason_graph_detail_file_enabled': True, 'fault_reason_graph_query_tool_enabled': True})
+    monkeypatch.setattr(fault_reason_paths, '_smart_event_service', lambda: service)
+    path_config.register_read_guard(service.data_root / detail_access.DETAIL_DIRNAME, detail_access.detail_read_guard)
+    automation = JiangsuSmartEventAutomation(service)
+    assert (await automation.dispatch_queue(now=datetime.now().astimezone()))['dispatched'] == 1
+    first = scheduler.events[0]
+    card = _card_of(service, first)
+    assert first.payload['trusted_guidance'] and first.payload['diagnostic_guidance_path']
+    freeze = dict(card['guidance_freeze'])
+    first_detail = path_config.resolve_agent_path(first.payload['diagnostic_guidance_path'])
+    v1_block = _frozen(service, first)['payload']['diagnostic_guidance']['block']
+
+    # 同卡重试：冻结文件被删，资产同时换成已发布 V2（若实现重新检索，就会静默交付 V2）
+    path_config.resolve_agent_path(freeze['record_ref']).unlink()
+    to_v2()
+    _retry_same_card(scheduler, service, card, 'alarm:7')
+    assert (await automation.dispatch_queue(now=datetime.now().astimezone()))['dispatched'] == 1
+    second = scheduler.events[1]
+    assert second.attributes['smart_event_dispatch_token'] != first.attributes['smart_event_dispatch_token']
+    # 三条通道都不交付；原证据入口原样保留
+    assert 'trusted_guidance' not in second.payload and 'diagnostic_guidance_path' not in second.payload
+    assert second.payload['evidence_event_id'] == first.event_id == 'alarm:7'
+    for key in ('evidence_package_path', 'evidence_entry_path', 'evidence_instruction', 'continuity_context'):
+        assert second.payload[key] == first.payload[key]
+    assert second.payload['trusted_entries'] == ['evidence_event_id', 'evidence_package_path', 'evidence_entry_path']
+    assert 'diagnostic_guidance' not in json.dumps(second.payload)   # 记录本身仍只在快照里
+    frozen = _frozen(service, second)['payload']
+    guidance = frozen['diagnostic_guidance']
+    assert guidance['retrieval']['status'] == 'failed' and guidance['error']['code'] == 'frozen_record_unavailable'
+    assert '不可读' in guidance['error']['message'] and '版本已变化' in guidance['error']['message']
+    assert 'block' not in guidance and 'diagnostic_guidance_path' not in frozen
+    latest = _card_of(service, second)
+    assert latest['status'] == '执行中'                          # 研判照常进行
+    assert latest['guidance_freeze'] == freeze                  # 原冻结原样保留
+    assert latest['guidance_delivery_blocked'] == 'frozen_record_unavailable'
+    assert v1_block   # 首试的区块只留在首试快照里，本轮没有再交付任何版本
+
+    # C3：本轮不返回路径，也不报空命中
+    scheduler.executions['exec:B'] = SimpleNamespace(
+        status=ExecutionStatus.RUNNING, task_id=scheduler.task.task_id, session_id='session:B',
+        event_id=second.event_id, trigger_type='event', event_attributes=dict(second.attributes))
+    context_b = SimpleNamespace(session_id='session:B', scheduled_task_context={
+        'task_id': scheduler.task.task_id, 'execution_id': 'exec:B'})
+    result = await JiangsuQueryFaultReasonPathsTool().execute(context=context_b)
+    assert result['status'] == 'failed' and result['data'] is None
+    assert '不可读' in result['summary'] and '不表示已排除任何故障' in result['summary']
+    assert result['metadata']['reason'] == 'frozen_record_unavailable'
+    # C2 通用读取入口：本轮快照没有登记详情入口，首试留下的详情文件在本轮读不到
+    token = path_config.set_current_execution_context(context_b)
+    try:
+        assert path_config.is_agent_readable_path(first_detail, roots=[service.data_root]) is False
+    finally:
+        path_config.reset_current_execution_context(token)
+
+
+@pytest.mark.asyncio
+async def test_new_card_may_retrieve_the_approved_v2_while_the_frozen_card_stops(setup, monkeypatch, tmp_path_factory):
+    """评审 12.1 正例二（派发链）：换版后已冻结的卡停止引用；人工重新研判建的新卡允许检索获准的 V2 并照常交付。"""
+    to_v2 = _real_asset(monkeypatch, tmp_path_factory)
+    service, _, scheduler = setup
+    await _seed_realtime_pm10(service)
+    service.save_config({**_REAL_SETTINGS, 'fault_reason_graph_direct_inject_enabled': True})
+    automation = JiangsuSmartEventAutomation(service)
+    assert (await automation.dispatch_queue(now=datetime.now().astimezone()))['dispatched'] == 1
+    first = scheduler.events[0]
+    card = _card_of(service, first)
+    v2 = to_v2()
+
+    _retry_same_card(scheduler, service, card, 'alarm:7')
+    assert (await automation.dispatch_queue(now=datetime.now().astimezone()))['dispatched'] == 1
+    stopped = _frozen(service, scheduler.events[1])['payload']['diagnostic_guidance']
+    assert stopped['error']['code'] == 'asset_changed' and 'block' not in stopped
+
+    # 新的业务轮次（人工重新研判）：新卡没有冻结，允许检索获准的 V2
+    store = service._load_store()
+    for item in store['tasks']:
+        if item['task_id'] == card['task_id']:
+            item['status'] = '已完成'
+    service._save_store(store)
+    scheduler.claim_storage.mark_status(                      # 上一轮执行已结束，事件可再次派发
+        scheduler.claim_storage.get(scheduler.task.task_id, 'alarm:7').claim_id, 'failed')
+    await service.run_ai_judgment('alarm:7', actor={'user_id': '1', 'username': 'tester'})
+    fresh = scheduler.events[2]
+    new_card = _card_of(service, fresh)
+    assert new_card['task_id'] != card['task_id']
+    guidance = _frozen(service, fresh)['payload']['diagnostic_guidance']
+    assert guidance['error'] is None and guidance['retrieval']['status'] == 'success'
+    assert guidance['asset']['content_digest'] == v2 and guidance.get('frozen_reuse') is not True
+    assert '仪器异常（新版）' in json.dumps(guidance['block'], ensure_ascii=False)
+    assert fresh.payload['trusted_guidance'] == guidance['block']['text']
+    assert new_card['guidance_freeze']['asset']['content_digest'] == v2
+
+
+@pytest.mark.asyncio
+async def test_frozen_record_restored_delivers_the_original_block_again(setup, monkeypatch, tmp_path_factory):
+    """评审 12.1 正例一（派发链）：冻结文件短暂不可用后恢复，同卡重试复用原记录并照常交付，拦截标记清除。"""
+    from app.utils import path_config
+
+    _real_asset(monkeypatch, tmp_path_factory)
+    service, _, scheduler = setup
+    await _seed_realtime_pm10(service)
+    service.save_config({**_REAL_SETTINGS, 'fault_reason_graph_direct_inject_enabled': True, 'ai_max_retries': 5})
+    automation = JiangsuSmartEventAutomation(service)
+    assert (await automation.dispatch_queue(now=datetime.now().astimezone()))['dispatched'] == 1
+    first = scheduler.events[0]
+    card = _card_of(service, first)
+    freeze = dict(card['guidance_freeze'])
+    frozen_path = path_config.resolve_agent_path(freeze['record_ref'])
+    original = frozen_path.read_bytes()
+    frozen_path.unlink()
+    _retry_same_card(scheduler, service, card, 'alarm:7')
+    assert (await automation.dispatch_queue(now=datetime.now().astimezone()))['dispatched'] == 1
+    assert 'trusted_guidance' not in scheduler.events[1].payload
+    blocked = _card_of(service, scheduler.events[1])
+    assert blocked['guidance_delivery_blocked'] == 'frozen_record_unavailable'
+
+    frozen_path.write_bytes(original)                       # 文件恢复，字节不变
+    _retry_same_card(scheduler, service, blocked, 'alarm:7')
+    assert (await automation.dispatch_queue(now=datetime.now().astimezone()))['dispatched'] == 1
+    third = scheduler.events[2]
+    assert third.payload['trusted_guidance'] == first.payload['trusted_guidance']
+    guidance = _frozen(service, third)['payload']['diagnostic_guidance']
+    assert guidance.get('frozen_reuse') is True and guidance['error'] is None
+    latest = _card_of(service, third)
+    assert 'guidance_delivery_blocked' not in latest and latest['guidance_freeze'] == freeze

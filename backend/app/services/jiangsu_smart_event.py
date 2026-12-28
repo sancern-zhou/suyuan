@@ -1519,6 +1519,16 @@ class JiangsuSmartEventService:
         """
         if not guidance:
             return None, None
+        if guidance.get("error") is not None:
+            # 评审 12.1：派发链验证失败（资产不可用/未发布、已冻结的记录不可用、换版等）时三条通道
+            # 都不交付；类别码写进卡与快照记录，原证据入口保留、研判照常。图谱不可用不解释为排除任何故障。
+            marker = str((guidance.get("error") or {}).get("code") or "guidance_failed")
+            card["guidance_delivery_blocked"] = marker
+            guidance["delivery_blocked"] = marker
+            logger.warning("smart_event_guidance_delivery_blocked", card_id=card.get("task_id"),
+                           event_id=card.get("event_id"), reason=marker,
+                           detail=str((guidance.get("error") or {}).get("message") or "")[:200])
+            return None, None
         try:
             from app.services.jiangsu_fault_reason_graph.shadow import (
                 ALLOW_UNRELEASED_KEY, DETAIL_FILE_KEY, DIRECT_INJECT_KEY, write_detail_file)
@@ -1542,6 +1552,8 @@ class JiangsuSmartEventService:
             logger.warning("smart_event_guidance_delivery_blocked", card_id=card.get("task_id"),
                            event_id=card.get("event_id"), reason=conflict)
             return None, None
+        # 本轮可交付：清掉同一张卡此前某次尝试留下的拦截标记，卡上只反映最近一次派发。
+        card.pop("guidance_delivery_blocked", None)
         trusted = None
         try:
             if config.get(DIRECT_INJECT_KEY) is True:

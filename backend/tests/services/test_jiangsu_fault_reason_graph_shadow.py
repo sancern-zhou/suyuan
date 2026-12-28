@@ -11,21 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from app.services.jiangsu_fault_reason_graph import (
-    Condition,
-    Edge,
-    Graph,
-    GraphVersion,
-    Node,
-    NodeKind,
-    ReleaseStatus,
-    RelationKind,
-    ReviewStatus,
-    SourceKind,
-    SourceRef,
-    build_groups,
-    graph_to_dict,
-)
+from app.services.jiangsu_fault_reason_graph import build_groups, graph_to_dict
 from app.services.jiangsu_fault_reason_graph.mapping import (
     CANONICAL_FACTORS,
     MappingError,
@@ -33,63 +19,17 @@ from app.services.jiangsu_fault_reason_graph.mapping import (
     normalize_factor,
 )
 from app.services.jiangsu_fault_reason_graph import shadow as sh
-
-REF = SourceRef(kind=SourceKind.EXPERT_AUTHORED, ref="review-1", cutoff="2026-12-28")
-SYN = SourceRef(kind=SourceKind.SYNTHETIC, ref="t", cutoff="2026-12-28")
-PUB = ReviewStatus.PUBLISHED
-
-MAPPING = {
-    "version": "map-test",
-    "status": "draft",
-    "rules": [
-        {"rule": "监测数据实时报警", "call_type": "RealTimeAlarm", "factors": ["PM10", "PM2.5"],
-         "phenomenon": "phenomenon.pm.high"},
-        {"rule": "断数报警", "call_type": "BreakNumber", "phenomenon": "phenomenon.data.offline"},
-        {"rule": "偏差报警", "phenomenon": None},
-    ],
-}
-
-
-def _node(node_id: str, kind: NodeKind, name: str | None = None) -> Node:
-    return Node(id=node_id, kind=kind, name=name or node_id)
-
-
-def _edge(edge_id: str, source: str, kind: RelationKind, target: str, ref=REF, **kw) -> Edge:
-    return Edge(id=edge_id, source=source, kind=kind, target=target, source_ref=ref, status=PUB, **kw)
-
-
-def _asset_graph(ref=REF, released=False) -> Graph:
-    graph = Graph(
-        version=GraphVersion(version="t-1"),
-        nodes=(
-            _node("phenomenon.pm.high", NodeKind.PHENOMENON, "颗粒物高值"),
-            _node("phenomenon.data.offline", NodeKind.PHENOMENON, "断数"),
-            _node("cause.env_change", NodeKind.CAUSE, "真实环境变化"),
-            _node("cause.instrument", NodeKind.CAUSE, "仪器或传输异常"),
-            _node("check.neighbors", NodeKind.CHECK, "比对邻站"),
-            _node("check.local", NodeKind.CHECK, "比对本地与平台读数"),
-        ),
-        edges=(
-            _edge("e.env", "phenomenon.pm.high", RelationKind.MAY_EXPLAIN, "cause.env_change", ref,
-                  condition=Condition(factors=("PM10", "PM2.5"))),
-            _edge("e.env.check", "cause.env_change", RelationKind.CHECK, "check.neighbors", ref),
-            _edge("e.inst", "phenomenon.pm.high", RelationKind.MAY_EXPLAIN, "cause.instrument", ref),
-            _edge("e.inst.check", "cause.instrument", RelationKind.CHECK, "check.local", ref),
-        ),
-    )
-    if not released:
-        return graph
-    version = replace(graph.version, release_status=ReleaseStatus.PUBLISHED,
-                      content_digest=graph.content_digest(), review_ref="review-1")
-    return replace(graph, version=version)
-
-
-def _write_asset(root: Path, *, released=False, mapping=None, name="kg.json") -> Path:
-    folder = root / "projects" / "jiangsu-ops" / "fault_reason_graph"
-    folder.mkdir(parents=True)
-    (folder / name).write_text(json.dumps(graph_to_dict(_asset_graph(released=released)), ensure_ascii=False), encoding="utf-8")
-    (folder / sh.MAPPING_FILE).write_text(json.dumps(mapping or MAPPING, ensure_ascii=False), encoding="utf-8")
-    return folder
+from tests.services.fault_reason_asset import (
+    MAPPING,
+    PUB,
+    REF,
+    SYN,
+    asset_graph,
+    edge,
+    node,
+    publish_v2,
+    write_asset,
+)
 
 
 def _tag(rule: str, tag_id: str, *, start: str, end: str | None = None, clue_id: str | None = None,
@@ -185,7 +125,7 @@ def test_check_against_names_phenomena_missing_from_the_asset(tmp_path):
     from app.services.jiangsu_fault_reason_graph import build_index
 
     mapping = PhenomenonMap.from_dict({**MAPPING, "rules": [*MAPPING["rules"], {"rule": "z", "phenomenon": "phenomenon.ghost"}]})
-    index = build_index(_asset_graph())
+    index = build_index(asset_graph())
     assert mapping.check_against(index) == ["映射的现象 phenomenon.ghost 不在知识资产 t-1 中"]
 
 
@@ -287,7 +227,7 @@ def test_grouping_is_independent_of_tag_order_and_text_hints_never_match():
 # ---------- 资产加载 ----------
 
 def test_load_asset_refuses_unreleased_by_default_and_stamps_when_allowed(tmp_path):
-    _write_asset(tmp_path)
+    write_asset(tmp_path)
     with pytest.raises(sh.ShadowAssetError, match="未发布"):
         sh.load_asset("kg.json", allow_unreleased=False, project_root=tmp_path)
     loaded = sh.load_asset("kg.json", allow_unreleased=True, project_root=tmp_path)
@@ -296,7 +236,7 @@ def test_load_asset_refuses_unreleased_by_default_and_stamps_when_allowed(tmp_pa
 
 
 def test_load_asset_accepts_a_released_asset_and_reports_mapping_gaps(tmp_path):
-    _write_asset(tmp_path, released=True,
+    write_asset(tmp_path, released=True,
                  mapping={**MAPPING, "rules": [*MAPPING["rules"], {"rule": "z", "phenomenon": "phenomenon.ghost"}]})
     loaded = sh.load_asset("kg.json", allow_unreleased=False, project_root=tmp_path)
     assert loaded.released is True and loaded.release_notes == ()
@@ -305,7 +245,7 @@ def test_load_asset_accepts_a_released_asset_and_reports_mapping_gaps(tmp_path):
 
 @pytest.mark.parametrize("ref", ["../x.json", "C:/x.json", "/etc/x.json", "kg.txt", "..\\kg.json"])
 def test_asset_reference_cannot_escape_the_project_graph_directory(tmp_path, ref):
-    _write_asset(tmp_path)
+    write_asset(tmp_path)
     with pytest.raises(sh.ShadowAssetError):
         sh.load_asset(ref, allow_unreleased=False, project_root=tmp_path)
     assert sh.ShadowSettings(enabled=True, asset=ref, allow_unreleased=False).errors()
@@ -314,21 +254,21 @@ def test_asset_reference_cannot_escape_the_project_graph_directory(tmp_path, ref
 def test_load_asset_reports_missing_or_corrupt_files(tmp_path):
     with pytest.raises(sh.ShadowAssetError, match="不存在"):
         sh.load_asset("kg.json", allow_unreleased=False, project_root=tmp_path)
-    folder = _write_asset(tmp_path)
+    folder = write_asset(tmp_path)
     (folder / "kg.json").write_text("{not json", encoding="utf-8")
     with pytest.raises(sh.ShadowAssetError, match="无法解析"):
         sh.load_asset("kg.json", allow_unreleased=False, project_root=tmp_path)
 
 
 def test_asset_cache_reuses_the_index_until_the_file_changes(tmp_path):
-    _write_asset(tmp_path)
+    write_asset(tmp_path)
     first = sh.load_asset("kg.json", allow_unreleased=True, project_root=tmp_path)
     again = sh.load_asset("kg.json", allow_unreleased=True, project_root=tmp_path)
     assert first is again
     renamed = ("仪器或传输异常（改名）",)
     nodes = tuple(
-        replace(node, name=renamed[0]) if node.id == "cause.instrument" else node for node in _asset_graph().nodes)
-    changed = graph_to_dict(replace(_asset_graph(), nodes=nodes))
+        replace(node, name=renamed[0]) if node.id == "cause.instrument" else node for node in asset_graph().nodes)
+    changed = graph_to_dict(replace(asset_graph(), nodes=nodes))
     path = tmp_path / "projects" / "jiangsu-ops" / "fault_reason_graph" / "kg.json"
     path.write_text(json.dumps(changed, ensure_ascii=False), encoding="utf-8")
     stamp = path.stat().st_mtime_ns + 1_000_000
@@ -371,7 +311,7 @@ def _card(**kw) -> dict:
 
 
 def test_shadow_guidance_records_what_would_be_sent_without_sending_it(tmp_path):
-    _write_asset(tmp_path, released=True)
+    write_asset(tmp_path, released=True)
     asset = sh.load_asset("kg.json", allow_unreleased=False, project_root=tmp_path)
     event = _event([_tag("监测数据实时报警", "alarm:1:alarm", start=T0, clue_id="1")],
                    alarms=[{"id": "1", "callType": "RealTimeAlarm", "pollutant": "PM10"}])
@@ -390,7 +330,7 @@ def test_shadow_guidance_records_what_would_be_sent_without_sending_it(tmp_path)
 
 
 def test_shadow_guidance_budget_class_follows_the_number_of_phenomena(tmp_path):
-    _write_asset(tmp_path)
+    write_asset(tmp_path)
     asset = sh.load_asset("kg.json", allow_unreleased=True, project_root=tmp_path)
     two = _event([
         _tag("监测数据实时报警", "alarm:1:alarm", start=T0, clue_id="1"),
@@ -410,7 +350,7 @@ def test_shadow_guidance_budget_class_follows_the_number_of_phenomena(tmp_path):
 
 
 def test_unmapped_event_is_an_explicit_empty_not_an_error(tmp_path):
-    _write_asset(tmp_path)
+    write_asset(tmp_path)
     asset = sh.load_asset("kg.json", allow_unreleased=True, project_root=tmp_path)
     event = _event([_tag("仪器状态超上下限报警", "alarm:9:alarm", start=T0, clue_id="9")],
                    alarms=[{"id": "9", "callType": "Instrument"}])
@@ -447,7 +387,7 @@ async def test_run_shadow_records_failures_instead_of_raising(tmp_path, monkeypa
     assert record["retrieval"]["status"] == "failed" and "未配置" in record["error"]["message"]
     assert len(sh.read_records(tmp_path)) == 1
 
-    _write_asset(tmp_path)
+    write_asset(tmp_path)
     settings = {"fault_reason_graph_shadow_enabled": True, "fault_reason_graph_asset": "kg.json",
                 "fault_reason_graph_shadow_allow_unreleased": True}
     # 同一事件的新一轮派发：令牌不同，记录各写各的文件
@@ -549,7 +489,7 @@ def _pm10_event() -> dict:
 
 
 def test_empty_and_failed_records_have_no_block_or_detail(tmp_path):
-    _write_asset(tmp_path)
+    write_asset(tmp_path)
     asset = sh.load_asset("kg.json", allow_unreleased=True, project_root=tmp_path)
     empty = sh.shadow_guidance(_event([_tag("断数报警", "alarm:2:alarm", start=T0, clue_id="2")]), None,
                                card=_card(), asset=asset)
@@ -561,7 +501,7 @@ def test_empty_and_failed_records_have_no_block_or_detail(tmp_path):
 def test_render_failure_is_recorded_without_block_and_does_not_break_the_record(tmp_path, monkeypatch):
     from app.services.jiangsu_fault_reason_graph import render as render_module
 
-    _write_asset(tmp_path, released=True)
+    write_asset(tmp_path, released=True)
     asset = sh.load_asset("kg.json", allow_unreleased=False, project_root=tmp_path)
     monkeypatch.setattr(render_module, "render_block",
                         lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("render boom")))
@@ -571,20 +511,43 @@ def test_render_failure_is_recorded_without_block_and_does_not_break_the_record(
     assert "detail" not in record
 
 
+def _settings() -> dict:
+    return {"fault_reason_graph_shadow_enabled": True, "fault_reason_graph_asset": "kg.json"}
+
+
+def _first_round(tmp_path) -> dict:
+    """首试：真实加载已发布的临时资产并算出记录（含区块与明细）。"""
+    write_asset(tmp_path, released=True)
+    first = sh.run_shadow_sync(sh.ShadowSettings.from_config(_settings()), _pm10_event(),
+                               _card(dispatch_token="tok-1"), None, tmp_path, None, tmp_path)
+    assert first["error"] is None and first["retrieval"]["status"] == "success" and first.get("record_ref")
+    return first
+
+
+def _freeze_for(first: dict, *, task_id: str = "task:1") -> dict:
+    """卡上的冻结登记（与派发链写入 ``card['guidance_freeze']`` 的形状一致）。"""
+    return {"task_id": task_id, "record_ref": first["record_ref"],
+            "asset": {"ref": "kg.json", "version": first["asset"]["version"],
+                      "content_digest": first["asset"]["content_digest"], "released": True}}
+
+
+def _forbid_retrieval(monkeypatch) -> list:
+    """已有冻结的卡不得重新检索：一旦调用即记录（评审 12.1 要求断言检索调用次数为零）。"""
+    calls = []
+
+    def counting(*args, **kwargs):
+        calls.append(args)
+        raise AssertionError("已有冻结的卡不得重新检索")
+
+    monkeypatch.setattr(sh, "shadow_guidance", counting)
+    return calls
+
+
 def test_same_card_retry_reuses_the_frozen_record_and_stops_when_the_asset_changes(tmp_path):
     """评审 10.1 P1 冻结与重试：同轮重试复用获准的 V1；资产变版则停止引用并记录，禁止静默换版。"""
-    import os
-    from dataclasses import replace as _replace
-
-    _write_asset(tmp_path, released=True)
-    settings = sh.ShadowSettings.from_config(
-        {"fault_reason_graph_shadow_enabled": True, "fault_reason_graph_asset": "kg.json"})
-    first = sh.run_shadow_sync(settings, _pm10_event(), _card(dispatch_token="tok-1"), None,
-                               tmp_path, None, tmp_path)
-    assert first["error"] is None and first["block"] and first.get("record_ref")
-    freeze = {"task_id": "task:1", "record_ref": first["record_ref"],
-              "asset": {"ref": "kg.json", "version": first["asset"]["version"],
-                        "content_digest": first["asset"]["content_digest"], "released": True}}
+    first = _first_round(tmp_path)
+    settings = sh.ShadowSettings.from_config(_settings())
+    freeze = _freeze_for(first)
     retry = sh.run_shadow_sync(settings, _pm10_event(),
                                _card(dispatch_token="tok-2", automatic_attempts=2, guidance_freeze=freeze),
                                None, tmp_path, None, tmp_path)
@@ -593,18 +556,104 @@ def test_same_card_retry_reuses_the_frozen_record_and_stops_when_the_asset_chang
     assert retry["dispatch_token"] == "tok-1"          # 记录内容保持首试冻结版本
     assert len(list((tmp_path / sh.SHADOW_DIRNAME).glob("*/*.json"))) == 1   # 复用不写新文件
 
-    # 资产换版（内容摘要变化）：同轮重试停止引用，不静默换到新版本
-    folder = tmp_path / "projects" / "jiangsu-ops" / "fault_reason_graph"
-    graph = _asset_graph(released=True)
-    renamed = _replace(graph, nodes=tuple(
-        _replace(node, name="仪器异常（新版）") if node.id == "cause.instrument" else node for node in graph.nodes))
-    graph2 = _replace(renamed, version=_replace(renamed.version, content_digest=renamed.content_digest()))
-    path = folder / "kg.json"
-    path.write_text(json.dumps(graph_to_dict(graph2), ensure_ascii=False), encoding="utf-8")
-    stamp = (path.stat().st_mtime_ns + 10 ** 9)
-    os.utime(path, ns=(stamp, stamp))
+    # 资产换版（内容摘要变化）：同卡重试停止引用，不静默换到新版本
+    publish_v2(tmp_path)
     stopped = sh.run_shadow_sync(settings, _pm10_event(),
                                  _card(dispatch_token="tok-3", automatic_attempts=3, guidance_freeze=freeze),
                                  None, tmp_path, None, tmp_path)
     assert stopped["retrieval"]["status"] == "failed" and stopped["error"] is not None
     assert "停止引用" in stopped["error"]["message"] and "block" not in stopped
+
+
+# ---------- 评审 12.1 整改：已冻结的记录不可用时停止引用 ----------
+
+def _damage_freeze(damage: str, freeze: dict, frozen_path) -> None:
+    if damage == "blank_ref":
+        freeze["record_ref"] = ""
+    elif damage == "missing_file":
+        frozen_path.unlink()
+    elif damage == "unreadable":
+        frozen_path.unlink()        # 换成目录：读取报 OSError（Windows PermissionError / Linux IsADirectoryError）
+        frozen_path.mkdir()
+    elif damage == "corrupt":
+        frozen_path.write_text("{not json", encoding="utf-8")
+    elif damage == "other_event":
+        data = json.loads(frozen_path.read_text(encoding="utf-8"))
+        data["event_id"] = "alarm:other"
+        frozen_path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    elif damage == "other_task":
+        freeze["task_id"] = "task:OTHER"
+    elif damage == "digest_mismatch":
+        freeze["asset"]["content_digest"] = "0" * 64
+
+
+@pytest.mark.parametrize("damage, fragment", [
+    ("blank_ref", "引用缺失"), ("missing_file", "不可读"), ("unreadable", "不可读"),
+    ("corrupt", "损坏"), ("other_event", "事件不符"), ("other_task", "任务不符"),
+    ("digest_mismatch", "摘要不符"),
+])
+def test_unusable_frozen_record_stops_reference_instead_of_retrieving_again(tmp_path, monkeypatch, damage, fragment):
+    """评审 12.1 反例：冻结后换成已发布 V2、再弄坏冻结引用——同卡重试必须 failed，不得重新检索成交付 V2。"""
+    from app.utils.path_config import resolve_agent_path
+
+    first = _first_round(tmp_path)
+    freeze = _freeze_for(first)
+    calls = _forbid_retrieval(monkeypatch)
+    frozen_path = resolve_agent_path(first["record_ref"])
+    v2 = publish_v2(tmp_path)                      # 若实现把"冻结不可用"当成"没冻结"，这里就会静默交付 V2
+    assert v2 != first["asset"]["content_digest"]
+    _damage_freeze(damage, freeze, frozen_path)
+    registered = json.dumps(freeze, sort_keys=True)
+    card = _card(dispatch_token="tok-2", automatic_attempts=2, guidance_freeze=freeze)
+    shadow_files = sorted((tmp_path / sh.SHADOW_DIRNAME).glob("*/*.json"))
+    retry = sh.run_shadow_sync(sh.ShadowSettings.from_config(_settings()), _pm10_event(), card,
+                               None, tmp_path, None, tmp_path)
+    assert calls == []                              # 检索调用次数为零
+    assert retry["retrieval"]["status"] == "failed" and retry["error"] is not None
+    assert fragment in retry["error"]["message"] and retry["summary"] == ""
+    assert retry["error"]["code"] == "frozen_record_unavailable"
+    assert "block" not in retry and retry.get("frozen_reuse") is not True
+    assert retry["asset"].get("content_digest") != v2   # 没有换成 V2
+    assert json.dumps(card["guidance_freeze"], sort_keys=True) == registered   # 原冻结原样保留
+    assert sorted((tmp_path / sh.SHADOW_DIRNAME).glob("*/*.json")) == shadow_files   # 不写新影子文件
+
+
+def test_frozen_record_that_becomes_usable_again_is_reused_as_the_original_version(tmp_path):
+    """正例一：冻结文件短暂不可用后恢复（字节不变），同卡同版本重试仍复用原记录。"""
+    from app.utils.path_config import resolve_agent_path
+
+    first = _first_round(tmp_path)
+    freeze = _freeze_for(first)
+    settings = sh.ShadowSettings.from_config(_settings())
+    frozen_path = resolve_agent_path(first["record_ref"])
+    original = frozen_path.read_bytes()
+    frozen_path.unlink()
+    missing = sh.run_shadow_sync(settings, _pm10_event(),
+                                 _card(dispatch_token="tok-2", automatic_attempts=2, guidance_freeze=freeze),
+                                 None, tmp_path, None, tmp_path)
+    assert missing["retrieval"]["status"] == "failed" and "不可读" in missing["error"]["message"]
+    frozen_path.write_bytes(original)
+    retry = sh.run_shadow_sync(settings, _pm10_event(),
+                               _card(dispatch_token="tok-3", automatic_attempts=3, guidance_freeze=freeze),
+                               None, tmp_path, None, tmp_path)
+    assert retry.get("frozen_reuse") is True and retry["error"] is None
+    assert retry["block"] == first["block"] and retry["detail"] == first["detail"]
+    assert retry["dispatch_token"] == "tok-1" and frozen_path.read_bytes() == original
+
+
+def test_new_card_may_retrieve_the_approved_v2_while_the_frozen_card_stops(tmp_path):
+    """正例二：换版后，已冻结的卡停止引用；未建立冻结的新卡（新的业务轮次）允许检索获准的 V2。"""
+    first = _first_round(tmp_path)
+    v2 = publish_v2(tmp_path)
+    settings = sh.ShadowSettings.from_config(_settings())
+    stopped = sh.run_shadow_sync(settings, _pm10_event(),
+                                 _card(dispatch_token="tok-2", automatic_attempts=2, guidance_freeze=_freeze_for(first)),
+                                 None, tmp_path, None, tmp_path)
+    assert stopped["retrieval"]["status"] == "failed" and "版本已变化" in stopped["error"]["message"]
+    fresh = sh.run_shadow_sync(settings, _pm10_event(),
+                               _card(task_id="task:2", dispatch_token="tok-9"), None, tmp_path, None, tmp_path)
+    assert fresh["error"] is None and fresh["retrieval"]["status"] == "success"
+    assert fresh["asset"]["content_digest"] == v2 and fresh.get("frozen_reuse") is not True
+    assert fresh["task_id"] == "task:2" and fresh["dispatch_token"] == "tok-9"
+    assert "仪器异常（新版）" in json.dumps(fresh["block"], ensure_ascii=False)
+    assert fresh["record_ref"] != first["record_ref"]

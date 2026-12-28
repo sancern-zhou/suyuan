@@ -117,7 +117,7 @@ class JiangsuQueryFaultReasonPathsTool(LLMTool):
                            reason="query_error")
 
     def _read_round(self, context) -> dict[str, Any]:
-        from app.services.jiangsu_fault_reason_graph.shadow import log_query_read
+        from app.services.jiangsu_fault_reason_graph.shadow import ENABLED_KEY, log_query_read
         from app.services.jiangsu_smart_event_store import read_dispatch
 
         event_id, attrs = _round_context(context)
@@ -132,6 +132,11 @@ class JiangsuQueryFaultReasonPathsTool(LLMTool):
         data = read_dispatch(root, event_id, attrs)
         record = (data.get("payload") or {}).get("diagnostic_guidance")
         if not record:
+            if config.get(ENABLED_KEY) is True:
+                # 图谱预检索开着却没有留下记录：按失败回执，不报空命中（评审 12.1）。
+                return _failed("本轮派发开启了诊断图谱预检索但没有留下记录；不返回路径，"
+                               "这不表示已排除任何故障，按本案证据继续研判。",
+                               event_id=event_id, reason="record_missing")
             return {
                 "status": "empty", "success": True,
                 "summary": "本轮派发没有诊断图谱记录（图谱预检索未开启或未运行）；"
@@ -139,6 +144,19 @@ class JiangsuQueryFaultReasonPathsTool(LLMTool):
                 "data": {"event_id": event_id, "paths": [], "gaps": []},
                 "metadata": {"tool_name": TOOL_NAME, "event_id": event_id, "path_count": 0, "attempt": None},
             }
+        if record.get("error") is not None:
+            # 派发链验证失败的记录（资产不可用、已冻结的记录不可用、换版等）：不返回路径，
+            # 也不报空命中——失败原因如实带回，图谱不可用不解释为排除任何故障（评审 12.1）。
+            detail = str((record.get("error") or {}).get("message") or "未知原因")[:160]
+            logger.warning("jiangsu_fault_reason_paths_failed_record", event_id=event_id,
+                           code=str((record.get("error") or {}).get("code") or ""))
+            return _failed(f"本轮诊断图谱记录为失败记录（{detail}）；不返回路径，"
+                           "这不表示已排除任何故障，按本案证据继续研判。",
+                           event_id=event_id, reason=str((record.get("error") or {}).get("code") or "guidance_failed"))
+        blocked = record.get("delivery_blocked")
+        if blocked:
+            return _failed(f"本轮图谱未交付（{blocked}）；不返回路径，这不表示已排除任何故障，按本案证据继续研判。",
+                           event_id=event_id, reason=str(blocked))
         problem = _delivery_policy_problem(record, config)
         if problem:
             logger.warning("jiangsu_fault_reason_paths_rejected", event_id=event_id, reason=problem)

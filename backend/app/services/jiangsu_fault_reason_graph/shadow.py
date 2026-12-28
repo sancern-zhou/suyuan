@@ -51,7 +51,15 @@ BUDGET = {"single": 350, "compound": 600, "block": 800}
 
 
 class ShadowAssetError(ValueError):
-    """影子资产不可用：路径越界、文件缺失、未通过校验，或未发布而未获允许。"""
+    """影子资产不可用：路径越界、文件缺失、未通过校验，或未发布而未获允许。
+
+    ``code`` 是机器可读的失败类别，派发链据此写 ``delivery_blocked``（不靠匹配消息文本）：
+    ``unreleased_asset``（未过发布闸门）或 ``asset_unavailable``（缺失、损坏、越界等）。
+    """
+
+    def __init__(self, message: str, *, code: str = "asset_unavailable"):
+        super().__init__(message)
+        self.code = code
 
 
 # ---------- 配置 ----------
@@ -193,7 +201,7 @@ def _load_asset(path: Path, mapping_file: Path, *, allow_unreleased: bool) -> Lo
         released = True
     except IndexReleaseError as exc:
         if not allow_unreleased:
-            raise ShadowAssetError(f"知识资产未发布，且未允许影子使用未发布版本：{exc}") from exc
+            raise ShadowAssetError(f"知识资产未发布，且未允许影子使用未发布版本：{exc}", code="unreleased_asset") from exc
         index = build_index(graph)
         released = False
         release_notes = tuple(str(exc).split("：", 1)[-1].split("；"))
@@ -321,10 +329,24 @@ def production_asset_digest(asset_ref: str, *, project_root: Path = PROJECT_ROOT
     return asset.index.content_digest, None
 
 
+# 失败类别（写进 failed 记录的 error.code；派发链原样作为 delivery_blocked）。
+UNRELEASED_ASSET = "unreleased_asset"            # 当前资产未过发布闸门
+ASSET_UNAVAILABLE = "asset_unavailable"          # 资产缺失、损坏、越界、校验失败
+INVALID_SETTINGS = "invalid_settings"            # 配置组合不合法或未配置资产
+RETRIEVAL_FAILED = "retrieval_failed"            # 检索或渲染过程抛错
+FROZEN_UNAVAILABLE = "frozen_record_unavailable"  # 已冻结的记录不可用（评审 12.1）
+ASSET_CHANGED = "asset_changed"                  # 冻结后当前资产换版
+GUIDANCE_FAILED = "guidance_failed"              # 兜底类别（旧记录没有 code）
+
+
 def failed_record(
     event: dict[str, Any], *, card: dict[str, Any], settings: ShadowSettings, problems: list[str],
+    code: str = GUIDANCE_FAILED,
 ) -> dict[str, Any]:
-    """资产不可用时的记录：状态 failed，原因写全。图谱失败不解释为排除任何故障。"""
+    """失败记录：状态 failed，``error.code`` 是类别、``error.message`` 写全原因。
+
+    图谱失败不解释为排除任何故障；派发链按 ``code`` 决定三条通道都不交付并写明原因。
+    """
     return {
         "schema_version": SHADOW_SCHEMA, "mode": "shadow",
         "recorded_at": datetime.now().astimezone().isoformat(timespec="milliseconds"),
@@ -337,50 +359,85 @@ def failed_record(
         "grouping": None, "retrieval": {"status": "failed", "success": False, "path_count": 0,
                                         "hit_edge_ids": [], "paths": [], "gaps": [], "omitted": []},
         "summary": "", "budget": None, "timing": None,
-        "error": {"type": "ShadowAssetError", "message": "；".join(problems)},
+        "error": {"type": "ShadowAssetError", "code": code, "message": "；".join(problems)},
     }
 
 
-def _reuse_frozen(freeze: dict[str, Any], event: dict[str, Any], card: dict[str, Any],
-                  settings: ShadowSettings, project_root: Path) -> dict[str, Any] | None:
-    """同轮（同卡）重试复用冻结记录（评审 10.1 P1 冻结与重试）。
+def _read_frozen(freeze: dict[str, Any], event: dict[str, Any], card: dict[str, Any]) -> tuple[dict[str, Any] | None, list[str]]:
+    """读取并核对冻结记录文件，返回 ``(记录, 问题列表)``。
 
-    返回复用的记录；资产已变化/不可用时返回一条 failed 记录（停止引用并记录，禁止静默换版）；
-    冻结文件缺失或损坏返回 None，由调用方按新检索处理。
+    引用缺失、文件不可读、JSON 损坏、记录与本事件/本卡任务不符、记录与卡上登记的资产摘要不符，
+    都列为问题——调用方据此停止引用，而不是把"冻结不可用"当成"没有冻结"去重新检索。
     """
     import json
 
     from app.utils.path_config import resolve_agent_path
 
+    ref = str(freeze.get("record_ref") or "").strip()
+    if not ref:
+        return None, ["冻结记录引用缺失（卡上已登记冻结但没有记录文件引用）"]
     try:
-        path = resolve_agent_path(str(freeze.get("record_ref") or ""))
+        path = resolve_agent_path(ref)
+    except (OSError, ValueError) as exc:
+        return None, [f"冻结记录引用无法解析：{type(exc).__name__}"]
+    try:
         frozen = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(frozen, dict) or frozen.get("event_id") != str(event.get("event_id") or ""):
-            return None
-    except (OSError, ValueError):
-        return None
-    current: str | None = None
-    reason: str | None = None
+    except OSError as exc:
+        return None, [f"冻结记录文件不可读：{type(exc).__name__}"]
+    except ValueError as exc:
+        return None, [f"冻结记录损坏（JSON 无法解析：{type(exc).__name__}）"]
+    if not isinstance(frozen, dict):
+        return None, ["冻结记录损坏（内容不是记录对象）"]
+    problems: list[str] = []
+    if frozen.get("event_id") != str(event.get("event_id") or ""):
+        problems.append("冻结记录与本事件不符")
+    if frozen.get("task_id") != card.get("task_id"):
+        problems.append("冻结记录与本卡任务不符")
+    if freeze.get("task_id") and freeze.get("task_id") != card.get("task_id"):
+        problems.append("冻结登记与本卡任务不符")
+    registered = freeze.get("asset") if isinstance(freeze.get("asset"), dict) else {}
+    file_asset = frozen.get("asset") if isinstance(frozen.get("asset"), dict) else {}
+    if (not registered.get("content_digest") or file_asset.get("content_digest") != registered.get("content_digest")
+            or file_asset.get("released") is not True):
+        problems.append("冻结文件与本卡登记的资产摘要不符")
+    return (None if problems else frozen), problems
+
+
+def _reuse_frozen(freeze: dict[str, Any], event: dict[str, Any], card: dict[str, Any],
+                  settings: ShadowSettings, project_root: Path) -> dict[str, Any]:
+    """同轮（同卡）重试复用冻结记录（评审 10.1 P1 冻结与重试、12.1 停止引用）。
+
+    对已建立冻结的卡总是返回记录：冻结文件缺失、不可读、损坏、事件或任务不符、与卡上登记的
+    资产摘要不符，或当前资产已换版/不可用，都返回带明确原因的 failed 记录——原冻结保留在卡上，
+    不重新检索（禁止静默换版）；只有从未建立冻结的卡才由调用方首次检索。
+    """
+    frozen, problems = _read_frozen(freeze, event, card)
+    code = FROZEN_UNAVAILABLE if problems else GUIDANCE_FAILED
+    # 仍须复核当前发布状态及版本：与卡上登记的摘要比，不依赖冻结文件是否可读。
+    registered = freeze.get("asset") if isinstance(freeze.get("asset"), dict) else {}
     if settings.asset:
         try:
             asset = load_asset(settings.asset, allow_unreleased=settings.allow_unreleased, project_root=project_root)
         except ShadowAssetError as exc:
-            reason = str(exc)
+            code = code if problems else exc.code
+            problems.append(f"当前知识资产不可用：{exc}")
         else:
-            current = asset.index.content_digest
+            file_asset = frozen.get("asset") if isinstance(frozen, dict) and isinstance(frozen.get("asset"), dict) else {}
+            frozen_version = file_asset.get("version") or registered.get("version") or "?"
+            if asset.index.content_digest != registered.get("content_digest") or (
+                    registered.get("ref") and registered.get("ref") != settings.asset):
+                code = code if problems else ASSET_CHANGED
+                problems.append(
+                    f"本轮冻结的知识版本已变化（{frozen_version} → 当前资产），停止引用冻结结果；新轮次重新检索")
     else:
-        reason = f"未配置 {ASSET_KEY}"
-    frozen_asset = frozen.get("asset") or {}
-    if reason is None and (current != frozen_asset.get("content_digest")
-                           or (frozen_asset.get("ref") and frozen_asset.get("ref") != settings.asset)):
-        reason = (f"本轮冻结的知识版本已变化（{frozen_asset.get('version') or '?'} → 当前资产），"
-                  "停止引用冻结结果；新轮次重新检索")
-    if reason is not None:
-        return failed_record(event, card=card, settings=settings, problems=[reason])
+        code = code if problems else INVALID_SETTINGS
+        problems.append(f"未配置 {ASSET_KEY}")
+    if problems or not frozen:
+        return failed_record(event, card=card, settings=settings, code=code,
+                             problems=problems or ["冻结记录不可用"])
     reused = dict(frozen)
     reused["frozen_reuse"] = True
     reused["record_ref"] = str(freeze.get("record_ref"))
-    reused["task_id"] = freeze.get("task_id") or reused.get("task_id")
     return reused
 
 
@@ -390,27 +447,28 @@ def run_shadow_sync(
 ) -> dict[str, Any]:
     record: dict[str, Any]
     freeze = card.get("guidance_freeze") if isinstance(card, dict) else None
-    if isinstance(freeze, dict) and freeze.get("record_ref"):
-        reused = _reuse_frozen(freeze, event, card, settings, project_root)
-        if reused is not None:
-            # 同轮复用不改写原冻结文件；只在新派发令牌的快照里带 reused 记录。
-            return reused
+    if isinstance(freeze, dict) and freeze:
+        # 已建立冻结的卡：只复用冻结记录或停止引用，绝不重新检索（评审 12.1）。
+        return _reuse_frozen(freeze, event, card, settings, project_root)
     problems = settings.errors()
     if not problems and not settings.asset:
         problems.append(f"未配置 {ASSET_KEY}")
     if problems:
-        record = failed_record(event, card=card, settings=settings, problems=problems)
+        # 允许未发布模式下的任何配置问题都归为发布隔离问题（旧配置绕过保存校验时的运行时拦截）。
+        record = failed_record(event, card=card, settings=settings, problems=problems,
+                               code=UNRELEASED_ASSET if settings.allow_unreleased else INVALID_SETTINGS)
     else:
         try:
             asset = load_asset(settings.asset, allow_unreleased=settings.allow_unreleased, project_root=project_root)
         except ShadowAssetError as exc:
-            record = failed_record(event, card=card, settings=settings, problems=[str(exc)])
+            record = failed_record(event, card=card, settings=settings, problems=[str(exc)], code=exc.code)
         else:
             try:
                 record = shadow_guidance(event, package, card=card, asset=asset, factor_hint=factor_hint)
             except Exception as exc:  # noqa: BLE001 - 影子失败只记录
                 record = failed_record(
-                    event, card=card, settings=settings, problems=[f"{type(exc).__name__}: {str(exc)[:160]}"])
+                    event, card=card, settings=settings, code=RETRIEVAL_FAILED,
+                    problems=[f"{type(exc).__name__}: {str(exc)[:160]}"])
     try:
         path = write_record(root, record)
         record["record_ref"] = format_agent_path(path)
@@ -642,4 +700,6 @@ __all__ = [
     "ShadowAssetError", "ShadowSettings", "asset_path", "failed_record", "load_asset", "log_query_read",
     "production_asset_digest", "read_records", "run_shadow", "shadow_guidance", "summarize", "to_snapshot_block",
     "validate_settings", "write_detail_file", "write_record",
+    "UNRELEASED_ASSET", "ASSET_UNAVAILABLE", "INVALID_SETTINGS", "RETRIEVAL_FAILED", "FROZEN_UNAVAILABLE",
+    "ASSET_CHANGED", "GUIDANCE_FAILED",
 ]
