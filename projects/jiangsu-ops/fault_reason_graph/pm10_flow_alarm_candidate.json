@@ -1,0 +1,761 @@
+{
+  "version": {
+    "version": "candidate-pm10-flow-0.1.0",
+    "release_status": "draft",
+    "content_digest": "857cab0870114344228e66c92bead984fea55096c48f1d08a341825be25ed0df",
+    "published_at": "",
+    "source_cutoff": "2026-12-28",
+    "review_ref": "",
+    "supersedes": null
+  },
+  "nodes": [
+    {
+      "id": "phenomenon.pm.flow_alarm",
+      "kind": "phenomenon",
+      "name": "颗粒物采样流量越限",
+      "definition": "PM10（及同型走纸/滤带式颗粒物分析仪）采样流量报警：流量低于下限、归零或超过上限。"
+    },
+    {
+      "id": "factor.pm10",
+      "kind": "factor",
+      "name": "PM10",
+      "definition": "可吸入颗粒物。"
+    },
+    {
+      "id": "cause.flow.pump_path",
+      "kind": "cause",
+      "name": "采样泵或采样气路异常",
+      "definition": "采样泵损坏、泵膜老化破损、外置泵失效，或采样泵到采样头之间的气管老化变形、打折、接头松动漏气，抽气能力不足。"
+    },
+    {
+      "id": "cause.flow.inlet",
+      "kind": "cause",
+      "name": "采样通道受堵",
+      "definition": "采样口、切割器、采样杆积尘或异物（如杨絮），滤带堵塞或破损使进气受阻。"
+    },
+    {
+      "id": "cause.flow.transport",
+      "kind": "cause",
+      "name": "走纸或传动机构异常",
+      "definition": "走纸电机故障、纸带断裂或卡带，走纸停止时采样流量归零。"
+    },
+    {
+      "id": "cause.flow.control",
+      "kind": "cause",
+      "name": "流量控制或测量异常",
+      "definition": "比例阀、流量传感器（流量计）或流量校准参数异常，使流量示值偏离实际或控制失准。"
+    },
+    {
+      "id": "cause.flow.maintenance",
+      "kind": "cause",
+      "name": "维护/校准/质控期间或之后状态未恢复",
+      "definition": "校准、清洁、更换耗材等操作期间，或操作后采样流量尚未恢复稳定。"
+    },
+    {
+      "id": "cause.flow.reporting",
+      "kind": "cause",
+      "name": "状态采集或平台告警不一致",
+      "definition": "仪器本地运行与平台状态告警不同步（状态量采集、传输或平台告警偏差）。"
+    },
+    {
+      "id": "component.sampling_pump",
+      "kind": "component",
+      "name": "采样泵与泵膜",
+      "definition": "内置泵或外置泵及泵膜。"
+    },
+    {
+      "id": "component.tubing",
+      "kind": "component",
+      "name": "采样气管",
+      "definition": "采样泵到采样头之间的气路连接。"
+    },
+    {
+      "id": "component.inlet",
+      "kind": "component",
+      "name": "采样口与切割器",
+      "definition": "采样头入口、切割器与滤带/纸带。"
+    },
+    {
+      "id": "component.tape_transport",
+      "kind": "component",
+      "name": "走纸机构",
+      "definition": "走纸电机、传动与纸带。"
+    },
+    {
+      "id": "check.flow.measured",
+      "kind": "check",
+      "name": "用校准流量计实测采样流量，与仪器显示值及限值比较",
+      "definition": "同一时段实测与显示对比，判断是流量真的偏离还是示值/控制问题。"
+    },
+    {
+      "id": "check.flow.pump",
+      "kind": "check",
+      "name": "检查采样泵运行状态与泵膜，必要时更换测试",
+      "definition": "检查负压与泵膜状态，替换后复测流量。"
+    },
+    {
+      "id": "check.flow.tubing",
+      "kind": "check",
+      "name": "检查采样气管老化、变形与接头，做气密性/验漏检查",
+      "definition": "检查气管到接头处是否老化变形漏气，验漏确认气密性。"
+    },
+    {
+      "id": "check.flow.inlet",
+      "kind": "check",
+      "name": "检查采样口、切割器与滤带积尘、异物及破损，清理后复测流量",
+      "definition": "检查进气通道是否受堵或滤带破损，清理后复测。"
+    },
+    {
+      "id": "check.flow.transport",
+      "kind": "check",
+      "name": "检查走纸电机与传动、纸带是否完好卡滞，重启或检修后复测流量",
+      "definition": "检查走纸机构与纸带状态，排除走纸异常。"
+    },
+    {
+      "id": "check.flow.control",
+      "kind": "check",
+      "name": "核对流量校准系数、比例阀动作与流量传感器读数",
+      "definition": "核对控制与测量环节参数。"
+    },
+    {
+      "id": "check.flow.maintenance",
+      "kind": "check",
+      "name": "核对维护、校准、质控与进站/现场记录是否与告警时段重合",
+      "definition": "先排除计划性维护、校准或质控操作造成的流量变化。"
+    },
+    {
+      "id": "check.flow.local_platform",
+      "kind": "check",
+      "name": "比对本地仪表（面板/原始记录）与平台同一时段的流量读数",
+      "definition": "确认告警是否只在平台侧出现。"
+    },
+    {
+      "id": "ev.flow.pump_replaced",
+      "kind": "evidence",
+      "name": "更换采样泵或泵膜后流量恢复正常"
+    },
+    {
+      "id": "ev.flow.tubing_fixed",
+      "kind": "evidence",
+      "name": "整理/更换气管或处理漏气后流量恢复正常"
+    },
+    {
+      "id": "ev.flow.pump_path_ok",
+      "kind": "evidence",
+      "name": "采样泵、泵膜与采样气路检查正常且验漏合格"
+    },
+    {
+      "id": "ev.flow.inlet_cleaned",
+      "kind": "evidence",
+      "name": "清理采样口、切割器或滤带后流量恢复正常"
+    },
+    {
+      "id": "ev.flow.inlet_ok",
+      "kind": "evidence",
+      "name": "采样口、切割器与滤带洁净通畅、无破损"
+    },
+    {
+      "id": "ev.flow.transport_fixed",
+      "kind": "evidence",
+      "name": "检修走纸机构或重启后走纸与流量恢复正常"
+    },
+    {
+      "id": "ev.flow.transport_ok",
+      "kind": "evidence",
+      "name": "走纸与传动正常、纸带完好"
+    },
+    {
+      "id": "ev.flow.control_fixed",
+      "kind": "evidence",
+      "name": "流量校准或更换流量传感器后显示与实测恢复正常"
+    },
+    {
+      "id": "ev.flow.measured_ok",
+      "kind": "evidence",
+      "name": "校准流量计实测流量与仪器显示一致且在校准有效期内"
+    },
+    {
+      "id": "ev.flow.maintenance_overlap",
+      "kind": "evidence",
+      "name": "告警时段与维护、校准或质控记录重合"
+    },
+    {
+      "id": "ev.flow.no_maintenance",
+      "kind": "evidence",
+      "name": "告警时段没有维护、校准或质控操作"
+    },
+    {
+      "id": "ev.flow.local_normal_platform_alarm",
+      "kind": "evidence",
+      "name": "本地仪表/原始记录实测流量正常、仅平台侧存在告警"
+    },
+    {
+      "id": "ev.flow.local_platform_consistent",
+      "kind": "evidence",
+      "name": "本地与平台同一时段读数一致"
+    },
+    {
+      "id": "impact.flow.data_impact",
+      "kind": "impact_condition",
+      "name": "流量越限时段的数据可信度待核",
+      "definition": "仅提示需要核查的事实；不给出数据无效、剔除或处置结论。"
+    }
+  ],
+  "edges": [
+    {
+      "id": "e.pmflow.pump_path",
+      "source": "phenomenon.pm.flow_alarm",
+      "kind": "may_explain",
+      "target": "cause.flow.pump_path",
+      "status": "draft",
+      "factors": [
+        "PM10"
+      ],
+      "source_ref": {
+        "kind": "work_order_batch",
+        "ref": "wo-flow-2026-12-28",
+        "cutoff": "2026-12-28"
+      }
+    },
+    {
+      "id": "e.pmflow.inlet",
+      "source": "phenomenon.pm.flow_alarm",
+      "kind": "may_explain",
+      "target": "cause.flow.inlet",
+      "status": "draft",
+      "factors": [
+        "PM10"
+      ],
+      "source_ref": {
+        "kind": "work_order_batch",
+        "ref": "wo-flow-2026-12-28",
+        "cutoff": "2026-12-28"
+      }
+    },
+    {
+      "id": "e.pmflow.transport",
+      "source": "phenomenon.pm.flow_alarm",
+      "kind": "may_explain",
+      "target": "cause.flow.transport",
+      "status": "draft",
+      "factors": [
+        "PM10"
+      ],
+      "source_ref": {
+        "kind": "work_order_batch",
+        "ref": "wo-flow-2026-12-28",
+        "cutoff": "2026-12-28"
+      }
+    },
+    {
+      "id": "e.pmflow.control",
+      "source": "phenomenon.pm.flow_alarm",
+      "kind": "may_explain",
+      "target": "cause.flow.control",
+      "status": "draft",
+      "factors": [
+        "PM10"
+      ],
+      "source_ref": {
+        "kind": "work_order_batch",
+        "ref": "wo-flow-2026-12-28",
+        "cutoff": "2026-12-28"
+      }
+    },
+    {
+      "id": "e.pmflow.maintenance",
+      "source": "phenomenon.pm.flow_alarm",
+      "kind": "may_explain",
+      "target": "cause.flow.maintenance",
+      "status": "draft",
+      "factors": [
+        "PM10"
+      ],
+      "source_ref": {
+        "kind": "work_order_batch",
+        "ref": "wo-flow-2026-12-28",
+        "cutoff": "2026-12-28"
+      }
+    },
+    {
+      "id": "e.pmflow.reporting",
+      "source": "phenomenon.pm.flow_alarm",
+      "kind": "may_explain",
+      "target": "cause.flow.reporting",
+      "status": "draft",
+      "factors": [
+        "PM10"
+      ],
+      "source_ref": {
+        "kind": "work_order_batch",
+        "ref": "wo-flow-2026-12-28",
+        "cutoff": "2026-12-28"
+      }
+    },
+    {
+      "id": "e.pump_path.check0",
+      "source": "cause.flow.pump_path",
+      "kind": "check",
+      "target": "check.flow.measured",
+      "status": "draft",
+      "factors": [
+        "PM10"
+      ],
+      "source_ref": {
+        "kind": "work_order_batch",
+        "ref": "wo-flow-2026-12-28",
+        "cutoff": "2026-12-28"
+      }
+    },
+    {
+      "id": "e.pump_path.check1",
+      "source": "cause.flow.pump_path",
+      "kind": "check",
+      "target": "check.flow.pump",
+      "status": "draft",
+      "factors": [
+        "PM10"
+      ],
+      "source_ref": {
+        "kind": "work_order_batch",
+        "ref": "wo-flow-2026-12-28",
+        "cutoff": "2026-12-28"
+      }
+    },
+    {
+      "id": "e.pump_path.check2",
+      "source": "cause.flow.pump_path",
+      "kind": "check",
+      "target": "check.flow.tubing",
+      "status": "draft",
+      "factors": [
+        "PM10"
+      ],
+      "source_ref": {
+        "kind": "work_order_batch",
+        "ref": "wo-flow-2026-12-28",
+        "cutoff": "2026-12-28"
+      }
+    },
+    {
+      "id": "e.inlet.check0",
+      "source": "cause.flow.inlet",
+      "kind": "check",
+      "target": "check.flow.inlet",
+      "status": "draft",
+      "factors": [
+        "PM10"
+      ],
+      "source_ref": {
+        "kind": "work_order_batch",
+        "ref": "wo-flow-2026-12-28",
+        "cutoff": "2026-12-28"
+      }
+    },
+    {
+      "id": "e.transport.check0",
+      "source": "cause.flow.transport",
+      "kind": "check",
+      "target": "check.flow.transport",
+      "status": "draft",
+      "factors": [
+        "PM10"
+      ],
+      "source_ref": {
+        "kind": "work_order_batch",
+        "ref": "wo-flow-2026-12-28",
+        "cutoff": "2026-12-28"
+      }
+    },
+    {
+      "id": "e.control.check0",
+      "source": "cause.flow.control",
+      "kind": "check",
+      "target": "check.flow.control",
+      "status": "draft",
+      "factors": [
+        "PM10"
+      ],
+      "source_ref": {
+        "kind": "work_order_batch",
+        "ref": "wo-flow-2026-12-28",
+        "cutoff": "2026-12-28"
+      }
+    },
+    {
+      "id": "e.control.check1",
+      "source": "cause.flow.control",
+      "kind": "check",
+      "target": "check.flow.measured",
+      "status": "draft",
+      "factors": [
+        "PM10"
+      ],
+      "source_ref": {
+        "kind": "work_order_batch",
+        "ref": "wo-flow-2026-12-28",
+        "cutoff": "2026-12-28"
+      }
+    },
+    {
+      "id": "e.maintenance.check0",
+      "source": "cause.flow.maintenance",
+      "kind": "check",
+      "target": "check.flow.maintenance",
+      "status": "draft",
+      "factors": [
+        "PM10"
+      ],
+      "source_ref": {
+        "kind": "work_order_batch",
+        "ref": "wo-flow-2026-12-28",
+        "cutoff": "2026-12-28"
+      }
+    },
+    {
+      "id": "e.reporting.check0",
+      "source": "cause.flow.reporting",
+      "kind": "check",
+      "target": "check.flow.local_platform",
+      "status": "draft",
+      "factors": [
+        "PM10"
+      ],
+      "source_ref": {
+        "kind": "work_order_batch",
+        "ref": "wo-flow-2026-12-28",
+        "cutoff": "2026-12-28"
+      }
+    },
+    {
+      "id": "e.pump_path.support.pump_replaced",
+      "source": "cause.flow.pump_path",
+      "kind": "supported_by",
+      "target": "ev.flow.pump_replaced",
+      "status": "draft",
+      "factors": [
+        "PM10"
+      ],
+      "source_ref": {
+        "kind": "work_order_batch",
+        "ref": "wo-flow-2026-12-28",
+        "cutoff": "2026-12-28"
+      }
+    },
+    {
+      "id": "e.pump_path.support.tubing_fixed",
+      "source": "cause.flow.pump_path",
+      "kind": "supported_by",
+      "target": "ev.flow.tubing_fixed",
+      "status": "draft",
+      "factors": [
+        "PM10"
+      ],
+      "source_ref": {
+        "kind": "work_order_batch",
+        "ref": "wo-flow-2026-12-28",
+        "cutoff": "2026-12-28"
+      }
+    },
+    {
+      "id": "e.inlet.support.inlet_cleaned",
+      "source": "cause.flow.inlet",
+      "kind": "supported_by",
+      "target": "ev.flow.inlet_cleaned",
+      "status": "draft",
+      "factors": [
+        "PM10"
+      ],
+      "source_ref": {
+        "kind": "work_order_batch",
+        "ref": "wo-flow-2026-12-28",
+        "cutoff": "2026-12-28"
+      }
+    },
+    {
+      "id": "e.transport.support.transport_fixed",
+      "source": "cause.flow.transport",
+      "kind": "supported_by",
+      "target": "ev.flow.transport_fixed",
+      "status": "draft",
+      "factors": [
+        "PM10"
+      ],
+      "source_ref": {
+        "kind": "work_order_batch",
+        "ref": "wo-flow-2026-12-28",
+        "cutoff": "2026-12-28"
+      }
+    },
+    {
+      "id": "e.control.support.control_fixed",
+      "source": "cause.flow.control",
+      "kind": "supported_by",
+      "target": "ev.flow.control_fixed",
+      "status": "draft",
+      "factors": [
+        "PM10"
+      ],
+      "source_ref": {
+        "kind": "work_order_batch",
+        "ref": "wo-flow-2026-12-28",
+        "cutoff": "2026-12-28"
+      }
+    },
+    {
+      "id": "e.maintenance.support.maintenance_overlap",
+      "source": "cause.flow.maintenance",
+      "kind": "supported_by",
+      "target": "ev.flow.maintenance_overlap",
+      "status": "draft",
+      "factors": [
+        "PM10"
+      ],
+      "source_ref": {
+        "kind": "work_order_batch",
+        "ref": "wo-flow-2026-12-28",
+        "cutoff": "2026-12-28"
+      }
+    },
+    {
+      "id": "e.reporting.support.local_normal_platform_alarm",
+      "source": "cause.flow.reporting",
+      "kind": "supported_by",
+      "target": "ev.flow.local_normal_platform_alarm",
+      "status": "draft",
+      "factors": [
+        "PM10"
+      ],
+      "source_ref": {
+        "kind": "work_order_batch",
+        "ref": "wo-flow-2026-12-28",
+        "cutoff": "2026-12-28"
+      }
+    },
+    {
+      "id": "e.pump_path.weaken",
+      "source": "cause.flow.pump_path",
+      "kind": "weakened_by",
+      "target": "ev.flow.pump_path_ok",
+      "status": "draft",
+      "factors": [
+        "PM10"
+      ],
+      "source_ref": {
+        "kind": "work_order_batch",
+        "ref": "wo-flow-2026-12-28",
+        "cutoff": "2026-12-28"
+      }
+    },
+    {
+      "id": "e.inlet.weaken",
+      "source": "cause.flow.inlet",
+      "kind": "weakened_by",
+      "target": "ev.flow.inlet_ok",
+      "status": "draft",
+      "factors": [
+        "PM10"
+      ],
+      "source_ref": {
+        "kind": "work_order_batch",
+        "ref": "wo-flow-2026-12-28",
+        "cutoff": "2026-12-28"
+      }
+    },
+    {
+      "id": "e.transport.weaken",
+      "source": "cause.flow.transport",
+      "kind": "weakened_by",
+      "target": "ev.flow.transport_ok",
+      "status": "draft",
+      "factors": [
+        "PM10"
+      ],
+      "source_ref": {
+        "kind": "work_order_batch",
+        "ref": "wo-flow-2026-12-28",
+        "cutoff": "2026-12-28"
+      }
+    },
+    {
+      "id": "e.control.weaken",
+      "source": "cause.flow.control",
+      "kind": "weakened_by",
+      "target": "ev.flow.measured_ok",
+      "status": "draft",
+      "factors": [
+        "PM10"
+      ],
+      "source_ref": {
+        "kind": "work_order_batch",
+        "ref": "wo-flow-2026-12-28",
+        "cutoff": "2026-12-28"
+      }
+    },
+    {
+      "id": "e.maintenance.weaken",
+      "source": "cause.flow.maintenance",
+      "kind": "weakened_by",
+      "target": "ev.flow.no_maintenance",
+      "status": "draft",
+      "factors": [
+        "PM10"
+      ],
+      "source_ref": {
+        "kind": "work_order_batch",
+        "ref": "wo-flow-2026-12-28",
+        "cutoff": "2026-12-28"
+      }
+    },
+    {
+      "id": "e.reporting.weaken",
+      "source": "cause.flow.reporting",
+      "kind": "weakened_by",
+      "target": "ev.flow.local_platform_consistent",
+      "status": "draft",
+      "factors": [
+        "PM10"
+      ],
+      "source_ref": {
+        "kind": "work_order_batch",
+        "ref": "wo-flow-2026-12-28",
+        "cutoff": "2026-12-28"
+      }
+    },
+    {
+      "id": "e.pump_path.involves.sampling_pump",
+      "source": "cause.flow.pump_path",
+      "kind": "involves",
+      "target": "component.sampling_pump",
+      "status": "draft",
+      "factors": [
+        "PM10"
+      ],
+      "source_ref": {
+        "kind": "work_order_batch",
+        "ref": "wo-flow-2026-12-28",
+        "cutoff": "2026-12-28"
+      }
+    },
+    {
+      "id": "e.pump_path.involves.tubing",
+      "source": "cause.flow.pump_path",
+      "kind": "involves",
+      "target": "component.tubing",
+      "status": "draft",
+      "factors": [
+        "PM10"
+      ],
+      "source_ref": {
+        "kind": "work_order_batch",
+        "ref": "wo-flow-2026-12-28",
+        "cutoff": "2026-12-28"
+      }
+    },
+    {
+      "id": "e.inlet.involves.inlet",
+      "source": "cause.flow.inlet",
+      "kind": "involves",
+      "target": "component.inlet",
+      "status": "draft",
+      "factors": [
+        "PM10"
+      ],
+      "source_ref": {
+        "kind": "work_order_batch",
+        "ref": "wo-flow-2026-12-28",
+        "cutoff": "2026-12-28"
+      }
+    },
+    {
+      "id": "e.transport.involves.tape_transport",
+      "source": "cause.flow.transport",
+      "kind": "involves",
+      "target": "component.tape_transport",
+      "status": "draft",
+      "factors": [
+        "PM10"
+      ],
+      "source_ref": {
+        "kind": "work_order_batch",
+        "ref": "wo-flow-2026-12-28",
+        "cutoff": "2026-12-28"
+      }
+    },
+    {
+      "id": "e.pump_path.affects",
+      "source": "cause.flow.pump_path",
+      "kind": "affects",
+      "target": "impact.flow.data_impact",
+      "status": "draft",
+      "factors": [
+        "PM10"
+      ],
+      "source_ref": {
+        "kind": "work_order_batch",
+        "ref": "wo-flow-2026-12-28",
+        "cutoff": "2026-12-28"
+      }
+    },
+    {
+      "id": "e.inlet.affects",
+      "source": "cause.flow.inlet",
+      "kind": "affects",
+      "target": "impact.flow.data_impact",
+      "status": "draft",
+      "factors": [
+        "PM10"
+      ],
+      "source_ref": {
+        "kind": "work_order_batch",
+        "ref": "wo-flow-2026-12-28",
+        "cutoff": "2026-12-28"
+      }
+    },
+    {
+      "id": "e.transport.affects",
+      "source": "cause.flow.transport",
+      "kind": "affects",
+      "target": "impact.flow.data_impact",
+      "status": "draft",
+      "factors": [
+        "PM10"
+      ],
+      "source_ref": {
+        "kind": "work_order_batch",
+        "ref": "wo-flow-2026-12-28",
+        "cutoff": "2026-12-28"
+      }
+    },
+    {
+      "id": "e.control.affects",
+      "source": "cause.flow.control",
+      "kind": "affects",
+      "target": "impact.flow.data_impact",
+      "status": "draft",
+      "factors": [
+        "PM10"
+      ],
+      "source_ref": {
+        "kind": "work_order_batch",
+        "ref": "wo-flow-2026-12-28",
+        "cutoff": "2026-12-28"
+      }
+    },
+    {
+      "id": "e.maintenance.affects",
+      "source": "cause.flow.maintenance",
+      "kind": "affects",
+      "target": "impact.flow.data_impact",
+      "status": "draft",
+      "factors": [
+        "PM10"
+      ],
+      "source_ref": {
+        "kind": "work_order_batch",
+        "ref": "wo-flow-2026-12-28",
+        "cutoff": "2026-12-28"
+      }
+    }
+  ]
+}
