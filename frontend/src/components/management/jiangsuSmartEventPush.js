@@ -441,63 +441,16 @@ const untilLabel = (end, start) => {
   return `至 ${text.slice(0, 5) === stamp(start).slice(0, 5) ? text.slice(6) : text}`
 }
 
-function fieldsOf(review) {
-  return (Array.isArray(review?.sections) ? review.sections : []).flatMap(section =>
-    (Array.isArray(section?.fields) ? section.fields : []).map(field => ({
-      key: compact(field?.key),
-      label: compact(field?.label),
-      value: compact(field?.value),
-    })).filter(field => field.value))
-}
-
-function firstField(fields, keys, labelPattern) {
-  for (const key of keys) {
-    const exact = fields.find(field => field.key === key)
-    if (exact) return exact
-    const prefixed = fields.find(field => field.key.startsWith(`${key}@`) || field.key.startsWith(`${key}_`))
-    if (prefixed) return prefixed
-  }
-  if (labelPattern) {
-    const labelled = fields.find(field => labelPattern.test(field.label))
-    if (labelled) return labelled
-  }
-  return null
-}
-
-function conclusionOf({ event, review, narrative, identities }) {
-  const fields = fieldsOf(review)
+// 结论区与工作台「完整意见」同口径（jiangsuOpinionGroups）：人工复核建议优先，与一句话结论相同视为未写，
+// 回退一句话结论；无审核记录时用本轮结构化结果的诊断备注与复核建议，再回退研判正文。
+function conclusionOf({ event, review, identities }) {
   const structured = event?.ai_structured_judgment && typeof event.ai_structured_judgment === 'object'
     ? event.ai_structured_judgment : {}
-  const onset = firstField(fields, ['event_onset'], /异常/)
-  const alarm = firstField(fields, ['event_alarm'], /告警与数据/)
-  const cause = firstField(fields, ['event_cause'], /成因|原因/)
-  const workOrderContent = firstField(fields, ['work_order_content'], /工单内容/)?.value
-    || compact(structured.work_order_content)
-  const diagnosisNote = compact(structured.diagnosis_note || event?.ai_diagnosis_note)
-  const summaryRaw = compact(review?.summary) || diagnosisNote || compact(event?.ai_judgment?.final_response)
-    || workOrderContent || compact(narrative?.conclusion)
-  const summary = sanitizeText(summaryRaw, identities)
-  const actions = (Array.isArray(review?.actions) ? review.actions : [])
-    .concat(Array.isArray(structured.disposal_suggestions) ? structured.disposal_suggestions : [])
-    .map(item => sanitizeText(item, identities)).filter(Boolean)
-  const comment = sanitizeText(review?.comment || structured.manual_review_suggestion, identities)
-  const situation = sanitizeText(
-    onset?.value || workOrderContent || diagnosisNote || summaryRaw || alarm?.value, identities)
-  const reason = sanitizeText(cause?.value, identities)
-  const joined = sanitizeText(actions.join('；'), identities)
-  const action = joined || comment || sanitizeText(firstField(fields, [], /建议/)?.value, identities)
-  const items = []
-  // lines：逐条给出的处置建议（多于一条时分条列出；text 仍是连成一段的全文）
-  const push = (label, text, lines = []) => {
-    if (!text) return
-    if (items.some(item => item.text === text)) return
-    items.push(lines.length > 1 ? { label, text, lines } : { label, text })
-  }
-  push('异常情况', situation)
-  push('可能原因', reason)
-  push('处置建议', action, joined ? actions : [])
-  if (!items.length && summary) items.push({ label: '研判结论', text: summary })
-  return { summary, items }
+  const summary = sanitizeText(compact(review?.summary) || compact(structured.diagnosis_note || event?.ai_diagnosis_note)
+    || compact(event?.ai_judgment?.final_response), identities)
+  const comment = sanitizeText(compact(review?.comment) || compact(structured.manual_review_suggestion), identities)
+  const opinion = comment && comment !== summary ? comment : summary
+  return { summary: opinion, items: opinion ? [{ label: '完整意见', text: opinion }] : [] }
 }
 
 function metaOf(event, window) {
@@ -548,7 +501,7 @@ export function pushView({ event = {}, review = null, evidencePackage = null } =
     identities, siteName: compact(event.site_name),
     latestJudgment: `judgment:${compact(event?.ai_event_type)}|${compact(event?.ai_data_impact)}`,
   })
-  const conclusion = conclusionOf({ event, review, narrative, identities })
+  const conclusion = conclusionOf({ event, review, identities })
   const latest = rows.reduce((time, row) => Math.max(time, row.at, row.end ?? row.at), 0)
   const rounds = history.length + (event?.ai_judgment?.final_response ? 1 : 0)
   return {

@@ -23,10 +23,7 @@
       <dl>
         <div v-for="item in view.conclusion" :key="item.label" class="push-conclusion-row">
           <dt>{{ item.label }}</dt>
-          <dd>
-            <span v-if="item.lines" class="push-action-lines"><span v-for="line in item.lines" :key="line" class="push-action-line">{{ line }}</span></span>
-            <template v-else>{{ item.text }}</template>
-          </dd>
+          <dd>{{ item.text }}</dd>
         </div>
       </dl>
     </section>
@@ -318,10 +315,6 @@ const charts = computed(() => {
 .push-conclusion-row { display: grid; grid-template-columns: 62px minmax(0, 1fr); gap: 8px; padding: 3px 0; }
 .push-conclusion dt { color: var(--push-ink); font-size: 13px; font-weight: 600; line-height: 1.7; }
 .push-conclusion dd { margin: 0; color: var(--push-text); font-family: var(--push-prose); font-size: 14px; line-height: 1.7; overflow-wrap: anywhere; }
-/* 多条处置建议逐条编号列出（不「；」连成一段） */
-.push-action-lines { display: block; counter-reset: action; }
-.push-action-line { display: block; }
-.push-action-line::before { counter-increment: action; content: counter(action) ". "; color: var(--push-faint); font-family: var(--push-hei); font-size: 12.5px; }
 
 /* ---- 关键进展：左时间、中轨道、右正文；同一时刻的条目归为一组，间隔长的组之间拉开 ---- */
 .push-timeline-block { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--push-line); }

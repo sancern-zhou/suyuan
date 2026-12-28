@@ -123,23 +123,30 @@ test('研判摘要与线索文字脱敏：保留安全片段，剔除姓名/联�
   }
   const evidencePackage = { sources: { door: { data: [{ eventTime: time, personName: '测试人员甲' }] } } }
   const view = pushView({ event, review, evidencePackage })
-  assert.deepEqual(view.conclusion, [
-    { label: '异常情况', text: 'PM2.5 小时值持续偏低。' },
-    { label: '可能原因', text: '采样泵压力不足，导致采样流量下降。' },
-    // 多条处置建议带着逐条内容（分条列出用），text 仍是连成一段的全文
-    { label: '处置建议', text: '现场检查采样泵；复测采样流量', lines: ['现场检查采样泵', '复测采样流量'] },
-  ])
+  // 结论区只出一条完整意见（人工复核建议优先），不做三段拆分；sections 字段不再进结论区
+  assert.equal(view.conclusion.length, 1)
+  assert.equal(view.conclusion[0].label, '完整意见')
+  assert.match(view.conclusion[0].text, /^建议检查采样泵/)
   assert.doesNotMatch(JSON.stringify(view), /测试人员|13800138000|https|照片|站房/)
   assert.equal(sanitizeText('正常结论。13800138000', new Set()), '正常结论。')
   assert.equal(sanitizeText('测试人员甲已到场', new Set(['测试人员甲'])), '')
 })
 
-test('处置建议只有一条或来自整段复核意见时不分条', () => {
+test('完整意见与工作台同口径：复核建议优先，与结论相同视为未写，缺失时回退结论与结构化结果', () => {
   const event = { site_name: '示例站', event_start_time: time, ai_event_type: '疑似仪器故障', ai_data_impact: '无数据影响' }
-  const one = pushView({ event, review: { actions: ['现场检查采样泵'], comment: '建议复核。' } }).conclusion
-  assert.deepEqual(one, [{ label: '处置建议', text: '现场检查采样泵' }])
-  const comment = pushView({ event, review: { comment: '建议现场检查采样泵并复测流量，确认是否与质控异常同源。' } }).conclusion
-  assert.deepEqual(comment, [{ label: '处置建议', text: '建议现场检查采样泵并复测流量，确认是否与质控异常同源。' }])
+  const both = pushView({ event, review: { summary: '研判为仪器故障，无数据影响。', comment: '建议检查采样泵并复测流量。' } }).conclusion
+  assert.deepEqual(both, [{ label: '完整意见', text: '建议检查采样泵并复测流量。' }])
+  const same = pushView({ event, review: { summary: '同一句话结论。', comment: '同一句话结论。' } }).conclusion
+  assert.deepEqual(same, [{ label: '完整意见', text: '同一句话结论。' }])
+  const onlySummary = pushView({ event, review: { summary: '只有一句话结论。' } }).conclusion
+  assert.deepEqual(onlySummary, [{ label: '完整意见', text: '只有一句话结论。' }])
+  // 无审核记录：回退本轮结构化结果的诊断备注与复核建议
+  const structured = pushView({ event: { ...event, ai_structured_judgment: { diagnosis_note: '结构化诊断备注。', manual_review_suggestion: '结构化复核建议。' } } }).conclusion
+  assert.deepEqual(structured, [{ label: '完整意见', text: '结构化复核建议。' }])
+  // 都没有：结论区留空
+  const empty = pushView({ event })
+  assert.deepEqual(empty.conclusion, [])
+  assert.equal(empty.summary, '')
 })
 
 test('正文不按字数截断：长文完整保留', () => {
