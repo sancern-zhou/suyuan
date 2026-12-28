@@ -6,6 +6,7 @@ scheduled.py 的项目门控块，web 与 worker 都执行）。共享层不写�
 
 语义约定（与历史内联钩子一致）：
 - submission validator：fn(submission) 校验失败直接抛异常，阻断提交；
+- decision validator：在写入前校验，异常阻断决策；
 - decision listener：fn(record, decision, actor)，异常尽力而为（逐个隔离、
   仅告警），绝不影响决策主流程。
 """
@@ -16,12 +17,23 @@ import structlog
 logger = structlog.get_logger()
 
 _submission_validators: List[Callable[[dict], None]] = []
+_decision_validators: List[Callable[..., None]] = []
 _decision_listeners: List[Callable[..., None]] = []
 
 
 def register_submission_validator(fn: Callable[[dict], None]) -> None:
     if fn not in _submission_validators:
         _submission_validators.append(fn)
+
+
+def register_decision_validator(fn: Callable[..., None]) -> None:
+    if fn not in _decision_validators:
+        _decision_validators.append(fn)
+
+
+def validate_review_decision(record: dict, decision: dict) -> None:
+    for fn in list(_decision_validators):
+        fn(record, decision)
 
 
 def register_decision_listener(fn: Callable[..., None]) -> None:
