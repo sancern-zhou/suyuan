@@ -4,7 +4,7 @@
 
 ## 唯一数据口径
 
-- 问题明细只使用本轮 `ops_audit_run_rules` 返回的 `report_input_path` 指向的条目。
+- 问题明细只使用本轮 `ops_audit_run_rules` 返回的 `report_context_path` 指向的 `items` 条目（与 `report_input.items` 同源，后端已筛选合并）。
 - `report_ready=false`（存在 `pending_review_items` 或 `pending_semantic_reviews`）时不得生成正式报告，先交付待核验清单。
 - 被排除项不得出现在正式报告中。
 - 不得使用语义候选、语义任务、抽样结果、旧报告或历史输出补充问题。
@@ -40,10 +40,10 @@
 
 ### 多点校准曲线原图章节
 
-- 数据只取 `report_input.curve_attachments`，不自行扫描附件目录、不重建清单。
+- 数据只取报告上下文（`report_context_path` 文件）里的 `curve_attachments`，不自行扫描附件目录、不重建清单，也不要为取清单整读 `report_input.json`。
 - 按 `operation_unit` 分组，每张图单独一行，写明站点、工单号、表单和污染物，并用 `assets/charts/` 相对路径嵌入图片。
 - 每图注明表单校准参考日期（reference_dates，缺失写“未提供”），提示人工核对五个梯度、站点名称和水印日期。未执行 OCR 或无法辨认时不得宣称日期正常。
-- 在审核范围中单列归档失败数（summary.curve_attachment_failed_count），即使全部失败也要说明。仅 status=success 的图片进入附图章节。超过 60 张时分批读取完整清单，不能只取首批。
+- 在审核范围中单列归档失败数（summary.curve_attachment_failed_count），即使全部失败也要说明。仅 status=success 的图片进入附图章节。上下文已含全部成功归档图片，不要分批整读 `report_input.json` 补清单。
 - 生成报告包前逐项核对工单号、表单、污染物和 local_path 与图注及资产的对应关系。共用原图可以复用资产，不可省略表单关联。确认附图引用数等于 summary.curve_attachment_count，排查重引、漏引和路径冲突；无法核齐时停止正式交付并说明缺口。
 - 本节只附原图，供用户人工判断曲线梯度；不得写曲线识别结论、梯度判断或“疑似不一致”等自动结论。
 - 没有曲线原图时整章不出现。
@@ -52,7 +52,7 @@
 
 - 必须按 `operation_unit` 运维单位分组，每个单位单独列表。
 - `operation_unit` 缺失时归入“未关联运维单位”。
-- 每个 `report_input.items` 条目单独占一行。代码已将同一工单、同一表单记录、同一异常参数的异常事实和说明问题合并；不得把 `components` 再拆成多行。不同异常参数仍分别列出。
+- 每个报告上下文 `items` 条目单独占一行。代码已将同一工单、同一表单记录、同一异常参数的异常事实和说明问题合并；不得把 `components` 再拆成多行。不同异常参数仍分别列出。
 - `summary.report_issue_count` 是合并后的问题数量；`retained_count` 等复核计数是规则命中项数量，不能称为独立问题数量。
 - 必须完整列出所有保留问题，不按固定条数截断，不询问是否继续，不使用“另有 N 条略”“待补查”“需通过工具补全”等占位表达。
 

@@ -19,6 +19,11 @@ from app.services.ops_audit.remote_fetch import guarded_get
 
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".gif", ".webp", ".heic"}
 
+# Windows 不带 \\?\ 前缀的路径：建目录约 248 字符失败（WinError 206），写文件约
+# 259 字符失败，各留余量取 240/255。
+_MAX_DIR_PATH = 240
+_MAX_FILE_PATH = 255
+
 
 def archive_visual_evidence(audit: dict[str, Any], output_dir: Path) -> dict[str, Any]:
     """Archive all image sources linked to visual findings and enrich evidence."""
@@ -170,10 +175,24 @@ def _archive_one(
         return {"source": source, "filename": filename, "status": "failed", "error": "非支持的图片格式"}
     if source in persisted_by_source:
         return dict(persisted_by_source[source])
-    target_dir = evidence_root / _safe_component(working_order_code) / _safe_component(rule_id)
     safe_filename = _safe_filename(filename)
     digest = hashlib.sha256(source.encode("utf-8")).hexdigest()[:10]
-    target = target_dir / f"{Path(safe_filename).stem}_{digest}{Path(safe_filename).suffix.lower()}"
+    stem = Path(safe_filename).stem
+    suffix = Path(safe_filename).suffix.lower()
+    target_dir = evidence_root / _safe_component(working_order_code) / _safe_component(rule_id)
+    target = target_dir / f"{stem}_{digest}{suffix}"
+    if len(str(target_dir)) > _MAX_DIR_PATH:
+        # Windows 非前缀路径建目录上限约 248 字符、写文件约 259 字符：registry
+        # 执行目录 + 工单号 + 完整规则 ID 会超限（2026-12-28 实测 WinError 206）。
+        # 超限时规则段改用摘要短码、文件主名按剩余预算截断；manifest 与返回值
+        # 仍保留完整 rule_id/source。
+        target_dir = evidence_root / _safe_component(working_order_code) / (
+            hashlib.sha256(rule_id.encode("utf-8")).hexdigest()[:12]
+        )
+        stem_budget = max(
+            4, _MAX_FILE_PATH - len(str(target_dir)) - 1 - 11 - len(suffix)
+        )
+        target = target_dir / f"{stem[:stem_budget]}_{digest}{suffix}"
     try:
         source_type, resolved_source = _resolve_source(source)
         target_dir.mkdir(parents=True, exist_ok=True)

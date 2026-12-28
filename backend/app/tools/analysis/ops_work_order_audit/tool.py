@@ -578,8 +578,10 @@ class OpsAuditRunRulesTool(LLMTool):
                     "基于已抽取数据集按开关执行非视觉规则和图片视觉审核，并生成 final_issue_list 供报告消费。"
                     "组织审核报告前先 view_skill: ops_work_order_audit。"
                     "返回值里的 artifact_readability 说明每个 *_path 的用途："
-                    "只有 report_input_path 可直接读取消费，其余均为工具内部中间产物（体量大、未筛选），"
-                    "禁止 read_file/execute_python 分页读取；需要核查命中原因时用 ops_audit_inspect。"
+                    "报告数据一律读返回的 report_context_path（精简上下文，含报告问题 items、"
+                    "待人工核验与多点曲线原图完整清单）；report_input_path 与其余 *_path 均为"
+                    "工具内部产物（体量大、未筛选），禁止 read_file/execute_python 分页整读，"
+                    "需要核查命中原因时用 ops_audit_inspect 定向取样。"
                 ),
                 "parameters": {
                     "type": "object",

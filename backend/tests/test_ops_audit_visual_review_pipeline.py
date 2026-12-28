@@ -590,6 +590,12 @@ def test_engine_collects_call_stats_from_worker_threads(monkeypatch, tmp_path):
     assert audit["records"][0]["issues"] == []
     assert len(audit["curve_attachments"]) == 1
     assert audit["curve_attachments"][0]["status"] == "success"
+    # 曲线清单随报告输入进入会话上下文，只保留报告章节实际消费的字段
+    assert set(audit["curve_attachments"][0]) == {
+        "working_order_code", "station_name", "operation_unit", "rf_form_name",
+        "pollutant_type", "reference_dates", "watermark_date", "watermark_status",
+        "filename", "source", "status", "local_path", "error",
+    }
 
 
 def test_engine_without_visual_tasks_reports_no_tasks(monkeypatch, tmp_path):

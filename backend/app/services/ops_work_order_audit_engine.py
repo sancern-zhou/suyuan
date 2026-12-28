@@ -1596,15 +1596,14 @@ def _collect_curve_attachments(
         meta = station_meta_by_id.get(str(order.get("STATIONID") or ""), {})
         table = str(task.get("table") or "")
         for item in task.get("curve_evidence") or []:
+            # 只保留报告章节、报告上下文与失败计数实际消费的字段；曲线清单会随
+            # 报告输入进入会话上下文，无关字段挤占模型预算（2026-12-28 常规站
+            # 视觉审核报告阶段上下文超限）。
             attachments.append(
                 {
                     "working_order_code": code,
-                    "station_id": order.get("STATIONID"),
                     "station_name": record.get("station_name") or meta.get("station_name"),
                     "operation_unit": record.get("operation_unit") or meta.get("operation_unit"),
-                    "order_type": record.get("order_type"),
-                    "maintenance_type": record.get("maintenance_type"),
-                    "rf_table": table,
                     "rf_form_name": rf_form_display_name(table),
                     "pollutant_type": task.get("pollutant"),
                     "reference_dates": task.get("reference_dates") or [],
@@ -1613,8 +1612,6 @@ def _collect_curve_attachments(
                         item.get("watermark_status") or task.get("watermark_status")
                         if item.get("status") == "success" else "archive_failed"
                     ),
-                    "concentration_unit": task.get("unit"),
-                    "form_concentrations": task.get("form_concentrations") or [],
                     "filename": item.get("filename"),
                     "source": item.get("source"),
                     "status": item.get("status"),

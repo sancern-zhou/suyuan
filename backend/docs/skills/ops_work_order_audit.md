@@ -64,9 +64,9 @@ description: 审核运维工单并生成可追溯的最终问题清单或正式�
 3. `report_input.items[].display_evidence` 是所有规则统一的报告证据接口；问题描述只从该字段取值，不要解析或复制 `evidence_facts`。其中"实际值/表单值/附件值"必须逐字引用，禁止改写、推断或归一化——字段实际填了内容（如"正常"）就不得表述为"未填写/空白"；只有证据本身标注缺失时才能说未填写（2026-11 运维反馈：把实填"正常"错述为"空白"）。
 4. 报告输入已经由后端完成筛选和分组。优先读取 `ops_audit_run_rules` 返回的 `report_context_path`；它是已注册的精简报告上下文。禁止调用 `execute_python`、`read_file`、`list_directory` 重建、筛选或复制报告输入，也不要创建 `report_input_filtered` 等中间文件。
    - 为什么：`dataset_path`、`audit_result_path`、`semantic_*_path`、`final_issue_list_path` 都是工具内部流转的中间产物，体量可达数万行（数据集动辄 10MB / 20 万行以上），且未做报告口径筛选。`read_file` 只能分页读取，逐页翻这类文件会耗尽迭代预算却永远读不完，直接导致任务无法形成终态；即便读全了，原始明细也不是报告该用的口径。
-   - 怎么做：`ops_audit_run_rules` 返回的 `artifact_readability` 逐个说明了这些路径的用途，只有 `report_input_path` 可直接读取消费。需要核查某条问题为什么命中、某单表单原始值，用 `ops_audit_inspect`（按 mode/工单号/规则 ID 定向取样），而不是读原文件。
+   - 怎么做：`ops_audit_run_rules` 返回的 `report_context_path` 是报告唯一数据源（精简上下文，含报告问题 `items`、待人工核验和多点曲线原图完整清单）。`report_input_path` 与其余 `*_path` 都是工具内部产物，只用于排障时用 `ops_audit_inspect`（按 mode/工单号/规则 ID 定向取样）核查，禁止 `read_file`/`execute_python` 分页整读。
 5. 完整读取 [审核报告输出规范](backend/docs/skills/ops_work_order_audit/references/report-format.md)，严格按其中结构和字段约束组织报告。
-6. `report_input.curve_attachments` 是本轮多点校准曲线原图清单；有内容时按规范追加“多点校准曲线原图（供人工确认）”章节，把这些图片的本地路径作为 `assets` 传给 `create_report_package`，正文用 `assets/charts/` 相对路径引用，不写任何曲线梯度结论。
+6. 本轮多点校准曲线原图清单取 `report_context_path` 文件里的 `curve_attachments`（与 report_input 同源，已含全部成功归档图片与水印核验状态）；有内容时按规范追加“多点校准曲线原图（供人工确认）”章节，把这些图片的本地路径作为 `assets` 传给 `create_report_package`，正文用 `assets/charts/` 相对路径引用，不写任何曲线梯度结论。不要为取曲线清单去读 `report_input.json` 或 `final_issue_list.json`。
 7. 只调用一次 `create_report_package` 生成报告包、渲染 HTML/Word 并完成验收；有渲染或资源错误时修复后重新调用。
 
 报告阶段不得重新发现问题。除结果文件缺失或用户明确要求补查外，不再调用审核分析工具或 SQL。
