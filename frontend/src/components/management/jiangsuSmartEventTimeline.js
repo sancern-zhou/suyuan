@@ -214,6 +214,8 @@ export function buildSmartEventNodes({ event, review, evidencePackage } = {}) {
       outcome,
       tone: outcome,
       core: outcome === 'fail',
+      // 质控任务标识：点「查看质控详情」时按它现查执行步骤、日志与曲线（接口只认证据里出现过的任务）
+      taskId: String(row.rId ?? '').trim(),
     })
   })
 

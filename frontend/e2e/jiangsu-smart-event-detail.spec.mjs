@@ -98,9 +98,10 @@ const itemOf = overrides => ({
 // 1×1 透明 PNG：视频抓拍与关联故障单附件的接口替身共用
 const PNG_PIXEL = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/lD2w0QAAAABJRU5ErkJggg==', 'base64')
 
-async function mountDetail(page, { event = baseEvent, review = reviewOf, item = itemOf() } = {}) {
+async function mountDetail(page, { event = baseEvent, review = reviewOf, item = itemOf(), qcTask = null, qcStatus = 200 } = {}) {
   const details = []
   const attachments = []
+  const qcTasks = []
   await page.route('**/api/**', route => {
     const pathname = new URL(route.request().url()).pathname
     if (pathname.includes('/src/api/')) return route.continue()
@@ -109,6 +110,11 @@ async function mountDetail(page, { event = baseEvent, review = reviewOf, item = 
     if (/\/app-fault-orders\/[^/]+\/attachments\/\d+$/.test(pathname)) {
       attachments.push(pathname)
       return route.fulfill({ contentType: 'image/png', body: PNG_PIXEL })
+    }
+    // 质控详情：点开才按任务标识现查，用例按需给回包（不给则空对象）
+    if (/\/qc-tasks\/[^/]+$/.test(pathname)) {
+      qcTasks.push(pathname)
+      return route.fulfill({ status: qcStatus, json: qcTask || {} })
     }
     if (!pathname.endsWith('/workbench')) return route.fulfill({ json: {} })
     details.push(pathname)
@@ -126,7 +132,7 @@ async function mountDetail(page, { event = baseEvent, review = reviewOf, item = 
       + `<script type="module" src="/e2e/jiangsuSmartEventHarness.js"></script>`,
   }))
   await page.goto('/__smart_event_detail__')
-  return { details, attachments }
+  return { details, attachments, qcTasks }
 }
 
 test('详情两栏：左栏事件档案、右栏事件带与目标污染物曲线', async ({ page }, testInfo) => {
@@ -242,6 +248,83 @@ test('同类告警折叠：浮窗内同类型告警默认收起，展开后逐�
   await expect(evidence.locator('.sev-popup-event').filter({ hasText: '异常开始' }).locator('.sev-popup-ai'))
     .toContainText('采样流量同步偏低')
   await expect(evidence.locator('details.sev-clue-group')).toHaveCount(0)
+})
+
+// 质控不合格节点固定后可点开质控详情：与工单审核工作台同一面板（执行步骤、结果项、曲线、日志），
+// 点开才按任务标识现查；本地详情按日同步，还没同步到的任务只给任务概要并说明原因，读不到时给错误说明
+test('质控详情：固定质控节点后点开现查，弹窗复用质控详情面板；未同步只给概要并说明', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const errors = []
+  page.on('pageerror', error => errors.push(error.message))
+  const qcRow = {
+    rId: 'qc-0001', rStart: '2026-12-04T07:00:00', createTime: '2026-12-04 07:00:00', qcType: '跨度检查', poll: 'PM2.5',
+    stationName: '靖江监测站', qcResult: '不合格，相对误差超控制限', tStatusStr: '执行完成', rValue: '335.9', inac: '-0.16',
+  }
+  const event = {
+    ...baseEvent,
+    evidence_package: { ...baseEvent.evidence_package, sources: { ...baseEvent.evidence_package.sources,
+      qc_history: { status: 'success', data: [qcRow] } } },
+  }
+  const qcDetail = {
+    task: { r_id: 'qc-0001', station_name: '靖江监测站', station_code: '3093A', poll: 'PM2.5', qc_type: '跨度检查', task_type_name: '跨度检查',
+      qc_result: '不合格，相对误差超控制限', task_status_label: '结束', relevant_value: 335.9, inaccuracy: -0.16,
+      start_time: '2026-12-04 07:00:00', end_time: '2026-12-04 07:31:58' },
+    steps: [{ name: '采样', status: 2, actions: [{ name: '流量检查', value: '2.1', status: 2 }] }],
+    result_values: [{ name: '斜率', value: '1.02' }], data_values: [],
+    run_logs: [{ record_time: '2026-12-04 07:05:00', target: '流量', message: '开始检查' }],
+    curve: [{ time_point: '2026-12-04 07:01:00', value: 1.2, unit: 'ppb', is_qcing: true }],
+  }
+  const { qcTasks } = await mountDetail(page, { event, qcTask: { status: 'success', message: null, detail: qcDetail } })
+  const timeline = page.getByRole('region', { name: '事件脉络', exact: true })
+  // 07:00 的质控不合格离 08:31 的数采告警够远，自己成一个标记；悬停与固定都不请求详情
+  const qcMarker = timeline.locator('.sev-event-track > .sev-event[data-kind="qc-fail"]')
+  await expect(qcMarker).toHaveCount(1)
+  await qcMarker.click()
+  const evidence = timeline.getByRole('dialog', { name: '时序证据' })
+  await expect(evidence).toContainText('不合格，相对误差超控制限')
+  expect(qcTasks).toEqual([])
+
+  await evidence.getByRole('button', { name: '查看质控详情' }).click()
+  const dialog = page.getByRole('dialog', { name: '质控详情' })
+  await expect(dialog).toBeVisible()
+  await expect(dialog).toContainText('靖江监测站')
+  await expect(dialog.locator('.step-card')).toHaveCount(1)
+  await expect(dialog).toContainText('流量检查')
+  await expect(dialog).toContainText('斜率')
+  await expect(dialog).toContainText('开始检查')
+  await expect(dialog.locator('.sev-detail-note')).toHaveCount(0)
+  expect(qcTasks).toEqual([expect.stringMatching(/\/smart-events\/EVT-2\/qc-tasks\/qc-0001$/)])
+  await page.screenshot({ path: testInfo.outputPath('qc-detail-dialog.png') })
+  await page.keyboard.press('Escape')
+  await expect(dialog).toBeHidden()
+  // Esc 关掉弹窗后回到时序证据，再按一次才关它
+  await expect(evidence).toBeVisible()
+
+  // 本地详情还没同步到：只有任务概要（没有步骤与曲线），顶部说明缺的是哪一部分
+  const { qcTasks: pendingRequests } = await mountDetail(page, { event, qcTask: {
+    status: 'pending_sync', message: '质控执行详情（步骤、日志、曲线）本地每天同步一次，这条任务还没同步到，稍后再查。',
+    detail: { ...qcDetail, steps: [], result_values: [], run_logs: [], curve: [] },
+  } })
+  await timeline.locator('.sev-event-track > .sev-event[data-kind="qc-fail"]').click()
+  await evidence.getByRole('button', { name: '查看质控详情' }).click()
+  await expect(dialog).toBeVisible()
+  await expect(dialog.locator('.sev-detail-note')).toHaveText('质控执行详情（步骤、日志、曲线）本地每天同步一次，这条任务还没同步到，稍后再查。')
+  await expect(dialog).toContainText('不合格，相对误差超控制限')
+  await expect(dialog.locator('.step-card')).toHaveCount(0)
+  expect(pendingRequests).toEqual([expect.stringMatching(/\/qc-tasks\/qc-0001$/)])
+  await page.screenshot({ path: testInfo.outputPath('qc-detail-pending.png') })
+
+  // 读不到（如 503）：弹窗给错误说明，不渲染面板
+  const { qcTasks: failedRequests } = await mountDetail(page, { event, qcStatus: 503, qcTask: {
+    detail: { code: 'qc_detail_unavailable', message: '质控详情暂时无法读取，请稍后重试。' },
+  } })
+  await timeline.locator('.sev-event-track > .sev-event[data-kind="qc-fail"]').click()
+  await evidence.getByRole('button', { name: '查看质控详情' }).click()
+  await expect(dialog).toBeVisible()
+  await expect(dialog.locator('.sev-detail-empty')).toHaveText('质控详情暂时无法读取，请稍后重试。')
+  await expect(dialog.locator('.qc-task-detail')).toHaveCount(0)
+  expect(failedRequests).toEqual([expect.stringMatching(/\/qc-tasks\/qc-0001$/)])
+  expect(errors).toEqual([])
 })
 
 // 事件带上挨近的节点并成一簇：关键节点摊开成各自的标记、上下错行（线索更早也不抢领头），内容再各挂一个

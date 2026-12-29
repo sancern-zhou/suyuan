@@ -723,3 +723,14 @@ test('hourly tracks keep the target rows even without data and pair the comparis
   assert.deepEqual(all.main.map(track => track.code), ['PM10', 'PM2.5', 'SO2'])
   assert.deepEqual(all.rest, [])
 })
+
+test('质控节点带任务标识：点「查看质控详情」时按 rId 现查；没有 rId 的行标识为空、不出入口', () => {
+  const evidencePackage = { sources: { qc_history: { data: [
+    { rId: ' qc-0001 ', qcType: '跨度检查', qcResult: '不合格，相对误差超控制限', createTime: '2026-12-07 10:00:00' },
+    { qcType: '流量检查', qcResult: '不合格', createTime: '2026-12-07 11:00:00' },
+  ] } } }
+  const [withTask, withoutTask] = buildSmartEventNodes({ event: baseEvent(), evidencePackage }).filter(node => node.kind === 'qc')
+  assert.equal(withTask.taskId, 'qc-0001')
+  assert.equal(withTask.outcome, 'fail')
+  assert.equal(withoutTask.taskId, '')
+})

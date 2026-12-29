@@ -1,3 +1,4 @@
+import asyncio
 import json
 from pathlib import Path
 
@@ -14,6 +15,15 @@ def test_smart_event_router_is_registered():
         spec.module == "app.api.jiangsu_smart_event_routes"
         for spec in project_router_specs("jiangsu-ops")
     )
+
+
+def test_smart_event_router_exposes_on_demand_qc_task_detail_route():
+    from app.api.jiangsu_smart_event_routes import router
+
+    paths = {(route.path, tuple(sorted(route.methods or []))) for route in router.routes}
+    # 质控详情按需现查，只读；建包接口（POST /{event_id}/qc-tasks）不存在
+    assert ("/api/jiangsu/smart-events/{event_id}/qc-tasks/{r_id}", ("GET",)) in paths
+    assert ("/api/jiangsu/smart-events/{event_id}/qc-tasks/{r_id}", ("POST",)) not in paths
 
 
 def test_video_image_helpers_pick_rows_from_evidence_package_and_legacy():
@@ -209,6 +219,128 @@ async def test_app_fault_order_attachment_route_serves_only_linked_order_files(m
     with pytest.raises(HTTPException) as missing:
         await routes.get_smart_event_app_fault_order_attachment("e404", "FA1", 0, user=None)
     assert missing.value.status_code == 404
+
+
+QC_ROW = {
+    "rId": "qc-0001", "rStart": "2026-12-04T07:00:00", "rStartStr": "2026-12-04 07:00:00", "endTimeStr": "2026-12-04 07:31:58",
+    "stationCode": "3093A", "stationName": "甲站", "uniqueCode": "U3093A", "poll": "PM2.5", "qcType": "跨度检查",
+    "qcResult": "不合格，相对误差超控制限", "tStatus": 0, "tStatusStr": "执行完成", "rValue": "335.90", "inac": "-0.160000",
+}
+QC_EVENT = {"event_id": "e1", "evidence_package": {"sources": {"qc_history": {"status": "success", "data": [QC_ROW, "坏行", {"rId": "qc-0002"}]}}}}
+
+
+def _qc_service(event):
+    class FakeService:
+        async def get_event(self, event_id, **query):
+            assert event_id == "e1"
+            return dict(event) if event is not None else None
+
+    return FakeService
+
+
+async def test_qc_task_detail_route_reads_local_bundle_for_tasks_in_event_evidence(monkeypatch):
+    """质控详情按需现查：只认事件证据里出现过的任务，r_start 取证据行；详情结构与对话侧 qc_task_detail 同构。"""
+    from app.api import jiangsu_smart_event_routes as routes
+    from app.tools.jiangsu import fault_diagnosis as fd
+
+    calls = []
+
+    async def bundle(r_id, r_start):
+        calls.append((r_id, r_start))
+        return (
+            {"rId": r_id, "stationCode": "3093A", "stationName": "甲站", "uniqueCode": "U3093A", "poll": "PM2.5", "qcType": "跨度检查"},
+            {"HistoryDetail": {"TaskStatus": 0, "QCResult": "不合格，相对误差超控制限", "RelevantValue": 335.9, "Inaccuracy": -0.16,
+                               "TaskTypeName": "跨度检查"},
+             "Steps": [{"StepName": "采样", "Status": 2, "Actions": [{"ActionName": "流量检查", "ActionParameter": "2.1", "Status": 2}]}],
+             "ResultValues": [{"DataName": "斜率", "DataValue": "1.02"}],
+             "StrStartTime": "2026-12-04 07:00:00", "StrEndTime": "2026-12-04 07:31:58", "ZeroAirFlow": "3000 SCCM"},
+            [{"recordTime": "2026-12-04 07:05:00", "target": "流量", "message": "开始检查", "strEvent": "", "userName": "sys"}],
+            [{"dataValue": "1.2", "timePoint": "2026-12-04 07:01:00", "unit": "ppb", "isQCing": True}],
+        )
+
+    monkeypatch.setattr(routes, "JiangsuSmartEventService", _qc_service(QC_EVENT))
+    monkeypatch.setattr(fd, "_load_qc_task_bundle", bundle)
+    response = await routes.get_smart_event_qc_task_detail("e1", " qc-0001 ", user=None)
+    payload = json.loads(response.body)
+    assert calls == [("qc-0001", "2026-12-04T07:00:00")]
+    assert payload["status"] == "success" and payload["message"] is None
+    task = payload["detail"]["task"]
+    assert (task["r_id"], task["station_name"], task["qc_type"], task["poll"]) == ("qc-0001", "甲站", "跨度检查", "PM2.5")
+    assert task["qc_result"] == "不合格，相对误差超控制限" and task["task_status_label"] == "结束"
+    assert task["relevant_value"] == 335.9 and task["inaccuracy"] == -0.16
+    assert payload["detail"]["steps"] == [{"name": "采样", "status": 2.0, "actions": [{"name": "流量检查", "value": "2.1", "status": 2.0}]}]
+    assert payload["detail"]["result_values"] == [{"name": "斜率", "value": "1.02"}]
+    assert payload["detail"]["run_logs"][0]["record_time"] == "2026-12-04 07:05:00"
+    assert payload["detail"]["curve"] == [{"time_point": "2026-12-04 07:01:00", "value": 1.2, "unit": "ppb", "is_qcing": True, "flag": None}]
+
+
+async def test_qc_task_detail_route_degrades_to_summary_until_local_tables_sync(monkeypatch):
+    """本地状态表按日同步：任务还没同步到时不报错，回 pending_sync 与证据行里已有的任务概要。"""
+    from app.api import jiangsu_smart_event_routes as routes
+    from app.tools.jiangsu import fault_diagnosis as fd
+
+    async def missing(r_id, r_start):
+        raise ValueError(f"本地同步表未找到该质控任务状态(rid={r_id})")
+
+    monkeypatch.setattr(routes, "JiangsuSmartEventService", _qc_service(QC_EVENT))
+    monkeypatch.setattr(fd, "_load_qc_task_bundle", missing)
+    response = await routes.get_smart_event_qc_task_detail("e1", "qc-0001", user=None)
+    payload = json.loads(response.body)
+    assert payload["status"] == "pending_sync" and "还没同步到" in payload["message"]
+    task = payload["detail"]["task"]
+    assert (task["station_name"], task["qc_type"], task["qc_result"]) == ("甲站", "跨度检查", "不合格，相对误差超控制限")
+    assert task["task_status_label"] == "执行完成" and task["relevant_value"] == 335.9 and task["inaccuracy"] == -0.16
+    assert (task["start_time"], task["end_time"]) == ("2026-12-04 07:00:00", "2026-12-04 07:31:58")
+    assert (payload["detail"]["steps"], payload["detail"]["curve"], payload["detail"]["run_logs"]) == ([], [], [])
+
+
+async def test_qc_task_detail_route_only_serves_tasks_listed_in_the_event(monkeypatch):
+    from app.api import jiangsu_smart_event_routes as routes
+    from app.tools.jiangsu import fault_diagnosis as fd
+
+    async def unexpected(r_id, r_start):
+        raise AssertionError("不在事件证据里的任务不应查库")
+
+    monkeypatch.setattr(fd, "_load_qc_task_bundle", unexpected)
+    monkeypatch.setattr(routes, "JiangsuSmartEventService", _qc_service(QC_EVENT))
+    for r_id in ("qc-9", "", "   ", "x" * 65):
+        with pytest.raises(HTTPException) as rejected:
+            await routes.get_smart_event_qc_task_detail("e1", r_id, user=None)
+        assert rejected.value.status_code == 404
+        assert rejected.value.detail == {"code": "qc_task_not_in_event", "message": "该质控任务不在本事件的证据里"}
+    monkeypatch.setattr(routes, "JiangsuSmartEventService", _qc_service(None))
+    with pytest.raises(HTTPException) as missing_event:
+        await routes.get_smart_event_qc_task_detail("e1", "qc-0001", user=None)
+    assert missing_event.value.status_code == 404
+    assert missing_event.value.detail["code"] == "smart_event_not_found"
+    # 证据包缺质控来源或整包缺失：同样视为任务不在事件里
+    assert routes._qc_history_row({"evidence_package": {"sources": {}}}, "qc-0001") is None
+    assert routes._qc_history_row({"evidence_package": None}, "qc-0001") is None
+
+
+async def test_qc_task_detail_route_maps_storage_failures_to_503(monkeypatch):
+    """库连不上、超时、库未配置都不是「还没同步」：按暂时不可用回 503，不能让一次点击变成 500 或误导成等待同步。"""
+    from app.api import jiangsu_smart_event_routes as routes
+    from app.tools.jiangsu import fault_diagnosis as fd
+
+    monkeypatch.setattr(routes, "JiangsuSmartEventService", _qc_service(QC_EVENT))
+
+    async def broken(r_id, r_start):
+        raise ConnectionError("ods down")
+
+    async def unconfigured(r_id, r_start):
+        raise ValueError("DATABASE_URL 未配置, 无法查询本地同步表")
+
+    async def stalled(r_id, r_start):
+        await asyncio.sleep(5)
+
+    for fake in (broken, unconfigured, stalled):
+        monkeypatch.setattr(routes, "QC_DETAIL_TIMEOUT", 0.05)
+        monkeypatch.setattr(fd, "_load_qc_task_bundle", fake)
+        with pytest.raises(HTTPException) as unavailable:
+            await routes.get_smart_event_qc_task_detail("e1", "qc-0001", user=None)
+        assert unavailable.value.status_code == 503
+        assert unavailable.value.detail == {"code": "qc_detail_unavailable", "message": "质控详情暂时无法读取，请稍后重试。"}
 
 
 def test_smart_event_router_exposes_human_closure_routes():

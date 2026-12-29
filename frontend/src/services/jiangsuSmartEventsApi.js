@@ -44,6 +44,12 @@ export async function fetchJiangsuSmartEventAppFaultOrderAttachmentUrl(eventId, 
   return URL.createObjectURL(await response.blob())
 }
 
+// 时间线质控节点的「查看质控详情」：按需读该任务的执行步骤、结果项、日志与曲线（只认事件证据里出现过的任务）。
+// status 为 pending_sync 时 detail 只有任务概要（本地详情按日同步，当天的新任务可能还没到），message 说明原因
+export async function getJiangsuSmartEventQcTaskDetail(eventId, rId) {
+  return parse(await authFetch(`${BASE}/${encodeURIComponent(eventId)}/qc-tasks/${encodeURIComponent(rId)}`))
+}
+
 export async function getJiangsuSmartEvent(eventId, params = {}) {
   return parse(await authFetch(`${BASE}/${encodeURIComponent(eventId)}${queryString(params)}`))
 }

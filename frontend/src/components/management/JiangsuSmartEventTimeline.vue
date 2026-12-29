@@ -264,6 +264,8 @@
             <p v-if="narrative.byNode[item.node.id]" class="sev-popup-ai" :class="{ 'is-full': pinned }">
               <span class="sev-ai-tag">AI 解读</span>{{ pinned ? narrative.byNode[item.node.id].text : narrativeBrief(item.node.id) }}
             </p>
+            <!-- 质控记录：固定后可点开质控详情（执行步骤、结果项、曲线、日志），与工单审核工作台同一面板 -->
+            <button v-if="pinned && item.node.kind === 'qc' && item.node.taskId" type="button" class="sev-text-button" aria-haspopup="dialog" @click="openQc(item.node, $event)">查看质控详情</button>
           </div>
         </template>
         <small v-if="!pinned && current.nodes.length > popupEvents.length" class="sev-popup-hint">另有 {{ current.nodes.length - popupEvents.length }} 条事件，点击查看</small>
@@ -282,6 +284,42 @@
       <button type="button" class="sev-image-close" aria-label="关闭图片预览" @click="previewImageUrl = ''">×</button>
       <img :src="previewImageUrl" alt="安防告警抓拍图片放大预览" />
     </div>
+    <!-- 质控详情留在当前工作台：与工单审核同款的大弹窗（执行步骤、结果项、曲线、日志），点开才现查 -->
+    <Teleport to="body">
+      <div
+        v-if="qcDialog"
+        class="sev-detail-overlay"
+        @click.self="closeQc()"
+        @keydown.esc.stop.prevent="closeQc()"
+        @keydown.tab="trapQcFocus"
+      >
+        <section
+          ref="qcRoot"
+          class="sev-detail-dialog"
+          role="dialog"
+          aria-modal="true"
+          :aria-labelledby="qcTitleId"
+          tabindex="-1"
+        >
+          <header class="sev-detail-heading">
+            <div>
+              <strong :id="qcTitleId">{{ qcDialog.title }}</strong>
+              <small v-if="qcDialog.subtitle">{{ qcDialog.subtitle }}</small>
+            </div>
+            <button ref="qcClose" type="button" class="sev-close" aria-label="关闭质控详情" @click="closeQc()">×</button>
+          </header>
+          <div class="sev-detail-body">
+            <p v-if="qcDialog.status === 'loading'" class="sev-detail-empty" role="status">正在读取质控详情…</p>
+            <template v-else-if="qcDialog.detail">
+              <!-- 本地详情按日同步，当天的新任务只拿得到任务概要：照常渲染，说明缺的是哪一部分 -->
+              <p v-if="qcDialog.status === 'pending'" class="sev-detail-note" role="status">{{ qcDialog.message }}</p>
+              <QcTaskDetailPanel :data="{ data: { qc_task_detail: qcDialog.detail } }" />
+            </template>
+            <p v-else class="sev-detail-empty" role="status">{{ qcDialog.message || '暂无可展示的质控详情。' }}</p>
+          </div>
+        </section>
+      </div>
+    </Teleport>
   </section>
 </template>
 
@@ -296,6 +334,8 @@ import { jiangsuOpinionGroups } from './jiangsuJudgmentPresentation.js'
 import { TimelineNodeIcon as NodeIcon } from './jiangsuTimelineNodeIcon.js'
 import { faultWeatherTracks, layoutCallouts, MARKER_ROW } from './jiangsuFaultReviewTimeline.js'
 import { fmtClock, fmtDayClock, fmtDuration, fmtSpanFull, toTime } from './jiangsuWorkOrderTimeline.js'
+import { getJiangsuSmartEventQcTaskDetail } from '@/services/jiangsuSmartEventsApi.js'
+import QcTaskDetailPanel from '../visualization/QcTaskDetailPanel.vue'
 import {
   buildSmartEventNodes,
   foldPopupNodes,
@@ -657,6 +697,72 @@ function closeEvidence(restoreFocus = false) {
     suppressFocus = false
   }
 }
+// 质控详情弹窗：点开才现查（接口只认事件证据里出现过的任务）；换事件或关闭后晚到的响应一律丢弃
+const qcDialog = ref(null)
+const qcRoot = ref(null)
+const qcClose = ref(null)
+const qcTitleId = `sev-qc-${useId()}`
+let qcTrigger = null
+let qcBodyOverflow = ''
+let qcGeneration = 0
+async function openQc(node, event) {
+  const eventId = props.event?.event_id
+  if (!node?.taskId || !eventId) return
+  const generation = ++qcGeneration
+  qcTrigger = event?.currentTarget || document.activeElement
+  if (!qcDialog.value) qcBodyOverflow = document.body.style.overflow
+  qcDialog.value = {
+    title: '质控详情',
+    subtitle: [node.title, fmtDayClock(node.at), node.resultText].filter(Boolean).join(' · '),
+    status: 'loading', detail: null, message: '',
+  }
+  document.body.style.overflow = 'hidden'
+  nextTick(() => qcClose.value?.focus({ preventScroll: true }))
+  try {
+    const payload = await getJiangsuSmartEventQcTaskDetail(eventId, node.taskId)
+    if (generation !== qcGeneration) return
+    const detail = payload?.detail || null
+    qcDialog.value = {
+      ...qcDialog.value,
+      status: !detail ? 'failed' : payload?.status === 'pending_sync' ? 'pending' : 'success',
+      detail,
+      message: payload?.message || (!detail ? '暂无可展示的质控详情。' : ''),
+    }
+  } catch (error) {
+    if (generation !== qcGeneration) return
+    qcDialog.value = { ...qcDialog.value, status: 'failed', detail: null, message: error?.message || '质控详情读取失败，请稍后重试。' }
+  }
+}
+function closeQc() {
+  if (!qcDialog.value) return
+  qcGeneration += 1
+  const lastTrigger = qcTrigger
+  qcTrigger = null
+  qcDialog.value = null
+  document.body.style.overflow = qcBodyOverflow
+  nextTick(() => lastTrigger?.isConnected && lastTrigger.focus({ preventScroll: true }))
+}
+function trapQcFocus(event) {
+  const root = qcRoot.value
+  if (!root) return
+  const focusable = [...root.querySelectorAll('button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')]
+    .filter(element => element.getClientRects().length > 0)
+  if (!focusable.length) {
+    event.preventDefault()
+    root.focus()
+    return
+  }
+  const first = focusable[0]
+  const last = focusable[focusable.length - 1]
+  const active = document.activeElement
+  if (event.shiftKey && (active === first || !root.contains(active))) {
+    event.preventDefault()
+    last.focus()
+  } else if (!event.shiftKey && (active === last || !root.contains(active))) {
+    event.preventDefault()
+    first.focus()
+  }
+}
 // 容器相对弹窗定位原点（外壳）的位置：弹窗跟着点开的容器开在旁边
 function shellBox(el) {
   if (!el?.getBoundingClientRect || !shell.value) return null
@@ -765,6 +871,7 @@ watch([showPeers, showRest, weatherChoice, showEvents, zoomChoice], clearPreview
 watch([range, window], clearPreview)
 watch(() => props.event?.event_id, () => {
   closeEvidence()
+  closeQc()
   clearVideoImages()
   previewImageUrl.value = ''
   hiddenNodeKinds.value = new Set()
@@ -775,6 +882,7 @@ onBeforeUnmount(() => {
   observer?.disconnect()
   cancelClose()
   clearVideoImages()
+  if (qcDialog.value) document.body.style.overflow = qcBodyOverflow
 })
 </script>
 
@@ -994,6 +1102,54 @@ button.is-marked { outline: 3px solid #d97706; outline-offset: 2px; }
 .sev-image-preview { position: fixed; inset: 0; z-index: 60; display: flex; align-items: center; justify-content: center; background: rgba(0, 0, 0, 0.6); }
 .sev-image-preview img { max-width: 90vw; max-height: 90vh; border-radius: 8px; box-shadow: 0 8px 24px rgba(31, 42, 68, 0.16); }
 .sev-image-close { position: fixed; top: 24px; right: 32px; border: 0; background: transparent; color: #fff; cursor: pointer; font-size: 32px; line-height: 1; }
+.sev-popup .sev-text-button { display: block; margin: 4px 0 0; padding: 0; border: 0; background: none; color: #285d94; font: inherit; cursor: pointer; }
+.sev-popup .sev-text-button:hover { text-decoration: underline; }
+/* 质控详情弹窗与工单审核时间线同款（fault-detail-*）：面板最小宽 720px，窄屏下正文区横向滚动 */
+.sev-detail-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(15, 35, 59, .46);
+}
+.sev-detail-dialog {
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: min(1080px, 100%);
+  max-width: 100%;
+  max-height: calc(100vh - 48px);
+  overflow: hidden;
+  border: 1px solid #c8d7e8;
+  border-radius: 10px;
+  background: var(--bg-container, #fff);
+  box-shadow: 0 20px 60px rgba(15, 35, 59, .28);
+  color: var(--text-1, #24354a);
+}
+.sev-detail-heading {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 13px 18px;
+  border-bottom: 1px solid var(--border-2, #e3eaf2);
+}
+.sev-detail-heading > div { display: grid; gap: 4px; min-width: 0; }
+.sev-detail-heading strong { color: var(--text-1); font-size: 16px; }
+.sev-detail-heading small { color: var(--text-3); font-size: 12px; overflow-wrap: anywhere; }
+.sev-detail-body { min-height: 0; padding: 16px 18px 18px; overflow: auto; }
+.sev-detail-empty { margin: 0; padding: 48px 12px; color: var(--text-3); text-align: center; }
+.sev-detail-note { margin: 0 0 12px; padding: 8px 12px; border-radius: 6px; background: #fff7e6; color: #956217; font-size: 13px; }
+@media (max-width: 680px) {
+  .sev-detail-overlay { padding: 8px; }
+  .sev-detail-dialog { max-height: calc(100vh - 16px); }
+  .sev-detail-heading { padding: 10px 12px; }
+  .sev-detail-body { padding: 12px; }
+}
 .sev-popup-ai { margin: 4px 0 0; color: var(--text-2); }
 .sev-popup-ai.is-full { white-space: pre-wrap; overflow-wrap: anywhere; }
 .sev-ai-tag { display: inline-block; margin-right: 6px; padding: 1px 5px; border-radius: 3px; background: #e8f1fb; color: #2b5f9e; font-size: 10px; vertical-align: 1px; }

@@ -136,6 +136,76 @@ def _image_response(path: Any) -> FileResponse:
     )
 
 
+# 质控详情读本地 ODS 三张同步表（状态/日志/曲线），一次点击的总时限
+QC_DETAIL_TIMEOUT = 20.0
+
+
+def _qc_history_rows(event: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """证据包里的质控记录行（``sources.qc_history.data``，建包时只留了严重告警类型的摘要）。"""
+    event = event if isinstance(event, dict) else {}
+    package = event.get("evidence_package")
+    sources = package.get("sources") if isinstance(package, dict) else None
+    source = sources.get("qc_history") if isinstance(sources, dict) else None
+    rows = source.get("data") if isinstance(source, dict) else None
+    return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+
+
+def _qc_history_row(event: dict[str, Any] | None, r_id: str) -> dict[str, Any] | None:
+    """按 rId 在本事件证据包的质控记录里找任务：只认证据里出现过的任务，别处的任务一律视为没有。"""
+    key = str(r_id or "").strip()
+    if not key or len(key) > 64:
+        return None
+    return next(
+        (row for row in _qc_history_rows(event) if str(row.get("rId") or "").strip() == key), None
+    )
+
+
+def _qc_number(value: Any) -> float | None:
+    if value is None or str(value).strip() == "":
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _qc_summary_detail(row: dict[str, Any], r_id: str, r_start: str) -> dict[str, Any]:
+    """本地详情还没同步到时的任务概要：面板头部用证据行里已有的字段，步骤、结果项、日志、曲线留空。
+
+    字段口径同对话侧 ``qc_task_detail``（证据行的 inac 即状态载荷的 Inaccuracy，都是小数）。
+    """
+    def text(value: Any) -> str:
+        return str(value or "").strip()
+
+    return {
+        "task": {
+            "r_id": r_id,
+            "r_start": r_start,
+            "station_code": text(row.get("stationCode")),
+            "unique_code": text(row.get("uniqueCode")),
+            "station_name": text(row.get("stationName")),
+            "poll": text(row.get("poll")),
+            "qc_type": text(row.get("qcType")),
+            "task_status": _qc_number(row.get("tStatus")),
+            "task_status_label": text(row.get("tStatusStr")),
+            "qc_result": text(row.get("qcResult")),
+            "relevant_value": _qc_number(row.get("rValue")),
+            "inaccuracy": _qc_number(row.get("inac")),
+            "start_time": text(row.get("rStartStr") or row.get("rStart")),
+            "end_time": text(row.get("endTimeStr") or row.get("endTime")),
+            "zero_air_flow": None,
+            "std_air_flow": None,
+            "task_type_name": text(row.get("qcType")),
+        },
+        "steps": [],
+        "result_values": [],
+        "data_values": [],
+        "run_logs": [],
+        "curve": [],
+        "updated_at": None,
+    }
+
+
 @router.get("/{event_id}/video-image")
 async def video_image(
     event_id: str,
@@ -464,6 +534,74 @@ async def get_smart_event_app_fault_order_attachment(
         media_type=str(item.get("content_type") or "application/octet-stream"),
         filename=str(item.get("fileName") or path.name),
         headers={"X-Content-Type-Options": "nosniff"},
+    )
+
+
+@router.get("/{event_id}/qc-tasks/{r_id}")
+async def get_smart_event_qc_task_detail(
+    event_id: str,
+    r_id: str,
+    user: CurrentUser = Depends(require_current_user),
+) -> Response:
+    """时间线质控节点的「查看质控详情」：按需读该任务的执行步骤、结果项、日志与曲线；只读。
+
+    只认本事件证据包里出现过的质控任务（智能事件建包时只存质控摘要，详情不进包）。
+    详情读本地 ODS 同步表、不打平台；状态/日志/曲线三张表按日同步，当天的新任务可能
+    还没同步到，这时回 ``pending_sync`` 加证据行里已有的任务概要，由前端照常渲染并说明原因。
+    """
+    from app.tools.jiangsu import fault_diagnosis as qc_tools
+
+    service = JiangsuSmartEventService()
+    event = await service.get_event(event_id)
+    if event is None:
+        raise HTTPException(
+            status_code=404, detail={"code": "smart_event_not_found", "message": "智能事件不存在"}
+        )
+    row = _qc_history_row(event, r_id)
+    if row is None:
+        raise HTTPException(
+            status_code=404,
+            detail={"code": "qc_task_not_in_event", "message": "该质控任务不在本事件的证据里"},
+        )
+    task_id = str(row.get("rId")).strip()
+    r_start = str(row.get("rStart") or "").strip()
+    try:
+        status, detail, log_rows, curve_rows = await asyncio.wait_for(
+            qc_tools._load_qc_task_bundle(task_id, r_start), timeout=QC_DETAIL_TIMEOUT
+        )
+    except ValueError as exc:
+        if "DATABASE_URL" in str(exc):
+            raise _qc_detail_unavailable(event_id, task_id, exc) from exc
+        return await asyncio.to_thread(
+            _json,
+            {
+                "status": "pending_sync",
+                "detail": _qc_summary_detail(row, task_id, r_start),
+                "message": "质控执行详情（步骤、日志、曲线）本地每天同步一次，这条任务还没同步到，稍后再查。",
+            },
+        )
+    except Exception as exc:  # noqa: BLE001 — 库连不上、超时等都按「暂时不可用」回，不让一次点击变成 500
+        raise _qc_detail_unavailable(event_id, task_id, exc) from exc
+    visual = qc_tools._qc_task_detail_visual(
+        r_id=task_id,
+        r_start=r_start,
+        status=status,
+        detail=detail,
+        run_logs=qc_tools._compact_qc_run_logs(log_rows),
+        curve=qc_tools._compact_qc_curve(curve_rows),
+    )
+    return await asyncio.to_thread(
+        _json, {"status": "success", "detail": visual["data"]["qc_task_detail"], "message": None}
+    )
+
+
+def _qc_detail_unavailable(event_id: str, r_id: str, exc: BaseException) -> HTTPException:
+    logger.warning(
+        "smart_event_qc_detail_unavailable", event_id=event_id, r_id=r_id, error=type(exc).__name__
+    )
+    return HTTPException(
+        status_code=503,
+        detail={"code": "qc_detail_unavailable", "message": "质控详情暂时无法读取，请稍后重试。"},
     )
 
 
