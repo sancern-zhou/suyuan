@@ -1,8 +1,8 @@
 {
   "version": {
-    "version": "candidate-pm10-flow-0.1.0",
+    "version": "candidate-pm10-flow-0.2.0",
     "release_status": "draft",
-    "content_digest": "857cab0870114344228e66c92bead984fea55096c48f1d08a341825be25ed0df",
+    "content_digest": "be6433ffbfe821ff45244a22ea8b1a91f882ef628dcc1ba93203812d9e2789c4",
     "published_at": "",
     "source_cutoff": "2026-12-28",
     "review_ref": "",
@@ -37,25 +37,19 @@
       "id": "cause.flow.transport",
       "kind": "cause",
       "name": "走纸或传动机构异常",
-      "definition": "走纸电机故障、纸带断裂或卡带，走纸停止时采样流量归零。"
+      "definition": "走纸电机故障、纸带断裂或卡带，走纸停止时采样流量归零。限走纸/滤带式颗粒物分析仪型号。"
     },
     {
       "id": "cause.flow.control",
       "kind": "cause",
-      "name": "流量控制或测量异常",
-      "definition": "比例阀、流量传感器（流量计）或流量校准参数异常，使流量示值偏离实际或控制失准。"
+      "name": "流量控制异常",
+      "definition": "比例阀动作异常或流量校准系数、控制参数偏差，使流量控制偏离设定值。"
     },
     {
-      "id": "cause.flow.maintenance",
+      "id": "cause.flow.sensor",
       "kind": "cause",
-      "name": "维护/校准/质控期间或之后状态未恢复",
-      "definition": "校准、清洁、更换耗材等操作期间，或操作后采样流量尚未恢复稳定。"
-    },
-    {
-      "id": "cause.flow.reporting",
-      "kind": "cause",
-      "name": "状态采集或平台告警不一致",
-      "definition": "仪器本地运行与平台状态告警不同步（状态量采集、传输或平台告警偏差）。"
+      "name": "流量测量异常",
+      "definition": "流量传感器（流量计）漂移或故障，使流量示值偏离实际流量。"
     },
     {
       "id": "component.sampling_pump",
@@ -80,6 +74,12 @@
       "kind": "component",
       "name": "走纸机构",
       "definition": "走纸电机、传动与纸带。"
+    },
+    {
+      "id": "component.flow_meter",
+      "kind": "component",
+      "name": "流量传感器与比例阀",
+      "definition": "流量测量与控制执行部件。"
     },
     {
       "id": "check.flow.measured",
@@ -114,20 +114,26 @@
     {
       "id": "check.flow.control",
       "kind": "check",
-      "name": "核对流量校准系数、比例阀动作与流量传感器读数",
-      "definition": "核对控制与测量环节参数。"
+      "name": "核对流量校准系数、比例阀动作与控制参数",
+      "definition": "核对流量控制环节参数与动作。"
+    },
+    {
+      "id": "check.flow.sensor",
+      "kind": "check",
+      "name": "更换或校准流量传感器后比对显示与实测",
+      "definition": "区分测量部件漂移与真实流量偏离。"
     },
     {
       "id": "check.flow.maintenance",
       "kind": "check",
       "name": "核对维护、校准、质控与进站/现场记录是否与告警时段重合",
-      "definition": "先排除计划性维护、校准或质控操作造成的流量变化。"
+      "definition": "鉴别条件（前置步骤）：先排除计划性维护、校准或质控操作造成的流量变化，再判断故障候选。"
     },
     {
       "id": "check.flow.local_platform",
       "kind": "check",
       "name": "比对本地仪表（面板/原始记录）与平台同一时段的流量读数",
-      "definition": "确认告警是否只在平台侧出现。"
+      "definition": "排查线索：确认告警是否只在平台侧出现。"
     },
     {
       "id": "ev.flow.pump_replaced",
@@ -150,6 +156,11 @@
       "name": "清理采样口、切割器或滤带后流量恢复正常"
     },
     {
+      "id": "ev.flow.inlet_found",
+      "kind": "evidence",
+      "name": "现场发现采样口、切割器异物或滤带破损、堵塞"
+    },
+    {
       "id": "ev.flow.inlet_ok",
       "kind": "evidence",
       "name": "采样口、切割器与滤带洁净通畅、无破损"
@@ -167,32 +178,17 @@
     {
       "id": "ev.flow.control_fixed",
       "kind": "evidence",
-      "name": "流量校准或更换流量传感器后显示与实测恢复正常"
+      "name": "重新校准流量或调节比例阀后流量恢复正常"
+    },
+    {
+      "id": "ev.flow.sensor_fixed",
+      "kind": "evidence",
+      "name": "更换流量传感器后显示与实测恢复正常"
     },
     {
       "id": "ev.flow.measured_ok",
       "kind": "evidence",
       "name": "校准流量计实测流量与仪器显示一致且在校准有效期内"
-    },
-    {
-      "id": "ev.flow.maintenance_overlap",
-      "kind": "evidence",
-      "name": "告警时段与维护、校准或质控记录重合"
-    },
-    {
-      "id": "ev.flow.no_maintenance",
-      "kind": "evidence",
-      "name": "告警时段没有维护、校准或质控操作"
-    },
-    {
-      "id": "ev.flow.local_normal_platform_alarm",
-      "kind": "evidence",
-      "name": "本地仪表/原始记录实测流量正常、仅平台侧存在告警"
-    },
-    {
-      "id": "ev.flow.local_platform_consistent",
-      "kind": "evidence",
-      "name": "本地与平台同一时段读数一致"
     },
     {
       "id": "impact.flow.data_impact",
@@ -241,6 +237,14 @@
       "factors": [
         "PM10"
       ],
+      "device_models": [
+        "TH-2000PM",
+        "TH-2000PMb",
+        "TE-SHARP5030i",
+        "TE-5014",
+        "TE-5014i",
+        "METONE-1020"
+      ],
       "source_ref": {
         "kind": "work_order_batch",
         "ref": "wo-flow-2026-12-28",
@@ -263,25 +267,10 @@
       }
     },
     {
-      "id": "e.pmflow.maintenance",
+      "id": "e.pmflow.sensor",
       "source": "phenomenon.pm.flow_alarm",
       "kind": "may_explain",
-      "target": "cause.flow.maintenance",
-      "status": "draft",
-      "factors": [
-        "PM10"
-      ],
-      "source_ref": {
-        "kind": "work_order_batch",
-        "ref": "wo-flow-2026-12-28",
-        "cutoff": "2026-12-28"
-      }
-    },
-    {
-      "id": "e.pmflow.reporting",
-      "source": "phenomenon.pm.flow_alarm",
-      "kind": "may_explain",
-      "target": "cause.flow.reporting",
+      "target": "cause.flow.sensor",
       "status": "draft",
       "factors": [
         "PM10"
@@ -383,40 +372,25 @@
       }
     },
     {
-      "id": "e.control.check1",
-      "source": "cause.flow.control",
+      "id": "e.sensor.check0",
+      "source": "cause.flow.sensor",
+      "kind": "check",
+      "target": "check.flow.sensor",
+      "status": "draft",
+      "factors": [
+        "PM10"
+      ],
+      "source_ref": {
+        "kind": "work_order_batch",
+        "ref": "wo-flow-2026-12-28",
+        "cutoff": "2026-12-28"
+      }
+    },
+    {
+      "id": "e.sensor.check1",
+      "source": "cause.flow.sensor",
       "kind": "check",
       "target": "check.flow.measured",
-      "status": "draft",
-      "factors": [
-        "PM10"
-      ],
-      "source_ref": {
-        "kind": "work_order_batch",
-        "ref": "wo-flow-2026-12-28",
-        "cutoff": "2026-12-28"
-      }
-    },
-    {
-      "id": "e.maintenance.check0",
-      "source": "cause.flow.maintenance",
-      "kind": "check",
-      "target": "check.flow.maintenance",
-      "status": "draft",
-      "factors": [
-        "PM10"
-      ],
-      "source_ref": {
-        "kind": "work_order_batch",
-        "ref": "wo-flow-2026-12-28",
-        "cutoff": "2026-12-28"
-      }
-    },
-    {
-      "id": "e.reporting.check0",
-      "source": "cause.flow.reporting",
-      "kind": "check",
-      "target": "check.flow.local_platform",
       "status": "draft",
       "factors": [
         "PM10"
@@ -473,6 +447,21 @@
       }
     },
     {
+      "id": "e.inlet.support.inlet_found",
+      "source": "cause.flow.inlet",
+      "kind": "supported_by",
+      "target": "ev.flow.inlet_found",
+      "status": "draft",
+      "factors": [
+        "PM10"
+      ],
+      "source_ref": {
+        "kind": "work_order_batch",
+        "ref": "wo-flow-2026-12-28",
+        "cutoff": "2026-12-28"
+      }
+    },
+    {
       "id": "e.transport.support.transport_fixed",
       "source": "cause.flow.transport",
       "kind": "supported_by",
@@ -503,25 +492,10 @@
       }
     },
     {
-      "id": "e.maintenance.support.maintenance_overlap",
-      "source": "cause.flow.maintenance",
+      "id": "e.sensor.support.sensor_fixed",
+      "source": "cause.flow.sensor",
       "kind": "supported_by",
-      "target": "ev.flow.maintenance_overlap",
-      "status": "draft",
-      "factors": [
-        "PM10"
-      ],
-      "source_ref": {
-        "kind": "work_order_batch",
-        "ref": "wo-flow-2026-12-28",
-        "cutoff": "2026-12-28"
-      }
-    },
-    {
-      "id": "e.reporting.support.local_normal_platform_alarm",
-      "source": "cause.flow.reporting",
-      "kind": "supported_by",
-      "target": "ev.flow.local_normal_platform_alarm",
+      "target": "ev.flow.sensor_fixed",
       "status": "draft",
       "factors": [
         "PM10"
@@ -593,25 +567,10 @@
       }
     },
     {
-      "id": "e.maintenance.weaken",
-      "source": "cause.flow.maintenance",
+      "id": "e.sensor.weaken",
+      "source": "cause.flow.sensor",
       "kind": "weakened_by",
-      "target": "ev.flow.no_maintenance",
-      "status": "draft",
-      "factors": [
-        "PM10"
-      ],
-      "source_ref": {
-        "kind": "work_order_batch",
-        "ref": "wo-flow-2026-12-28",
-        "cutoff": "2026-12-28"
-      }
-    },
-    {
-      "id": "e.reporting.weaken",
-      "source": "cause.flow.reporting",
-      "kind": "weakened_by",
-      "target": "ev.flow.local_platform_consistent",
+      "target": "ev.flow.measured_ok",
       "status": "draft",
       "factors": [
         "PM10"
@@ -683,6 +642,36 @@
       }
     },
     {
+      "id": "e.control.involves.flow_meter",
+      "source": "cause.flow.control",
+      "kind": "involves",
+      "target": "component.flow_meter",
+      "status": "draft",
+      "factors": [
+        "PM10"
+      ],
+      "source_ref": {
+        "kind": "work_order_batch",
+        "ref": "wo-flow-2026-12-28",
+        "cutoff": "2026-12-28"
+      }
+    },
+    {
+      "id": "e.sensor.involves.flow_meter",
+      "source": "cause.flow.sensor",
+      "kind": "involves",
+      "target": "component.flow_meter",
+      "status": "draft",
+      "factors": [
+        "PM10"
+      ],
+      "source_ref": {
+        "kind": "work_order_batch",
+        "ref": "wo-flow-2026-12-28",
+        "cutoff": "2026-12-28"
+      }
+    },
+    {
       "id": "e.pump_path.affects",
       "source": "cause.flow.pump_path",
       "kind": "affects",
@@ -743,10 +732,40 @@
       }
     },
     {
-      "id": "e.maintenance.affects",
-      "source": "cause.flow.maintenance",
+      "id": "e.sensor.affects",
+      "source": "cause.flow.sensor",
       "kind": "affects",
       "target": "impact.flow.data_impact",
+      "status": "draft",
+      "factors": [
+        "PM10"
+      ],
+      "source_ref": {
+        "kind": "work_order_batch",
+        "ref": "wo-flow-2026-12-28",
+        "cutoff": "2026-12-28"
+      }
+    },
+    {
+      "id": "e.pmflow.check.maintenance",
+      "source": "phenomenon.pm.flow_alarm",
+      "kind": "check",
+      "target": "check.flow.maintenance",
+      "status": "draft",
+      "factors": [
+        "PM10"
+      ],
+      "source_ref": {
+        "kind": "work_order_batch",
+        "ref": "wo-flow-2026-12-28",
+        "cutoff": "2026-12-28"
+      }
+    },
+    {
+      "id": "e.pmflow.check.local_platform",
+      "source": "phenomenon.pm.flow_alarm",
+      "kind": "check",
+      "target": "check.flow.local_platform",
       "status": "draft",
       "factors": [
         "PM10"
