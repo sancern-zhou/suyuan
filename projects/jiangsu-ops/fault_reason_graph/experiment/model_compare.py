@@ -22,11 +22,15 @@
         --registry <空目录> --out <结果目录> \
         --env <部署环境文件，如 E:\\suyuan\\backend\\.env.jiangsu-ops> [--smoke] [--render-only] [--round N]
 
-产出：<out>/runs/<情形>-<组>.json（prompt、工具轨迹、最终结论、耗时）与 <out>/summary.json。
+产出：<out>/runs/<随机编号>.json（prompt、工具轨迹、最终结论、耗时）与 <out>/summary.json。
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
+import subprocess
+import uuid
+from unittest.mock import patch
 import asyncio
 import json
 import os
@@ -40,7 +44,8 @@ HERE = Path(__file__).resolve().parent          # <repo>/projects/jiangsu-ops/fa
 REPO_ROOT = HERE.parents[3]
 BACKEND = REPO_ROOT / "backend"
 sys.path.insert(0, str(BACKEND))
-sys.stdout.reconfigure(encoding="utf-8")
+if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
 
 TAG_NAME = "仪器状态超上下限报警"
 FLOW_TAG = "PM10-TH-2000PM-采样流量的值为17.973L/min，超过限定值【17.201】"
@@ -55,16 +60,17 @@ def parse_args():
     parser = argparse.ArgumentParser(description="16.3 配对实验 A/C/D×四情形（隔离运行；评审 §3）")
     parser.add_argument("--registry", required=True, help="隔离数据注册表（须为空目录）")
     parser.add_argument("--out", required=True, help="结果输出目录")
-    parser.add_argument("--env", required=True, help="部署环境文件（含模型与数据库配置）")
+    parser.add_argument("--env", help="部署环境文件（含模型与数据库配置）")
     parser.add_argument("--situations", default=",".join(SITUATIONS))
     parser.add_argument("--groups", default=",".join(GROUPS))
     parser.add_argument("--max-iterations", type=int, default=30)
     parser.add_argument("--timeout", type=int, default=1800, help="单次研判超时（秒）")
     parser.add_argument("--round", type=int, default=1,
-                        help="实验轮次编号（进入 run_id/执行编号；每轮换独立空输出目录）")
+                        help="实验轮次编号（自动轮换组序，每轮换独立空目录）")
     parser.add_argument("--render-only", action="store_true",
                         help="只渲染各情形指引文本与校验例，不调用模型")
     parser.add_argument("--smoke", action="store_true", help="只跑 missing_records × A/C/D 冒烟")
+    parser.add_argument("--worker", nargs=2, help=argparse.SUPPRESS)
     return parser.parse_args()
 
 
@@ -328,9 +334,75 @@ def seed_isolated_store(service, event_id: str, dispatch_token: str, task_id: st
     service._save_store(store)
 
 
+def record_tool_event(calls, issues, kind, data):
+    key = data.get("tool_use_id") or data.get("tool_call_id")
+    name = data.get("tool_name")
+    if not key:
+        issues.append("missing_call_id")
+        return
+    call = next((c for c in calls if c["id"] == key), None)
+    if kind != "tool_result":
+        if call is not None:
+            issues.append("duplicate_call")
+            return
+        calls.append({"id": key, "tool": name, "args": data.get("input"), "success": None})
+        return
+    if call is None or call["success"] is not None or (name and name != call["tool"]):
+        issues.append("unmatched_result")
+        return
+    result = data.get("result")
+    if not isinstance(data.get("is_error"), bool):
+        issues.append("unknown_result")
+        return
+    call["success"] = not data["is_error"] and not (isinstance(result, dict) and result.get("success") is False)
+    call["result"] = result.get("summary") if isinstance(result, dict) else str(result or "")
+
+
+def restricted_resolver(original, evidence):
+    # 只收窄 read_file 的原有授权，禁止目录遍历和读取其他运行的注册表或输出。
+    project = HERE.parents[1]
+    skill = project / "skills" / "smart-event-judgment"
+    allowed = {evidence.resolve(), skill / "SKILL.md", project / "prompts" / "smart_event_external.md"}
+    allowed.update((skill / "references").glob("*.md"))
+
+    def resolve(tool, path):
+        candidate = original(tool, path)
+        if candidate is None:
+            return None
+        resolved = candidate.resolve()
+        if resolved not in allowed or not resolved.is_file():
+            return None
+        return resolved
+
+    return resolve
+
+
+def audit_request(body, expected):
+    # 仅检查最终 HTTP 请求中的消息内容，不保存请求头、原始消息或凭据。
+    def texts(value):
+        if isinstance(value, str):
+            yield value
+        elif isinstance(value, list):
+            for item in value:
+                yield from texts(item)
+        elif isinstance(value, dict):
+            for field in ("content", "text"):
+                yield from texts(value.get(field))
+
+    content = "\n".join(texts(body.get("messages") or body.get("input")))
+    if "evidence.json" not in content:
+        return None
+    from app.services.jiangsu_fault_reason_graph.render import TITLE
+    present = expected in content if expected else TITLE not in content and D_EXPERT_DRAFT not in content
+    if any(label in content for label in SITUATIONS):
+        present = False
+    return {"model": body.get("model"), "guidance_ok": present,
+            "message_digest": hashlib.sha256(content.encode()).hexdigest()}
+
+
 async def run_one(situation: str, group: str, *, registry: Path, out_dir: Path, task,
                   guidance_for, shim, max_iterations: int, timeout: int,
-                  round_no: int, seq: int) -> dict:
+                  round_no: int, seq: int, run_id: str) -> dict:
     """单次真实模型研判：隔离 registry + 预置 running claim + 生产同构提示词。"""
     from app.agent.react_agent import create_react_agent
     from app.scheduled_tasks.executor.task_executor import (
@@ -341,11 +413,8 @@ async def run_one(situation: str, group: str, *, registry: Path, out_dir: Path, 
     from app.scheduled_tasks.storage.event_claim_storage import EventClaimStorage
     from app.services.jiangsu_smart_event_judgment import SMART_EVENT_SUBMIT_TOOL
 
-    run_id = f"r{round_no:02d}c{seq:03d}-{situation}-{group}"   # 唯一执行编号（P2-2：按调用编号配对，不覆盖）
     dispatch_token = f"exp16-{run_id}"
-    # 证据文件按 run 分子目录：同轮内其它情形的证据不落在本例证据旁（隔离边界缓解；
-    # read_file 不做白名单硬限制属既定口径，越界读取靠 payload 指示约束）
-    evidence_path = registry / "exp16" / run_id / f"evidence_{situation}.json"
+    evidence_path = registry / "evidence.json"
     evidence_path.parent.mkdir(parents=True, exist_ok=True)
     evidence = build_situation_evidence(situation)
     evidence["event_id"] = EVENT_ID
@@ -421,7 +490,22 @@ async def run_one(situation: str, group: str, *, registry: Path, out_dir: Path, 
     }}
     prompt = ScheduledTaskExecutor._build_task_prompt(
         task.prompt, task=task, event=event, execution_id=execution_id)
-    guidance_delivered = guidance_text is None or guidance_text in prompt   # 指引未送达标执行异常
+    import httpx
+    from app.tools.utility.read_file_tool import ReadFileTool
+    original_send = httpx.AsyncClient.send
+    requests_seen = []
+    issues = []
+
+    async def observe(client, request, **kwargs):
+        response = await original_send(client, request, **kwargs)
+        if response.is_success and request.method == "POST":
+            try:
+                body = json.loads(request.content)
+            except (ValueError, httpx.RequestNotRead):
+                return response
+            if isinstance(body, dict) and ("messages" in body or "input" in body):
+                requests_seen.append(audit_request(body, guidance_text))
+        return response
 
     from app.agent.selection_context import load_skill_selection
 
@@ -429,15 +513,17 @@ async def run_one(situation: str, group: str, *, registry: Path, out_dir: Path, 
     agent = create_react_agent(tool_registry=build_runtime_custom_tool_registry(task.tool_names),
                                enable_memory=False, max_iterations=max_iterations)
 
+    started_at = datetime.now().astimezone().isoformat(timespec="seconds")
     started = time.perf_counter()
     collected = {"thoughts": [], "tool_calls": [], "summary": "", "iterations": 0}
     error = None
-    events_log = []
+
     try:
         async def drive():
             async for stream_event in agent.analyze(
                 prompt,
                 session_id=session_id,
+                long_term_memory=False,
                 manual_mode="custom",
                 session_storage_mode="channel",
                 selected_skill_context=skill_content,
@@ -447,23 +533,20 @@ async def run_one(situation: str, group: str, *, registry: Path, out_dir: Path, 
             ):
                 kind = stream_event.get("type")
                 data = stream_event.get("data") if isinstance(stream_event.get("data"), dict) else {}
+                if data.get("iteration") is not None:
+                    collected["iterations"] = max(collected["iterations"], int(data["iteration"]))
                 if kind == "thought":
                     collected["thoughts"].append(data.get("thought") or stream_event.get("content", ""))
-                elif kind in {"tool_call", "tool_use"}:
-                    collected["tool_calls"].append({
-                        "tool": data.get("tool_name") or stream_event.get("tool_name", ""),
-                        "args": data.get("input") or stream_event.get("args", {}),
-                    })
-                elif kind == "tool_result":
-                    result = data.get("result")
-                    if collected["tool_calls"]:
-                        collected["tool_calls"][-1]["success"] = not data.get("is_error", False)
-                        collected["tool_calls"][-1]["result"] = (result or {}).get("summary") if isinstance(result, dict) else str(result or "")
+                elif kind in {"tool_call", "tool_use", "tool_result"}:
+                    record_tool_event(collected["tool_calls"], issues, kind, data)
                 elif kind in {"complete", "agent_finish", "final_response"}:
                     collected["summary"] = (data.get("answer") or data.get("response")
                                             or stream_event.get("content") or stream_event.get("answer") or "")
 
-        await asyncio.wait_for(drive(), timeout=timeout)
+        with patch.object(ReadFileTool, "_resolve_path",
+                          restricted_resolver(ReadFileTool._resolve_path, evidence_path)), patch.object(
+                httpx.AsyncClient, "send", observe):
+            await asyncio.wait_for(drive(), timeout=timeout)
     except asyncio.TimeoutError:
         error = f"timeout after {timeout}s"
     except Exception as exc:  # noqa: BLE001 - 单次失败如实记录，不中断其余实验
@@ -471,16 +554,30 @@ async def run_one(situation: str, group: str, *, registry: Path, out_dir: Path, 
     seconds = round(time.perf_counter() - started, 1)
 
     submitted = any(call["tool"] == SMART_EVENT_SUBMIT_TOOL and call.get("success") for call in collected["tool_calls"])
+    from app.utils.path_config import resolve_agent_path
+    if not any(c["tool"] == "read_file" and c["success"] and isinstance(c["args"], dict)
+               and resolve_agent_path(str(c["args"].get("path") or "")).resolve() == evidence_path.resolve()
+               for c in collected["tool_calls"]):
+        issues.append("no_evidence_access")
+    if any(c["success"] is None for c in collected["tool_calls"]):
+        issues.append("missing_result")
+    first = requests_seen[0] if requests_seen else None
+    guidance_delivered = bool(first and first["guidance_ok"])
+    if not guidance_delivered:
+        issues.append("first_request_unverified")
     run_result = {
+        "request_audit": requests_seen, "issues": issues,
+        "valid_run": submitted and not error and not issues,
         "run_id": run_id, "situation": situation, "group": group,
         "round": round_no, "seq": seq,
         "seconds": seconds, "submitted": submitted, "error": error,
         "guidance_delivered": guidance_delivered,
+        "guidance_chars": len(guidance_text or ""),
         "iterations": collected["iterations"],
         "tool_calls": [{k: v for k, v in call.items() if k != "args"} for call in collected["tool_calls"]],
         "final_answer": collected["summary"][:2000],
         "prompt_chars": len(prompt),
-        "started_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "started_at": started_at,
     }
     run_dir = out_dir / "runs"
     for target in (run_dir / f"{run_id}.json", run_dir / f"{run_id}.prompt.txt",
@@ -490,7 +587,7 @@ async def run_one(situation: str, group: str, *, registry: Path, out_dir: Path, 
     run_dir.mkdir(parents=True, exist_ok=True)
     (run_dir / f"{run_id}.prompt.txt").write_text(prompt, encoding="utf-8")
     (run_dir / f"{run_id}.transcript.json").write_text(
-        json.dumps({"events": events_log, "tool_calls": collected["tool_calls"],
+        json.dumps({"tool_calls": collected["tool_calls"],
                     "thoughts": collected["thoughts"]}, ensure_ascii=False, indent=1, default=str),
         encoding="utf-8")
     (run_dir / f"{run_id}.json").write_text(
@@ -535,30 +632,7 @@ class _ShimScheduledService:
         return self._task
 
 
-def main():
-    args = parse_args()
-    situations = [s for s in args.situations.split(",") if s]
-    groups = [g for g in args.groups.split(",") if g]
-    if args.smoke:
-        situations, groups = ["missing_records"], list(GROUPS)
-    registry = Path(args.registry).resolve()
-    out_dir = Path(args.out).resolve()
-    registry.mkdir(parents=True, exist_ok=True)
-    if any(registry.iterdir()):
-        raise SystemExit(f"registry 须为空目录：{registry}")
-    out_dir.mkdir(parents=True, exist_ok=True)
-    runs_dir = out_dir / "runs"
-    if runs_dir.exists() and any(runs_dir.iterdir()):
-        raise SystemExit(f"输出目录已有前次轨迹（{runs_dir}）：每轮请换独立空目录，禁止覆盖")
-
-    from dotenv import load_dotenv
-
-    load_dotenv(args.env, override=True)
-    os.environ["PROJECT"] = "jiangsu-ops"
-    os.environ["DATA_REGISTRY_DIR"] = str(registry)          # 全部落隔离注册表
-    os.environ["SMART_EVENT_STORAGE"] = "file"               # 研判 store 走文件模式
-    os.environ["TASK_REVIEW_STORAGE"] = "file"               # 评审记录走文件模式（绝不落生产库）
-
+def run_worker(args, registry, out_dir, guidance_texts, situation, group, run_id, seq):
     import app.tools  # noqa: F401 - 先注册工具，避免服务模块导入成环
 
     from app.scheduled_tasks.jiangsu_default_tasks import build_jiangsu_smart_event_task
@@ -569,20 +643,61 @@ def main():
     import app.scheduled_tasks as scheduled_module
     import app.tools.jiangsu.submit_smart_event_judgment as submit_module
 
-    asset_path = HERE.parents[0] / "pm10_flow_alarm_candidate.json"
-    guidance_texts = build_guidance_texts(asset_path)
-
     def guidance_for(situation: str, group: str):
         if group == "A":
             return None
         if group == "D":
             return guidance_texts["D"]
         entry = guidance_texts["C"].get(situation)
-        return entry["text"] if entry else None
+        if not entry or not entry["text"]:
+            raise ValueError("C 组指引缺失")
+        return entry["text"]
 
     shim = _ShimScheduledService(registry, task)
     scheduled_module.get_scheduled_task_service = lambda: shim
     submit_module.get_scheduled_task_service = lambda: shim
+
+    execution_id = f"exp16-{run_id}"
+    event = SimpleNamespace(
+        event_id=EVENT_ID, event_type="jiangsu.smart_event.alarm",
+        attributes={"smart_event_id": EVENT_ID, "smart_event_task_id": task.task_id,
+                    "smart_event_dispatch_token": execution_id})
+    shim.register(execution_id, _ShimExecution(task, execution_id, execution_id, event))
+    asyncio.run(run_one(
+        situation, group, registry=registry, out_dir=out_dir, task=task, guidance_for=guidance_for,
+        shim=shim, max_iterations=args.max_iterations, timeout=args.timeout,
+        round_no=args.round, seq=seq, run_id=run_id))
+
+
+def main():
+    args = parse_args()
+    situations = [s for s in args.situations.split(",") if s]
+    groups = [g for g in args.groups.split(",") if g]
+    if args.smoke:
+        situations, groups = ["missing_records"], list(GROUPS)
+    if (not situations or not groups or not set(situations) <= set(SITUATIONS)
+            or not set(groups) <= set(GROUPS) or len(groups) != len(set(groups))
+            or len(situations) != len(set(situations)) or args.round < 1):
+        raise SystemExit("情形、组别或轮次无效")
+    if not args.render_only and (not args.env or not Path(args.env).is_file()):
+        raise SystemExit("模型实验需要指定 --env")
+    registry = Path(args.registry).resolve()
+    out_dir = Path(args.out).resolve()
+    if registry == out_dir or registry in out_dir.parents or out_dir in registry.parents:
+        raise SystemExit("注册表与结果目录须彼此独立")
+    registry.mkdir(parents=True, exist_ok=True)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    if any(registry.iterdir()) or (not args.worker and any(out_dir.iterdir())):
+        raise SystemExit("每轮须使用独立空目录")
+    if any(label in str(registry).lower() for label in SITUATIONS):
+        raise SystemExit("注册表路径不得包含情形标签")
+    if args.worker:
+        from dotenv import load_dotenv
+        load_dotenv(args.env, override=True)
+    os.environ.update(PROJECT="jiangsu-ops", DATA_REGISTRY_DIR=str(registry),
+                      SMART_EVENT_STORAGE="file", TASK_REVIEW_STORAGE="file")
+    asset_path = HERE.parent / "pm10_flow_alarm_candidate.json"
+    guidance_texts = build_guidance_texts(asset_path)
 
     if args.render_only:
         (out_dir / "guidance_texts.json").write_text(json.dumps(
@@ -601,34 +716,29 @@ def main():
                          for s in situations}, ensure_ascii=False))
         return
 
-    async def run_all():
-        results = []
-        seq = 0
-        for situation in situations:
-            for group in groups:
-                seq += 1
-                run_id = f"r{args.round:02d}c{seq:03d}-{situation}-{group}"
-                execution_id = f"exp16-{run_id}"
-                session_id = execution_id
-                event = SimpleNamespace(
-                    event_id=EVENT_ID,
-                    event_type="jiangsu.smart_event.alarm",
-                    attributes={"smart_event_id": EVENT_ID,
-                                "smart_event_task_id": task.task_id,
-                                "smart_event_dispatch_token": f"exp16-{run_id}"},
-                )
-                execution = _ShimExecution(task, execution_id, session_id, event)
-                shim.register(execution_id, execution)
-                results.append(await run_one(
-                    situation, group, registry=registry, out_dir=out_dir, task=task,
-                    guidance_for=guidance_for, shim=shim, max_iterations=args.max_iterations,
-                    timeout=args.timeout, round_no=args.round, seq=seq))
-        return results
+    if args.worker:
+        run_id, seq = args.worker
+        if len(groups) != 1 or len(situations) != 1 or uuid.UUID(run_id).hex != run_id:
+            raise SystemExit("无效的单次实验参数")
+        run_worker(args, registry, out_dir, guidance_texts, situations[0], groups[0], run_id, int(seq))
+        return
 
-    results = asyncio.run(run_all())
+    results = []
+    shift = (args.round - 1) % len(groups)
+    for situation in situations:
+        for group in groups[shift:] + groups[:shift]:
+            run_id = uuid.uuid4().hex
+            command = [sys.executable, str(Path(__file__).resolve()), "--worker", run_id, str(len(results) + 1),
+                       "--registry", str(registry / run_id), "--out", str(out_dir), "--env", args.env,
+                       "--groups", group, "--situations", situation, "--round", str(args.round),
+                       "--timeout", str(args.timeout), "--max-iterations", str(args.max_iterations)]
+            subprocess.run(command, check=True)
+            result_file = out_dir / "runs" / f"{run_id}.json"
+            results.append(json.loads(result_file.read_text(encoding="utf-8")))
 
     submitted = sum(1 for r in results if r["submitted"])
     summary = {
+        "valid_runs": sum(r["valid_run"] for r in results),
         "runs": results, "submitted": submitted, "total": len(results),
         "round": args.round,
         "asset_version": guidance_texts["asset_version"],
@@ -638,8 +748,23 @@ def main():
         "groups": {g: [r["run_id"] for r in results if r["group"] == g] for g in groups},
         "finished_at": datetime.now().astimezone().isoformat(timespec="seconds"),
     }
+    # 盲评文件不含路径、情形、分组或顺序。评审人只看相同的输入证据与提交内容。
+    blind = []
+    for result in sorted(results, key=lambda item: item["run_id"]):
+        if not result["valid_run"]:
+            continue
+        key = result["run_id"]
+        transcript = json.loads((out_dir / "runs" / f"{key}.transcript.json").read_text(encoding="utf-8"))
+        submissions = [c["args"] for c in transcript["tool_calls"]
+                       if c["tool"] == "jiangsu_submit_smart_event_judgment" and c["success"]]
+        evidence = json.loads((registry / key / "evidence.json").read_text(encoding="utf-8"))
+        blind.append({"id": key, "evidence": evidence, "submission": submissions[-1]})
+    (out_dir / "blind.json").write_text(json.dumps(blind, ensure_ascii=False, indent=1), encoding="utf-8")
     (out_dir / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1), encoding="utf-8")
-    print(json.dumps({"submitted": submitted, "total": len(results)}, ensure_ascii=False))
+    print(json.dumps({"submitted": submitted, "total": len(results),
+                      "valid_runs": summary["valid_runs"]}, ensure_ascii=False))
+    if summary["valid_runs"] != len(results):
+        raise SystemExit("存在异常运行，请检查 summary.json，禁止直接纳入评分")
 
 
 if __name__ == "__main__":
