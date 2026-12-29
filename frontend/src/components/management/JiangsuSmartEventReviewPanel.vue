@@ -21,7 +21,7 @@
                这时不再显示下面的待派发工单（运维已在处置，避免再派一张）；没有视图时退回摘要 -->
           <template v-if="appFaultOrders.length">
             <h5 class="sep-heading">关联故障工单</h5>
-            <p class="sep-draft-note">同站同日同设备匹配，待核对的工单不影响派单。</p>
+            <p class="sep-draft-note">同站同设备匹配，包含次日工单，待核对的工单不影响派单。</p>
             <article v-for="order in appFaultOrders" :key="order.workingOrderCode" class="sep-app-order" :data-order-code="order.workingOrderCode">
               <button
                 type="button"
@@ -178,7 +178,7 @@ const dispatchRecord = computed(() => [...operationRecords.value].reverse().find
 const dispatched = computed(() => !["failed", "voided"].includes(event.value.dispatch_state) && Boolean(event.value.platform_order_code || dispatchRecord.value))
 const flowRecords = computed(() => operationRecords.value.filter(record => record !== dispatchRecord.value))
 const humanDecision = computed(() => review.value?.human_decision || null)
-const statusLabel = computed(() => event.value.closure_blocker || props.item?.row?.status || event.value.event_status || '待复核')
+const statusLabel = computed(() => event.value.tracking_result || event.value.closure_blocker || props.item?.row?.status || event.value.event_status || '待复核')
 const statusClass = computed(() => ({
   review: 'is-pending', working: 'is-working', blocked: 'is-blocked', done: 'is-done',
 }[props.item?.stage] || 'is-pending'))

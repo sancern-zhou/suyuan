@@ -115,6 +115,8 @@ def effective_field_conclusion(event) -> tuple[str | None, dict | None]:
 
 def business_case(event):
     """事件当前的案例视图：有效现场结论（可能为空）与归档状态；两者皆无时不是案例。"""
+    if event.get("tracking_result") in {"自动归档·未建单", "未闭环·跟踪超期"}:
+        return None
     result, record = effective_field_conclusion(event)
     if not _archived(event) and not result:
         return None
@@ -126,6 +128,7 @@ def business_case(event):
         "archived": _archived(event), "scope": sorted(_scope(event)),
         "symptom": event.get("primary_clue_tag"), "site_id": event.get("site_id"),
         "start": event.get("event_start_time"),
+        "closure_summary": (event.get("closure_case") or {}).get("summary"),
         "model_hypothesis": event.get("ai_event_type"),
         "manual_decision": event.get("manual_final_event_type"),
     }
@@ -134,7 +137,7 @@ def business_case(event):
 def case_from_event(event, *, allowed_types=frozenset({EXPERIENCE_CHECK_HINT})) -> BusinessCase | None:
     """按有效业务状态投影一例；归档与有效现场结论均无时返回 None。
 
-    归纳输入只含症状、影响对象、站点与现场结论全文；审核意见、模型推断、操作人与
+    归纳输入包含症状、影响对象、站点、现场结论及单独标注的闭环摘要；原始审核意见、操作人与
     附件不进入案例。版本只随这些业务内容变化：叙事文字、附件、反馈轮次和事件上的
     其他更新都不改变版本；结论被更正、撤回或作废则一定改变。江苏首版没有核实根因
     或处置效果的可靠字段，不放开对应经验类型。
@@ -143,6 +146,7 @@ def case_from_event(event, *, allowed_types=frozenset({EXPERIENCE_CHECK_HINT})) 
     if view is None:
         return None
     text = view["result"]
+    summary = view.get("closure_summary")
     refs = [ref for ref in (
         {"kind": "review", "id": view["review_id"]} if view["review_id"] else None,
         {"kind": "operation", "id": view["operation_id"]} if view["operation_id"] else None,
@@ -155,6 +159,7 @@ def case_from_event(event, *, allowed_types=frozenset({EXPERIENCE_CHECK_HINT})) 
         context={
             "症状": view["symptom"] or "未知", "影响对象": view["scope"],
             "站点": event.get("site_name") or view["site_id"] or "未知",
+            **({"闭环研判（模型总结，非核实事实）": summary} if summary else {}),
         },
         verified_facts={},
         handling={"现场反馈": text} if text else {},
@@ -230,6 +235,7 @@ def related_cases(current, index, load, *, limit=8):
     return {c["event_id"]: {
         "站点关系": "同站" if c["site_id"] and c["site_id"] == current.get("site_id") else "其他或未知",
         "告警": symptom, "范围": "、".join(c["scope"]) or "未知", "发生时间": c["start"],
+        **({"闭环研判（模型总结）": _excerpt(c["closure_summary"])} if c.get("closure_summary") else {}),
         "归档": c["archived"], "现场反馈": _excerpt(c["result"]),
     } for c in (first, other) if c}
 

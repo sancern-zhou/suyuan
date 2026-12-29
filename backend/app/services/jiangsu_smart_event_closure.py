@@ -105,6 +105,10 @@ def closure_blocker(event):
             if link.get("orderStatus") == "Finish":
                 return UNKNOWN
             return PENDING if link.get("forms") else "待故障工单处理"
+    if (event.get("tracking_since") and not event.get("tracking_result")
+            and any(associated(o) and o.get("orderStatus") != "Invalid"
+                    for o in (event.get("app_fault_orders") or {}).values())):
+        return "待最终闭环研判"
     return ""
 
 

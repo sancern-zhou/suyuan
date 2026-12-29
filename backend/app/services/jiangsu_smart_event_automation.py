@@ -163,10 +163,70 @@ def auto_dispatch_eligible(event: dict, watermark, *, lookback_hours: float = 24
     if not delta.get("clue_ids") or not updated or updated < watermark:
         return False
     local = timezone(timedelta(hours=8))
-    if occurred.astimezone(local).date() != updated.astimezone(local).date():
+    if not event.get("cross_day") and occurred.astimezone(local).date() != updated.astimezone(local).date():
         return False
     judgment = event.get("ai_judgment") or {}
     return bool(judgment.get("execution_id") and judgment.get("final_response"))
+
+
+def tracking_start(event):
+    # 证据窗口可能向前扩展，期限锚定首次告警。
+    times = [parse_time(t.get("tag_start_time")) for t in event.get("clue_tags") or []
+             if t.get("tag_source") == "子站报警"]
+    return min(filter(None, times), default=parse_time(event.get("event_start_time")))
+
+
+def update_tracking(store, now, scans):
+    from app.services.jiangsu_smart_event_app_orders import active_fault_orders
+
+    checked = {r["date"] for r in scans if r.get("orders_complete") and r.get("date")}
+    running = {c["event_id"] for c in store.get("tasks", []) if c.get("status") == "执行中"}
+    for event in store.get("events", []):
+        if event.get("archived") or event.get("event_status") == "已归档" or event.get("tracking_result"):
+            continue
+        start = tracking_start(event)
+        if not start or start > now:
+            continue
+        day = start.astimezone().date()
+        tomorrow = day + timedelta(days=1)
+        linked = active_fault_orders(event) or event.get("platform_order_code")
+        if now.astimezone().date() <= tomorrow or (linked and now < start + timedelta(days=7)):
+            if not event.get("tracking_since"):
+                event.update(tracking_since=start.isoformat(), updated_at=now.isoformat())
+        elif not linked and event.get("tracking_since"):
+            if (not {day.isoformat(), tomorrow.isoformat()} <= checked
+                    or event.get("event_id") in running or event.get("dispatch_state") in {"submitting", "unknown", "confirmed"}
+                    or any(o.get("error") or o.get("match") == "device_unknown"
+                           for o in (event.get("app_fault_orders") or {}).values() if o.get("orderStatus") != "Invalid")):
+                continue
+            event.update(archived=True, archived_at=now.isoformat(), event_status="已归档",
+                         tracking_result="自动归档·未建单", updated_at=now.isoformat())
+        if linked and event.get("tracking_since") and now >= start + timedelta(days=7):
+            event.update(tracking_result="未闭环·跟踪超期", updated_at=now.isoformat())
+
+
+def queue_closure(service, event, cards):
+    from app.services.jiangsu_smart_event_app_orders import closure_key
+
+    key = closure_key(event)
+    if (event.get("tracking_result") or not event.get("tracking_since") or not event.get("app_fault_orders")
+            or not (event.get("ai_judgment") or {}).get("final_response")):
+        return False
+    related = [c for c in cards if c.get("event_id") == event["event_id"] and c.get("task_type") == "ai_judgment"]
+    for card in related:
+        if card.get("closure_key") and card["closure_key"] != key and card.get("status") in {"待执行", "待调度", "执行失败"}:
+            card["status"] = "已取消"
+    if not key:
+        return False
+    if any(c.get("status") != "已取消" and (c.get("closure_key") == key
+           or c.get("status") in {"执行中", "待执行", "待调度"}) for c in related):
+        return True
+    base = next((c for c in reversed(related) if c.get("status") == "已完成"), event["ai_judgment"])
+    card = service._create_ai_task(event, base_task=base, reason="case_closure")
+    card["closure_key"] = key
+    card["title"] = "最终闭环研判：" + str(event.get("event_name") or event["event_id"])
+    cards.append(card)
+    return True
 
 
 def evidence_signature(package):
@@ -182,6 +242,13 @@ def evidence_signature(package):
     material = {key: {"status": value.get("status"), "data": substantive(value.get("data")),
                       "regional_deltas": value.get("regional_deltas")}
                 for key, value in sources.items() if isinstance(value, dict)}
+    # 工单回流单独触发研判，不能因复核、退回等流转改变通用证据签名。
+    compliance = material.get("compliance") or {}
+    if isinstance(compliance.get("data"), list):
+        compliance["data"] = [row for row in compliance["data"]
+                              if not isinstance(row, dict) or row.get("orderType") != "Fault"]
+        if not compliance["data"] and compliance.get("status") in {"success", "empty"}:
+            compliance["status"] = "empty"
     return hashlib.sha256(json.dumps(material, ensure_ascii=False, sort_keys=True, default=str).encode()).hexdigest()
 
 
@@ -274,6 +341,14 @@ class JiangsuSmartEventAutomation:
                 results["rule_sync"] = {"status": "disabled"}
             days = sorted({(start + timedelta(days=i)).date().isoformat()
                            for i in range((now.date() - start.date()).days + 1)})
+            # 次日结束后补查两个完整自然日，失败时保留待核实状态。
+            from app.services.jiangsu_smart_event_app_orders import active_fault_orders
+            for event in store.get("events", []):
+                if event.get("tracking_since") and not event.get("tracking_result") and not event.get("archived"):
+                    day = parse_time(event["tracking_since"]).astimezone().date()
+                    if now.date() > day + timedelta(days=1) and not active_fault_orders(event) and not event.get("platform_order_code"):
+                        days.extend([day.isoformat(), (day + timedelta(days=1)).isoformat()])
+            days = sorted(set(days))
             results["compliance_sync"] = []
             for day in days:
                 try:
@@ -282,6 +357,7 @@ class JiangsuSmartEventAutomation:
                 except Exception as exc:
                     errors.append(f"合规扫描 {day}：{exc}")
             store = await service.aload_store()
+            update_tracking(store, now, results["compliance_sync"])
             state = store.setdefault("automation", {})
             state["scan_window"] = [start.isoformat(), now.isoformat()]
             state["scan_errors"] = errors
@@ -302,7 +378,12 @@ class JiangsuSmartEventAutomation:
                 continue
             occurrence = parse_time(event.get("event_end_time")) or parse_time(event.get("event_start_time"))
             refreshed = parse_time(event.get("evidence_checked_at"))
-            if occurrence and occurrence < cutoff and not service._needs_event_evidence(event):
+            if event.get("tracking_result"):
+                continue
+            tracking = parse_time(event.get("tracking_since"))
+            if tracking and now >= tracking + timedelta(days=7):
+                continue
+            if occurrence and occurrence < cutoff and not event.get("tracking_since") and not service._needs_event_evidence(event):
                 continue
             delay = config["ai_retry_delay_minutes"] if service._needs_event_evidence(event) else config["evidence_refresh_minutes"]
             if refreshed and now < refreshed + timedelta(minutes=delay):
@@ -391,6 +472,8 @@ class JiangsuSmartEventAutomation:
             for event in events.values():
                 if _is_archived(event):
                     continue
+                if event.get("tracking_result") or queue_closure(service, event, cards):
+                    continue
                 if not auto_dispatch_eligible(event, auto_watermark, lookback_hours=lookback):
                     continue
                 if gate is not None:
@@ -422,12 +505,13 @@ class JiangsuSmartEventAutomation:
 
         stock_blocked = sum(1 for card in cards if _auto_pending(card)
                             and not is_human_review_continuation(card)
+                            and not card.get("closure_key")
                             and not is_retry_resume(card, now=now,
                                                     lookback_hours=config.get("rescan_lookback_hours", 24))
                             and not auto_dispatch_eligible(events[card["event_id"]], auto_watermark,
                                                            lookback_hours=lookback))
         pending = [card for card in cards if _auto_pending(card)
-                   and (auto_watermark is None or is_human_review_continuation(card)
+                   and (auto_watermark is None or card.get("closure_key") or is_human_review_continuation(card)
                         or is_retry_resume(card, now=now,
                                            lookback_hours=config.get("rescan_lookback_hours", 24))
                         or auto_dispatch_eligible(events[card["event_id"]], auto_watermark,
@@ -435,7 +519,7 @@ class JiangsuSmartEventAutomation:
         if gate is not None:
             # 建卡时还没判定的告警（通知开启前的存量卡）若已全部抑制，这张自动卡不再执行。
             dropped = [card for card in pending
-                       if is_automatic_card(card) and not gate.wants(events[card["event_id"]])]
+                       if not card.get("closure_key") and is_automatic_card(card) and not gate.wants(events[card["event_id"]])]
             for card in dropped:
                 card["status"] = "已取消"
                 card["cancel_reason"] = "alarm_suppressed"
@@ -464,6 +548,12 @@ class JiangsuSmartEventAutomation:
             latest = await service.aload_store(event_ids={event_id})
             event = service._stored_event(latest, event_id)
             if event is None or _is_archived(event) or service._needs_event_evidence(event):
+                continue
+            if queued.get("closure_key"):
+                from app.services.jiangsu_smart_event_app_orders import closure_key
+                if queued["closure_key"] != closure_key(event):
+                    continue
+            if event.get("tracking_result") and is_automatic_card(queued):
                 continue
             related = [card for card in latest["tasks"] if card.get("event_id") == event_id]
             if any(card.get("status") == "执行中" for card in related):

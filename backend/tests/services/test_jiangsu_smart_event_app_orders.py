@@ -537,3 +537,55 @@ def test_only_final_provincial_approval_closes_matching_order():
     assert not project_workbench_event(event, review)["actions"]["archive"]
     event["app_fault_orders"]["B"]["fault_relation"] = "不同故障"
     assert not closure_blocker(event)
+
+
+def test_workflow_rounds_use_actual_submissions_and_keep_returns():
+    def row(step, hour, passed, submitted=True):
+        return dict(processStep=step, processEdtTime=f"2026-09-10 {hour}:00:00",
+                    processStatus=passed, isSubmit=submitted, submitRemark="审核说明")
+    review = row("FaultReview", 10, False)
+    detail = {"details": [review, row("FaultProcess", 11, True), row("FaultReview", 12, True),
+                          row("FaultApprove", 13, "false"), row("FaultApprove", 14, True, False)],
+              "workFlowInfo": {"stepList": [{"formCode": "FaultReview", "orderDetailDto": review}]}}
+    assert [(r["stage"], r["passed"]) for r in orders.workflow_rounds(detail)] == [
+        ("review", False), ("process", True), ("review", True), ("approve", False)]
+
+
+def test_review_only_change_does_not_trigger_evidence_delta():
+    from app.services.jiangsu_smart_event_automation import evidence_signature
+
+    def signature(status):
+        return evidence_signature({"sources": {"compliance": {"status": "success", "data": [
+            {"orderType": "Fault", "orderStatus": status}]}}})
+    assert signature("Doing") == signature("Finish")
+
+
+@pytest.mark.asyncio
+async def test_approval_invalidates_old_monitoring_once(monkeypatch):
+    now = datetime.now().astimezone()
+    link = dict(workingOrderCode="A", deviceId="D", match=orders.MATCHED, orderStatus="Doing")
+    event = dict(event_id="E", tracking_since=now.isoformat(), deviceId="D",
+                 evidence_fingerprint="old", app_fault_orders={"A": link})
+
+    class Service:
+        async def aload_store(self, **kwargs):
+            return {"events": [event]}
+
+        async def asave_store(self, store):
+            pass
+
+    async def read(code):
+        return {"wo": {"orderStatus": "Finish"}, "details": [
+            dict(processStep="FaultApprove", isSubmit=True, processStatus=True)]}
+
+    async def view(code, link, *, now):
+        return {"built_at": now.isoformat()}, False, "U"
+
+    monkeypatch.setattr(orders, "read_detail", read)
+    monkeypatch.setattr(orders, "build_view", view)
+    await orders.refresh(Service(), now)
+    assert link["approval"] == orders.APPROVED and "evidence_fingerprint" not in event
+    event["evidence_fingerprint"] = "fresh"
+    await orders.refresh(Service(), now + timedelta(days=1))
+    assert event["evidence_fingerprint"] == "fresh"
+    assert (await orders.refresh(Service(), now + timedelta(days=7)))["checked"] == 0

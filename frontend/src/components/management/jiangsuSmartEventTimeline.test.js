@@ -330,7 +330,7 @@ test('node icons and legend tell every event kind apart', () => {
   assert.deepEqual(icon({ kind: 'order_form' }), { kind: 'submit', icon: 'check', label: '提交处理' })
   assert.deepEqual(icon({ kind: 'mystery' }).kind, 'other')
   assert.deepEqual(SMART_EVENT_NODE_LEGEND.map(item => item.kind),
-    ['onset', 'clue', 'recovered', 'judgment', 'push', 'order', 'submit', 'feedback', 'dispatch', 'platform'])
+    ['onset', 'clue', 'recovered', 'judgment', 'push', 'order', 'submit', 'review', 'approve', 'feedback', 'dispatch', 'platform'])
 })
 
 test('研判轮次的结果短词：历史轮取落库事件类型，最新轮取事件类型或结论兜底', () => {
@@ -722,4 +722,19 @@ test('hourly tracks keep the target rows even without data and pair the comparis
   const all = smartEventTracks({ hourlyRecords, range, window, targets: [], siteCode: '3005A' })
   assert.deepEqual(all.main.map(track => track.code), ['PM10', 'PM2.5', 'SO2'])
   assert.deepEqual(all.rest, [])
+})
+
+test('跨日故障单按实际提交展示退回、重填与两级复核，重复行去重', () => {
+  const at = hour => `2026-12-08T${hour}:00:00`
+  const review = { stage: 'review', at: at(11), passed: false, note: '补充说明' }
+  const event = { app_fault_orders: { F: { workingOrderCode: 'F', createTime: '2026-12-07T23:30:00',
+    rounds: [{ stage: 'approve', at: at(14), passed: true }, review, review,
+      { stage: 'process', at: at(10) }, { stage: 'process', at: at(12) },
+      { stage: 'review', at: at(13), passed: true }, { stage: 'approve', at: at(15), passed: false }] } } }
+  const nodes = buildSmartEventNodes({ event })
+  assert.deepEqual(nodes.map(n => n.title),
+    ['运维建单', '提交处理', '运维单位复核 · 退回', '提交处理', '运维单位复核 · 通过', '省中心复核 · 通过', '省中心复核 · 退回'])
+  const range = smartEventReviewRange(event, { time_windows: { day: {
+    start: '2026-12-07T00:00:00', end: '2026-12-07T23:59:59' } } }, nodes, Date.parse(at(16)))
+  assert.ok(range.end >= Date.parse(at(15)))
 })

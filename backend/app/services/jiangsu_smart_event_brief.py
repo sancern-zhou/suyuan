@@ -224,6 +224,8 @@ def render_raw_alarm_row(record: dict) -> str:
 
 
 def _nature(reason: Any, new_count: int, clue_count: Any) -> str:
+    if reason == "case_closure":
+        return "省中心复核通过，最终闭环研判并更新案例。"
     if reason == "review_reject":
         return "人工审核退回后的增量研判：审核员退回了上一轮结论并给出人工判定意见。"
     if reason == "feedback":
