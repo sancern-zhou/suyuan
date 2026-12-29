@@ -93,3 +93,82 @@ def test_generation_is_deterministic_and_situation_specific():
     for situation in module.SITUATIONS:
         assert texts["C"][situation]["text"] == again["C"][situation]["text"]
     assert texts["C"]["maintenance_overlap"]["text"] != texts["C"]["missing_records"]["text"]
+
+
+def test_interleaved_tool_calls_require_exact_receipts():
+    record = _load_module().record_tool_event
+    calls, issues = [], []
+    for key in ("a", "b"):
+        record(calls, issues, "tool_use", {"tool_use_id": key, "tool_name": key})
+    for key in ("a", "b"):
+        record(calls, issues, "tool_result", {"tool_use_id": key, "is_error": key == "a"})
+    assert [c["success"] for c in calls] == [False, True]
+    assert not issues
+    for key in ("a", None, "unknown"):
+        record(calls, issues, "tool_result", {"tool_use_id": key, "is_error": False})
+    assert len(issues) == 3 and calls[0]["success"] is False
+
+
+def test_only_current_evidence_and_rules_are_readable(tmp_path):
+    m = _load_module()
+    files = [tmp_path / name / "evidence.json" for name in ("one", "two")]
+    for file in files:
+        file.parent.mkdir()
+        file.write_text("{}")
+    resolve = m.restricted_resolver(lambda _, path: Path(path), files[0])
+    assert resolve(None, files[0]) == files[0]
+    assert resolve(None, files[1]) is None
+    assert resolve(None, files[0].parent) is None
+    assert resolve(None, ASSET) is None
+    assert resolve(None, m.HERE.parents[1] / "skills/smart-event-judgment/SKILL.md")
+    assert m.restricted_resolver(lambda *_: None, files[0])(None, files[0]) is None
+
+
+def test_http_message_check_rejects_missing_truncated_and_leaked_guidance():
+    m, texts = _build_texts()
+    guide = texts["D"]
+    def audit(text, expected):
+        return m.audit_request({"messages": [{"role": "user", "content": [
+            {"type": "text", "text": "evidence.json " + text}]}]}, expected)
+    assert audit(guide, guide)["guidance_ok"]
+    assert audit("", None)["guidance_ok"]
+    assert not audit(guide[:-1], guide)["guidance_ok"]
+    assert not audit(guide, None)["guidance_ok"]
+    assert not audit("onsite_abnormal", None)["guidance_ok"]
+    assert m.audit_request({"messages": []}, None) is None
+
+
+def test_round_rotation_isolation_and_blind_export(tmp_path, monkeypatch):
+    import json
+    import sys
+
+    m = _load_module()
+    env = tmp_path / "empty"
+    env.touch()
+    root, out = tmp_path / "registry", tmp_path / "out"
+    observed = []
+
+    def fake_worker(command, check):
+        key = command[command.index("--worker") + 1]
+        case = Path(command[command.index("--registry") + 1])
+        observed.append(command[command.index("--groups") + 1])
+        assert check and case == root / key and len(key) == 32
+        case.mkdir()
+        (case / "evidence.json").write_text("{}")
+        runs = out / "runs"
+        runs.mkdir(exist_ok=True)
+        (runs / f"{key}.json").write_text(json.dumps(dict(
+            run_id=key, group=observed[-1], valid_run=True, submitted=True)))
+        (runs / f"{key}.transcript.json").write_text(json.dumps({"tool_calls": [
+            dict(tool="jiangsu_submit_smart_event_judgment", success=True, args={"answer": 1})]}))
+
+    monkeypatch.setattr(m.subprocess, "run", fake_worker)
+    monkeypatch.setattr(sys, "argv", [str(EXPERIMENT), "--smoke", "--round", "2",
+                                      "--registry", str(root), "--out", str(out), "--env", str(env)])
+    with monkeypatch.context() as ctx:
+        for key in ("PROJECT", "DATA_REGISTRY_DIR", "SMART_EVENT_STORAGE", "TASK_REVIEW_STORAGE"):
+            ctx.setenv(key, "test")
+        m.main()
+    assert observed == ["C", "D", "A"]
+    rows = json.loads((out / "blind.json").read_text(encoding="utf-8"))
+    assert len(rows) == 3 and all(set(row) == {"id", "evidence", "submission"} for row in rows)
