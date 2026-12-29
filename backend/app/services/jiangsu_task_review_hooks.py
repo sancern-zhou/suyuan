@@ -4,6 +4,7 @@ import structlog
 from app.services.jiangsu_work_order_review_workbench import is_compact_submission, is_fault_work_order_record
 from app.services.task_review_hooks import (
     register_decision_listener,
+    register_decision_validator,
     register_submission_validator,
 )
 
@@ -73,9 +74,30 @@ def _reject_rerun_listener(record, decision, actor, session_id=None) -> None:
         logger.warning("smart_event_review_reject_rerun_hook_failed", error=str(exc))
 
 
+def _check_event_closure(record, decision):
+    from app.services.jiangsu_smart_event import JiangsuSmartEventService, SMART_EVENT_TASK_ID
+    from app.services.jiangsu_smart_event_closure import closure_blocker
+
+    if record.get("task_id") != SMART_EVENT_TASK_ID or decision.get("action") != "confirm":
+        return
+    event_id = record.get("subject_id")
+    service = JiangsuSmartEventService()
+    store = service._load_store(event_ids={event_id})
+    event = service._stored_event(store, event_id)
+    if not event or event.get("review_id") != record.get("review_id"):
+        raise ValueError("事件或研判版本已更新，请刷新后再归档")
+    reason = closure_blocker(event)
+    if reason:
+        raise ValueError(f"{reason}，暂不可归档")
+    if any(card.get("event_id") == event_id and card.get("task_type") == "ai_judgment"
+           and card.get("status") in {"待执行", "待调度", "执行中"} for card in store.get("tasks", [])):
+        raise ValueError("研判尚未完成，暂不可归档")
+
+
 def register_task_review_hooks() -> None:
     """把江苏审核生命周期钩子注册进共享注册表（幂等）。"""
     register_submission_validator(_removal_declaration_validator)
     register_submission_validator(_smart_event_compact_validator)
+    register_decision_validator(_check_event_closure)
     register_decision_listener(_sync_evidence_listener)
     register_decision_listener(_reject_rerun_listener)

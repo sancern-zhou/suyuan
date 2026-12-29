@@ -34,6 +34,17 @@ def reset_background_sync_state(monkeypatch, tmp_path):
     JiangsuSmartEventService._background_sync_started_at = None
 
 
+@pytest.mark.parametrize(("fields", "expected"), [
+    ({"id": 0, "alarmId": 42}, "0"),
+    ({"id": "", "alarmId": 42, "callId": 99}, "42"),
+    ({"alarmId": None, "callId": 99}, "99"),
+])
+def test_normalize_alarm_clue_uses_platform_alarm_id(fields, expected):
+    event = normalize_alarm_event({**fields, "code": "A", "alarmtime": "2026-09-09 08:00:00"})
+    assert event["event_id"] == f"alarm:{expected}"
+    assert event["clue_tags"][0]["clue_id"] == expected
+
+
 def test_normalize_alarm_keeps_pending_status_and_source_tag():
     event = normalize_alarm_event({
         "id": 12,
@@ -2200,7 +2211,9 @@ def test_linked_app_fault_order_blocks_dispatch_until_voided(tmp_path):
 
     def link(status):
         store = service._load_store()
-        store['events'][0]['app_fault_orders'] = {'FA1': {'workingOrderCode': 'FA1', 'orderStatus': status}}
+        store['events'][0]['app_fault_orders'] = {'FA1': {
+            'workingOrderCode': 'FA1', 'orderStatus': status, 'match': 'station_day_device',
+        }}
         service._save_store(store)
 
     link('Doing')

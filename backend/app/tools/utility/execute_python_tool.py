@@ -44,6 +44,7 @@ from app.agent.context.data_shape import MAX_SHAPE_COLUMNS
 from app.utils.path_config import (
     PROJECT_ROOT,
     agent_declared_input_roots,
+    check_read_guards,
     describe_agent_read_policy,
     format_agent_path,
     get_charts_dir,
@@ -287,9 +288,30 @@ class ExecutePythonTool(LLMTool):
                 )
             if not path.is_file():
                 raise ValueError(f"input_files[{index}] 文件不存在或不是普通文件: {format_agent_path(path)}")
+            # Registered read guards (path_config.register_read_guard) apply to declared inputs the
+            # same way as to read_file: a per-run protected resource is only readable while the
+            # current execution context is authorized for it.
+            if not check_read_guards(path):
+                raise ValueError(
+                    f"input_files[{index}] 是受保护资源，当前执行上下文无权读取: {format_agent_path(path)}"
+                )
             if str(path) not in resolved_files:
                 resolved_files.append(str(path))
         return resolved_files
+
+    def _check_code_reads(self, code: str) -> None:
+        """Literal file reads written in the code must pass the same registered read guards.
+
+        This sees only literal (or plainly assigned) paths, so it is a best-effort backstop for
+        deployments without a filesystem sandbox; it does not replace one.
+        """
+        for raw in self._find_data_file_accesses(code):
+            try:
+                path = resolve_agent_path(raw)
+            except (OSError, ValueError):
+                continue
+            if not check_read_guards(path):
+                raise ValueError(f"代码直接读取受保护资源，当前执行上下文无权读取: {format_agent_path(path)}")
 
     def _build_allowed_data_files_payload(self, code: str, context, input_files=None) -> str:
         """Build a small allowlist; the child loads data instead of embedding it in code."""
@@ -416,6 +438,7 @@ class ExecutePythonTool(LLMTool):
 
         try:
             declared_inputs = self._validate_input_files(input_files, context)
+            self._check_code_reads(code)
         except (ValueError, OSError) as exc:
             return {
                 "status": "failed", "success": False,

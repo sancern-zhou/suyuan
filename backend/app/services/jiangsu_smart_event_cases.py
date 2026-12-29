@@ -92,7 +92,21 @@ def effective_field_conclusion(event) -> tuple[str | None, dict | None]:
     多张工单都有有效完结时取最近完结的一张。作废的工单、再次完结时结论被清空的
     工单（撤回）和退回重做中的工单，其结论都不再有效。
     """
-    finished = [state for state in platform_order_states(event).values() if state["state"] == "finished"]
+    from app.services.jiangsu_smart_event_closure import APPROVED, MATCHED
+
+    links = {code.casefold(): link for code, link in (event.get("app_fault_orders") or {}).items()}
+    finished = []
+    for key, state in platform_order_states(event).items():
+        if state["state"] != "finished":
+            continue
+        link = links.get(key)
+        if link is not None and not (
+            link.get("match") == MATCHED and link.get("orderStatus") == "Finish"
+            and link.get("approval") == APPROVED and link.get("fault_relation") == "同一故障"
+            and not link.get("error")
+        ):
+            continue
+        finished.append(state)
     if not finished:
         return None, None
     latest = max(finished, key=lambda state: state["position"])

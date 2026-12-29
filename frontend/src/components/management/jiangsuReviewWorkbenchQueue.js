@@ -306,7 +306,7 @@ const SMART_EVENT_QUEUE_COLUMNS = [
   { key: 'type', label: '事件类型', width: 104, format: item => item.row.event_type || '—' },
   { key: 'impact', label: '数据影响', width: 78, format: item => item.row.ai_data_impact || '—' },
   { key: 'level', label: '建议等级', width: 50, format: item => item.row.ai_suggested_level || '—' },
-  { key: 'stage', label: '事件状态', width: 72, format: item => item.row.status || '待复核' },
+  { key: 'stage', label: '事件状态', width: 112, format: item => item.row.status || '待复核' },
   { key: 'occurredAt', label: '更新时间', width: 70, format: item => shortStamp(item.occurredAt) }
 ]
 
@@ -315,7 +315,7 @@ const optionList = values => optionsFromValues(Array.isArray(values) ? values : 
 // 派单表单的系统预填在行上（dispatch_draft），报警类型的选项随列表接口返回。
 async function runSmartEventDispatch(item, values) {
   const draft = item.row.dispatch_draft || {}
-  await dispatchJiangsuSmartEventOrder(item.subjectId, {
+  const receipt = await dispatchJiangsuSmartEventOrder(item.subjectId, {
     order_type: values.order_type,
     urgency_type: values.urgency_type,
     // 下发方式与指派人员沿用系统预填（可由智能体修改待派发草稿）；队列表单不单独让填
@@ -324,6 +324,8 @@ async function runSmartEventDispatch(item, values) {
     title: values.title,
     description: values.description
   })
+  if (receipt?.dispatch_state === 'failed') throw new Error('平台未建单，请核对后重试')
+  if (receipt?.dispatch_state === 'unknown') throw new Error('派单结果待回查，请勿重复提交')
 }
 
 // 派单表单打开时记下当前待派发草稿；提交前若智能体或队列刷新改过草稿/可派单状态，
@@ -377,7 +379,7 @@ export const SMART_EVENT_ROW_ACTIONS = Object.freeze([
     label: '派单',
     when: item => item.row.actions?.dispatch === true,
     submitLabel: '提交派单',
-    success: '派单已提交，事件进入待反馈',
+    success: '派单已提交，平台工单已确认',
     draftToken: dispatchDraftToken,
     draftBlocked: dispatchDraftBlocked,
     fields: [

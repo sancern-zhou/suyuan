@@ -65,6 +65,8 @@ class Check(task_review.ReviewModel):
 
 
 class SmartEventJudgment(task_review.ReviewModel):
+    fault_relations: dict[str, Literal["同一故障", "不同故障", "待核实"]] = Field(
+        default_factory=dict, description="仅对本轮反馈的 APP 故障工单逐单判断与本事件的关系，键为工单号。")
     event_type: rules.EventType = Field(description="研判得到的事件类型，取事件类型字典中的固定值")
     data_impact: rules.DataImpact = Field(description="监测数据是否受损；无法确认时填待确认并说明缺口")
     compliance_explanation_result: rules.ComplianceResult = Field(
@@ -311,6 +313,10 @@ def _build_submission(judgment: SmartEventJudgment, *, event_id: str, execution_
         sections.append(rules.history_section(judgment.history_comparison))
     if incremental:
         sections.append(rules.continuity_section(same_cause, continuity_basis or ""))
+    if judgment.fault_relations:
+        sections.append({"title": "工单关联", "fields": [
+            {"key": f"fault_relation@{code}", "label": code, "value": relation}
+            for code, relation in judgment.fault_relations.items()]})
     submission = {
         "subject_id": event_id,
         "event_id": execution_event_id,
@@ -386,6 +392,15 @@ def _check_round(judgment: SmartEventJudgment, context) -> tuple[TaskEvent, dict
     continuity = payload.get("continuity_context") or None
     problems = _round_problems(judgment, smart_event, continuity)
     problems.extend(_guidance_citation_problems(judgment, str(event_id)))
+    expected_codes = set((continuity or {}).get("fault_order_codes") or [])
+    if set(judgment.fault_relations) != expected_codes:
+        problems.append("fault_relations 须逐单填写本轮 APP 反馈工单，范围为 " + "、".join(sorted(expected_codes)))
+    for code in expected_codes:
+        link = (current.get("app_fault_orders") or {}).get(code) or {}
+        version = (continuity.get("fault_order_versions") or {}).get(code)
+        if (link.get("match") != "station_day_device" or link.get("form_version") != version
+                or link.get("orderStatus") == "Invalid" or link.get("approval") == "省中心已退回"):
+            problems.append(f"工单 {code} 已失效，停止本轮提交")
     onsite_problem = _onsite_review_problem(payload, judgment)
     if onsite_problem:
         problems.append(onsite_problem)

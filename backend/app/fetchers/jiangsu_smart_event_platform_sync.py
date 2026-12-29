@@ -98,6 +98,20 @@ class JiangsuSmartEventPlatformSyncFetcher(DataFetcher):
         temporary.write_text(json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8")
         temporary.replace(self._state_path)
 
+    async def _recover_dispatch(self, service, event, started):
+        """只读回查。结果不明时绝不重复发起建单。"""
+        from app.tools.jiangsu.platform_workflow import resolve_created_alarm_order_code
+
+        code = await asyncio.wait_for(resolve_created_alarm_order_code(
+            station_code=str(event["dispatch_station"]), order_type=event["platform_order_type"],
+            order_title=event["dispatch_title"][:50], created_after=started.astimezone().replace(tzinfo=None),
+            strict=True), timeout=10)
+        if not code:
+            return None
+        return await asyncio.to_thread(
+            service.record_platform_dispatch, event["event_id"],
+            {"status": "linked", "work_order_code": code, "recovered": True})
+
     async def fetch_and_store(self) -> dict[str, Any]:
         from app.tools.jiangsu.platform_workflow import platform_writeback_enabled
 
@@ -118,11 +132,27 @@ class JiangsuSmartEventPlatformSyncFetcher(DataFetcher):
             logger.exception("jiangsu_case_reference_lookup_failed")
             refs, failures = set(), 1
         pending, watching, protected = [], [], []
+        recovered = attempts = 0
         for event in store.get("events", []):
             if not isinstance(event, dict):
                 continue
             archived = event.get("archived") or event.get("event_status") == "已归档"
             event_id = str(event.get("event_id") or "")
+            if not archived and event.get("dispatch_state") in {"unknown", "submitting"}:
+                started = _parse_local(event.get("dispatch_started_at"), now)
+                if not started or now - started < timedelta(minutes=2) or attempts >= 5:
+                    continue
+                attempts += 1
+                try:
+                    resolved = await self._recover_dispatch(service, event, started)
+                except Exception as exc:
+                    logger.warning("smart_event_dispatch_recheck_failed", event_id=event_id, error=type(exc).__name__)
+                    resolved = None
+                if not resolved:
+                    failures += 1
+                    continue
+                event = resolved
+                recovered += 1
             code = str(event.get("platform_order_code") or "").strip()
             kind = str(event.get("platform_order_type") or "").strip() or "Fault"
             orders = platform_order_states(event)
@@ -139,6 +169,8 @@ class JiangsuSmartEventPlatformSyncFetcher(DataFetcher):
                 if order["state"] != "finished" or not order["conclusion"]:
                     continue
                 number = order["code"]
+                if number in (event.get("app_fault_orders") or {}):
+                    continue  # APP 故障单走 FaultApprove 详单回查，不能按告警单类型审核。
                 if not archived and number.casefold() == code.casefold():
                     at = _parse_local(order["at"], now)
                     if at and now - at <= timedelta(days=_POST_FINISH_WATCH_DAYS):
@@ -157,7 +189,7 @@ class JiangsuSmartEventPlatformSyncFetcher(DataFetcher):
         tracked = (reserved + pending + watching)[:_MAX_TRACKED_EVENTS]
         if not tracked:
             if failures:
-                return {"success": False, "status": "failed", "summary": "案例引用读取失败"}
+                return {"success": False, "status": "failed", "summary": "案例引用或平台派单回查未完成"}
             return {"success": True, "status": "empty", "summary": "无待回流的平台派单事件"}
 
         api = _JiangsuAuthenticatedApi(source="ops")
@@ -249,7 +281,7 @@ class JiangsuSmartEventPlatformSyncFetcher(DataFetcher):
                 finished += 1
         await asyncio.to_thread(self._write_state, state)
         result = {
-            "tracked_events": len(tracked),
+            "tracked_events": len(tracked), "recovered_dispatches": recovered,
             "watched_events": len(reserved) + min(len(watching), max(0, _MAX_TRACKED_EVENTS - len(reserved) - len(pending))),
             "rechecked_events": rechecked,
             "synced_events": synced,

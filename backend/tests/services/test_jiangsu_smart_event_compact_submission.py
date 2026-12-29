@@ -542,3 +542,36 @@ async def test_narrative_notes_citing_guidance_are_rejected(running):
         narrative={"alarm": "a", "cause": "b", "impact": "c",
                    "onset_note": "按 diagnostic_guidance 的候选确定 01:00 开始"}))
     assert result["success"] is False and "不能作为本案证据" in result["summary"]
+
+@pytest.mark.asyncio
+async def test_app_order_match_is_bound_to_current_feedback_and_archive(running, monkeypatch):
+    from app.services.jiangsu_task_review_hooks import _check_event_closure
+    from app.services.jiangsu_smart_event_closure import MATCHED, APPROVED
+
+    context, execution, claim, current, card = running
+    claim.event_snapshot["payload"]["continuity_context"] = {
+        "mode": "incremental", "fault_order_codes": ["FA1"], "fault_order_versions": {"FA1": "v1"}}
+    link = {"match": MATCHED, "form_version": "v1", "orderStatus": "Doing", "forms": [{"remark": "核查"}]}
+    current["app_fault_orders"] = {"FA1": link}
+    submit = tool.SubmitSmartEventJudgmentTool()
+    args = judgment(same_cause="true", continuity_basis="设备和时段一致")
+    for relations in ({}, {"FA2": "同一故障"}):
+        result = await submit.execute(context=context, **args, fault_relations=relations)
+        assert not result["success"] and "fault_relations" in result["summary"]
+    link["form_version"] = "v2"
+    assert not (await submit.execute(context=context, **args, fault_relations={"FA1": "同一故障"}))["success"]
+    link["form_version"] = "v1"
+    result = await submit.execute(context=context, **args, fault_relations={"FA1": "同一故障"})
+    assert result["success"], result
+    review_id = current["review_id"] = result["data"]["review_id"]
+    record = task_review.load_review(review_id)
+    assert any(field["key"] == "fault_relation@FA1" and field["value"] == "同一故障"
+               for section in record["sections"] for field in section["fields"])
+    card["status"] = "已完成"
+    monkeypatch.setattr(task_review_hooks, "_decision_validators", [_check_event_closure])
+    decision = {"action": "archive", "version": record["version"], "comment": "", "data_impact": []}
+    with pytest.raises(ValueError, match="省中心"):
+        task_review.decide_review(review_id, decision, {"user_id": "user"})
+    assert task_review.load_review(review_id)["status"] == "pending_review"
+    link.update(orderStatus="Finish", approval=APPROVED)
+    assert task_review.decide_review(review_id, decision, {"user_id": "user"})["status"] == "archived"

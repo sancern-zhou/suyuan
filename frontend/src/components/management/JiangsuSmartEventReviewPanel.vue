@@ -21,7 +21,7 @@
                这时不再显示下面的待派发工单（运维已在处置，避免再派一张）；没有视图时退回摘要 -->
           <template v-if="appFaultOrders.length">
             <h5 class="sep-heading">关联故障工单</h5>
-            <p class="sep-draft-note">运维人员在运维平台自建的故障单，按同站同建单日关联，非本系统派发；故障原因和数据影响需结合工单内容核实。</p>
+            <p class="sep-draft-note">同站同日同设备匹配，待核对的工单不影响派单。</p>
             <article v-for="order in appFaultOrders" :key="order.workingOrderCode" class="sep-app-order" :data-order-code="order.workingOrderCode">
               <button
                 type="button"
@@ -32,6 +32,7 @@
                 <strong>{{ order.workingOrderCode }} · {{ order.orderStatusStr || order.orderStatus }}</strong>
                 <span>{{ collapsedOrders.has(order.workingOrderCode) ? '展开' : '收起' }}</span>
               </button>
+              <p class="sep-draft-note">{{ orderState(order) }}</p>
               <template v-if="!collapsedOrders.has(order.workingOrderCode)">
                 <JiangsuFaultWorkOrderFullView
                   v-if="order.view"
@@ -48,6 +49,8 @@
                     {{ form.operator }} {{ form.processed_at }}<template v-if="formDetail(form)"> · {{ formDetail(form) }}</template> · {{ form.remark || '未填处理说明' }}
                   </p>
                 </template>
+                <button v-if="appAttachmentFailures[order.workingOrderCode]?.length" type="button"
+                  class="sep-retry" @click="loadAppAttachments(true)">重试加载附件</button>
                 <p v-if="order.error" class="sep-order-pending">工单更新失败，完整内容请在运维平台核对</p>
                 <p v-else-if="order.view_error" class="sep-order-pending">完整工单获取失败，以上为摘要；请在运维平台核对</p>
               </template>
@@ -102,6 +105,9 @@
           </div>
         </div>
         <p v-if="error" class="sep-error" role="alert">{{ error }}</p>
+        <div v-if="event.round_changes?.length" class="sep-round-changes" aria-label="本轮变化">
+          <strong>本轮变化</strong><span v-for="change in event.round_changes" :key="change">{{ change }}</span>
+        </div>
         <JiangsuSmartEventTimeline
           :key="`${event.event_id}:${review?.version || 0}`"
           :event="event"
@@ -168,11 +174,11 @@ const event = computed(() => detail.value?.event || {})
 const review = computed(() => detail.value?.review || null)
 const operationRecords = computed(() => [...(Array.isArray(event.value.operation_records) ? event.value.operation_records : [])]
   .sort((a, b) => toTime(a.created_at) - toTime(b.created_at)))
-const dispatchRecord = computed(() => operationRecords.value.find(record => record.action === 'dispatch_order'))
-const dispatched = computed(() => Boolean(event.value.platform_order_code || dispatchRecord.value))
+const dispatchRecord = computed(() => [...operationRecords.value].reverse().find(record => record.action === 'dispatch_order'))
+const dispatched = computed(() => !["failed", "voided"].includes(event.value.dispatch_state) && Boolean(event.value.platform_order_code || dispatchRecord.value))
 const flowRecords = computed(() => operationRecords.value.filter(record => record !== dispatchRecord.value))
 const humanDecision = computed(() => review.value?.human_decision || null)
-const statusLabel = computed(() => props.item?.row?.status || event.value.event_status || '待复核')
+const statusLabel = computed(() => event.value.closure_blocker || props.item?.row?.status || event.value.event_status || '待复核')
 const statusClass = computed(() => ({
   review: 'is-pending', working: 'is-working', blocked: 'is-blocked', done: 'is-done',
 }[props.item?.stage] || 'is-pending'))
@@ -182,8 +188,16 @@ const draft = computed(() => event.value.dispatch_draft || {})
 // 关联故障单：未作废的单在处置中，这时不再展示待派发工单；全部作废后恢复
 const appFaultOrders = computed(() => Object.values(event.value.app_fault_orders || {})
   .filter(order => order && order.workingOrderCode))
-const hasActiveFaultOrder = computed(() => appFaultOrders.value.some(order => order.orderStatus !== 'Invalid'))
-const showDraft = computed(() => props.item?.row?.actions?.dispatch !== false && statusLabel.value !== '已归档'
+const matched = order => order.match === 'station_day_device' && order.fault_relation !== '不同故障'
+const orderState = order => {
+  if (order.orderStatus === 'Invalid') return '已作废'
+  if (order.match === 'device_mismatch') return '设备不符 · 未关联'
+  if (order.fault_relation === '不同故障') return '不同故障 · 未关联'
+  if (!matched(order)) return '设备待核对 · 未关联'
+  return [order.fault_relation || '同设备', order.approval || '待核实审核状态'].join(' · ')
+}
+const hasActiveFaultOrder = computed(() => appFaultOrders.value.some(order => matched(order) && order.orderStatus !== 'Invalid'))
+const showDraft = computed(() => event.value.dispatch_allowed !== false && props.item?.row?.actions?.dispatch !== false && statusLabel.value !== '已归档'
   && !hasActiveFaultOrder.value && Boolean(draft.value.title || draft.value.description))
 // 故障处理表单的处理方式：远程处理或现场维修/返厂维修/换回原机等（与工单审核面板同口径）
 const formDetail = form => {
@@ -198,6 +212,7 @@ function toggleOrder(code) {
   if (next.has(code)) next.delete(code)
   else next.add(code)
   collapsedOrders.value = next
+  void loadAppAttachments()
 }
 
 // 关联故障单的附件：回查时已下载到本机，经附件接口取成对象地址。附件集合没变（队列刷新、
@@ -222,31 +237,33 @@ function releaseAppAttachments() {
   previewUrl.value = null
   previewTall.value = false
 }
-async function loadAppAttachments() {
-  const orders = appFaultOrders.value.filter(order => order.view?.data?.attachments?.length)
+async function loadAppAttachments(force = false) {
+  const orders = appFaultOrders.value.filter(order => !collapsedOrders.value.has(order.workingOrderCode) && order.view?.data?.attachments?.length)
   const signature = orders.map(order => `${order.workingOrderCode}:${
-    order.view.data.attachments.map(item => `${item.fileName}|${item.size_bytes}|${item.download_status}`).join(',')}`).join(';')
-  if (signature === appAttachmentSignature) return
+    order.view.data.attachments.map(item => `${item.id}|${item.sha256}|${item.fileName}|${item.size_bytes}|${item.download_status}`).join(',')}`).join(';')
+  if (!force && signature === appAttachmentSignature) return
   releaseAppAttachments()
   appAttachmentSignature = signature
   const seq = appAttachmentSeq
   const eventId = props.eventId
   const urls = {}
   const failed = {}
-  await Promise.all(orders.map(async order => {
-    const code = order.workingOrderCode
-    await Promise.all(order.view.data.attachments.map(async (attachment, index) => {
-      if (attachment?.download_status !== 'success') return
+  const jobs = orders.flatMap(order => order.view.data.attachments.map((item, index) =>
+    ({ code: order.workingOrderCode, index, item }))).filter(job => job.item?.download_status === 'success')
+  const queue = jobs.values()
+  async function worker() {
+    for (const { code, index } of queue) {
+      if (seq !== appAttachmentSeq) return
       try {
-        urls[code] = urls[code] || {}
+        urls[code] ||= {}
         urls[code][index] = await fetchJiangsuSmartEventAppFaultOrderAttachmentUrl(eventId, code, index)
       } catch {
-        // 单个附件取不到不阻断展示：卡片上标"加载失败"
-        failed[code] = failed[code] || new Set()
+        failed[code] ||= new Set()
         failed[code].add(index)
       }
-    }))
-  }))
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(3, jobs.length) }, worker))
   if (seq !== appAttachmentSeq) {
     Object.values(urls).forEach(items => Object.values(items).forEach(url => URL.revokeObjectURL(url)))
     return
@@ -336,7 +353,7 @@ function resetPaneWidth() {
 }
 
 onMounted(() => { void load() })
-onBeforeUnmount(releaseAppAttachments)
+onBeforeUnmount(() => { ++loadSeq; releaseAppAttachments() })
 // 队列刷新（行状态、审核版本、更新时间变化）或动作后重新取详情，右栏时序图随版本重建；
 // 待派发工单草稿被智能体修改后也需重新读取左侧工单信息。
 watch(() => [
@@ -501,4 +518,9 @@ watch(() => [
 .sep-status.is-working { background: var(--color-primary-bg); color: var(--color-primary-active); }
 .sep-status.is-blocked { background: rgba(245, 34, 45, .12); color: #cf1322; }
 .sep-status.is-done { color: var(--text-3); }
+.sep-round-changes {
+  display: flex; flex-wrap: wrap; gap: 4px 16px; padding: 7px 12px;
+  background: #eef6ff; color: #164375; font-size: 13px; line-height: 1.5;
+}
+.sep-retry { color: #1757ab; background: transparent; border: 0; cursor: pointer; }
 </style>
