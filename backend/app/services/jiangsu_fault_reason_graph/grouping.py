@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
+from app.services.jiangsu_alarm_identity import alarm_record_id
 from app.services.jiangsu_fault_reason_graph.mapping import (
     PhenomenonMap,
     instrument_template_issue,
@@ -95,7 +96,7 @@ def _overlaps(a: tuple[datetime | None, datetime | None], b: tuple[datetime | No
 
 def _tag_factor(tag: dict[str, Any], pollutant_by_id: dict[str, str | None]) -> str | None:
     """线索的结构化因子：证据记录的 pollutant 字段优先，其次 tag_object 的首词。"""
-    clue_id = str(tag.get("clue_id") or "")
+    clue_id = str(tag.get("clue_id", ""))
     if clue_id in pollutant_by_id:
         return pollutant_by_id[clue_id]
     first = str(tag.get("tag_object") or "").split()[:1]
@@ -115,9 +116,9 @@ def build_groups(
     pollutant_raw_by_id: dict[str, Any] = {}
     call_type_by_id: dict[str, str] = {}
     for record in records:
-        if not isinstance(record, dict) or record.get("id") in (None, ""):
+        key = alarm_record_id(record)
+        if key is None:
             continue
-        key = str(record["id"])
         if record.get("pollutant") not in (None, ""):
             pollutant_raw_by_id[key] = record.get("pollutant")
             pollutant_by_id[key] = normalize_factor(record.get("pollutant"))
@@ -125,7 +126,7 @@ def build_groups(
             call_type_by_id[key] = str(record["callType"])
 
     def call_type_of(tag: dict[str, Any]) -> str | None:
-        return call_type_by_id.get(str(tag.get("clue_id") or ""))
+        return call_type_by_id.get(str(tag.get("clue_id", "")))
 
     def reading(tag: dict[str, Any]):
         """一条线索的 (rule, factor, parameter, device_model, issue)；受控模板规则逐线索核对。
@@ -142,7 +143,7 @@ def build_groups(
         parsed = parse_instrument_parameter_alarm(tag.get("tag_object"))
         if parsed is None:
             return rule, None, None, None, ("info_missing", f"仪器告警模板不匹配（{template}）")
-        raw_pollutant = pollutant_raw_by_id.get(str(tag.get("clue_id") or ""))
+        raw_pollutant = pollutant_raw_by_id.get(str(tag.get("clue_id", "")))
         template_factor = normalize_factor(parsed.factor)
         factor: str | None = None
         issue: tuple[str, str] | None = None

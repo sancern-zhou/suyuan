@@ -31,6 +31,7 @@ import structlog
 
 from app.config.config_manager import config_manager
 from app.scheduled_tasks.models import TaskEvent
+from app.services.jiangsu_alarm_identity import alarm_record_id
 from app.services.jiangsu_smart_event_automation import (
     AUTOMATION_DEFAULTS,
     auto_dispatch_eligible,
@@ -295,7 +296,7 @@ def _first(record: dict[str, Any], *keys: str) -> Any:
 
 
 def _stable_id(record: dict[str, Any]) -> str:
-    raw = _first(record, "id", "alarmId", "callId", "uniqueCode")
+    raw = alarm_record_id(record) or record.get("uniqueCode")
     if raw not in (None, ""):
         return f"alarm:{raw}"
     material = json.dumps(record, ensure_ascii=False, sort_keys=True, default=str)
@@ -471,7 +472,7 @@ def normalize_alarm_event(record: dict[str, Any]) -> dict[str, Any]:
         "tag_start_time": start,
         "tag_end_time": end,
         "tag_confidence": None,
-        "clue_id": str(_first(record, "id", "alarmId", "callId") or event_id),
+        "clue_id": alarm_record_id(record) or event_id,
         "tag_display_text": f"报警：{label}（{alarm_content[:120]}）" if alarm_content else f"报警：{label}",
     }
     detail = alarm_content[:160] if alarm_content else label

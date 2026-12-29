@@ -181,6 +181,23 @@ def _with_pollutant(event: dict, pollutant, alarm_id: str = "201") -> dict:
     return event
 
 
+@pytest.mark.parametrize("key", ["id", "alarmId", "callId"])
+@pytest.mark.parametrize("pollutant", ["PM2.5", "PM10"])
+def test_alarm_identifier_aliases_preserve_structured_factor(key, pollutant):
+    event = _event([_tag("alarm:1", TAG_NAME, FLOW_TAG, clue_id="201")])
+    alarm = {key: 201, "callType": "Instrument", "pollutant": pollutant}
+    event["evidence"] = {"alarms": [alarm]}
+    result = build_groups(event, _repo_mapping())
+    if pollutant == "PM2.5":
+        assert not result.groups
+        (note,) = result.notes
+        assert note.status == "conflict" and note.refs == ("alarm:1",)
+    else:
+        assert not result.notes
+        (group,) = result.groups
+        assert group.factor == "PM10"
+
+
 def test_structured_factor_and_template_factor_conflict_in_both_directions():
     """结构化 pollutant 与模板因子不一致（两方向）都记冲突，不命中因子专属路径、不混入未登记缺口。"""
     mapping = _repo_mapping()
