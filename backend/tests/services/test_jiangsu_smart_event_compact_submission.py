@@ -283,7 +283,7 @@ async def test_rejects_stale_or_mismatched_execution(running, change):
 
 def _pin_evidence_package(running, tmp_path, *, door_at="2026-12-11T00:53:26", video_at="2026-12-11 00:59:53",
                            with_door=True, with_orders=True):
-    """给本轮执行挂一份证据包。默认：门禁与抓拍都在触发前 6 小时内，当日有同站计划工单。"""
+    """给本轮执行挂一份证据包。默认：门禁与抓拍都在触发前 3 小时内，当日有同站计划工单。"""
     context, _execution, claim, _current, _card = running
     index = tmp_path / "evidence" / "index.json"
     index.parent.mkdir(exist_ok=True)
@@ -393,7 +393,7 @@ async def test_onsite_override_note_is_kept_on_the_review_card(running, tmp_path
 
 @pytest.mark.asyncio
 async def test_onsite_review_stays_quiet_without_nearby_presence(running, tmp_path):
-    """门禁与抓拍离触发都在 6 小时以外：当日有计划单也不催促，仍由模型判断。"""
+    """门禁与抓拍离触发都在 3 小时以外：当日有计划单也不催促，仍由模型判断。"""
     context = _pin_evidence_package(running, tmp_path, door_at="2026-12-10T18:00:00",
                                     video_at="2026-12-11 08:00:00")
     result = await tool.SubmitSmartEventJudgmentTool().execute(context=context, **judgment())
@@ -403,12 +403,12 @@ async def test_onsite_review_stays_quiet_without_nearby_presence(running, tmp_pa
 
 @pytest.mark.asyncio
 async def test_captures_without_door_or_plan_order_still_need_compliance_review(running, tmp_path):
-    """只有安防抓拍、没有门禁记录和计划单：计划工单非必须，先按合规运维核查，不能直接判仪器故障或人为干扰。"""
+    """只有安防抓拍、没有门禁记录和计划单：计划工单非必须，事件类型定为合规运维核查，不能直接判仪器故障或人为干扰。"""
     context = _pin_evidence_package(running, tmp_path, with_door=False, with_orders=False)
     submit = tool.SubmitSmartEventJudgmentTool()
     result = await submit.execute(context=context, **judgment())
     assert result["success"] is False, result
-    assert "线索前后 6 小时内" in result["summary"] and "合规运维核查" in result["summary"]
+    assert "线索前后3小时内" in result["summary"] and "事件类型定为合规运维核查" in result["summary"]
     assert task_review.list_reviews(pending_only=False) == []
     result = await submit.execute(
         context=context, **judgment(event_type="疑似人员进入采样区干扰操作",

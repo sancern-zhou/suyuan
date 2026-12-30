@@ -170,11 +170,13 @@ def test_smart_event_skill_identity_attribution_and_onsite_anchor():
     assert "受信后台研判任务" in skill and "工作台只读协作" in skill and "普通问答" in skill
     assert "不得提交正式研判、反馈、派单或归档" in skill
     assert "不得仅凭工具列表缺项推断部署版本" in skill
-    assert "六小时规则按代码给出的窗口使用" in skill
-    assert "首条线索前六小时至首条，以及末条线索前后六小时" in skill
+    assert "三小时规则按代码给出的窗口使用" in skill
+    assert "首条线索前三小时至首条，以及末条线索前后三小时" in skill
     assert "工单可后补" in skill
     assert "计划工单或故障单不是必要条件" in skill
     assert "触发后到场是处置线索，不解释异常初因" in skill
+    # 2026-12-30：命中即定为合规运维核查，不因无作业内容回退成仪器故障类；入口页不写字段名
+    assert "事件类型就定为「合规运维核查」，不因查不到作业内容回退为仪器故障类" in skill
     assert "原因未明" in skill and "下一项核验" in skill
     assert "按异常覆盖范围定位原因" in skill
     assert "短而可执行" in skill and "不超过 120 字" in skill
@@ -200,7 +202,12 @@ def test_smart_event_skill_identity_attribution_and_onsite_anchor():
     assert "工具列表缺项不足以判断部署版本" in legacy_output
     assert "证据格式不代表提交部署版本" in legacy_evidence
     assert "新旧部署均可按本文件读取仍在使用的旧包" in legacy_evidence
-    assert "六小时窗口只用于判断相关在场线索" in evidence
+    assert "三小时窗口只用于判断相关在场线索" in evidence
+    # 2026-12-30：在场即定为合规运维核查，门槛不再是「能够解释」；告警汇总窗口仍是 6 小时
+    assert "临近时段内有门禁或安防抓拍在场记录即选此类" in dictionary
+    assert "不得因查不到作业内容回退为仪器故障类" in dictionary and "尚未核实" in dictionary
+    assert "事件类型定为合规运维核查" in rules and "不得仅凭它判疑似仪器故障" in rules
+    assert "线索前后 6 小时内的告警逐次列出" in evidence
 
 
 def test_workbench_rules_route_through_skills_not_prompt_manuals():

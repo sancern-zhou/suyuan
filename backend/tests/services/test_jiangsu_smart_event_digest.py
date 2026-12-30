@@ -430,9 +430,9 @@ def test_pre_event_door_and_video_records_are_highlighted():
     entries = build_evidence_digest(package)
     door_page = "\n".join(e["text"] for e in entries if "door" in e["name"])
     video_page = "\n".join(e["text"] for e in entries if "video" in e["name"])
-    assert "前后6小时内的门禁记录" in door_page and "运维进站优先核验" in door_page
+    assert "前后3小时内的门禁记录" in door_page and "运维进站优先核验" in door_page
     assert "李四" in door_page and "09:40:00" in door_page
-    # 多条线索时区分首条与末条；窗口取线索前后各 6 小时，凌晨的记录才落在窗口外。
+    # 多条线索时区分首条与末条；在场窗口取线索前后各 3 小时，凌晨的记录才落在窗口外。
     assert "首条线索前20分钟" in door_page and "末条线索后1小时" in door_page
     assert "首条线索前2小时" in door_page
     # 安防抓拍压成时间串：每条写 ID、时间与相对线索的时刻；没有缓存图片的不再逐行成表。
@@ -441,11 +441,11 @@ def test_pre_event_door_and_video_records_are_highlighted():
     assert "安防告警 2 条" in video_page and "|ID|时间|" not in video_page
     assert "10-26 07:30:00（首条线索前2小时30分），ID 102" in video_page
     assert "10-26 09:30:00（首条线索前30分钟），ID 101" in video_page
-    # 窗口外的记录仍保留在完整明细表里（不因窗口过滤而丢失），也不进「前后 6 小时」段
+    # 窗口外的记录仍保留在完整明细表里（不因窗口过滤而丢失），也不进「前后 3 小时」段
     assert "王五" in door_page and "08:00:00" in door_page
     # 首页只留离线索最近的那条；多条线索时按首条线索前、触发前、触发后分开计数。
     index_text = "\n".join(e["text"] for e in entries if e["name"].startswith("digest-00-index"))
-    assert ("线索前后6小时内：门禁3条（首条线索前2、触发后1；触发前最近 09:40:00 李四 合法卡比对通过，"
+    assert ("线索前后3小时内：门禁3条（首条线索前2、触发后1；触发前最近 09:40:00 李四 合法卡比对通过，"
             "首条线索前20分钟；触发后最近 12:00:00 赵六 合法卡比对通过，末条线索后1小时）；"
             "抓拍2条（首条线索前2；触发前最近 09:30:00 抓拍，首条线索前30分钟）；"
             "在场记录跨越线索时刻") in index_text
@@ -480,7 +480,7 @@ def test_presence_summary_and_compliance_plan_columns():
     assert "触发线索时刻 12:00:00" in index_text
     assert "门禁 09:54:02 刘烨 刷卡（触发前2小时5分）" in index_text
     assert "门禁 10:49:16 无姓名 按钮开门（触发前1小时10分）" in index_text
-    assert ("线索前后6小时内：门禁2条（触发前2；触发前最近 10:49:16 无姓名 按钮开门，触发前1小时10分）；"
+    assert ("线索前后3小时内：门禁2条（触发前2；触发前最近 10:49:16 无姓名 按钮开门，触发前1小时10分）；"
             "抓拍2条（触发前1、后1；触发前最近 09:50:44 抓拍，触发前2小时9分；"
             "触发后最近 12:04:20 抓拍，触发后4分钟）；在场记录跨越线索时刻") in index_text
     assert "09:55:06 周巡检单（计划｜处理中｜运维复核） 触发前2小时4分创建，计划任务单" in index_text
@@ -531,7 +531,7 @@ def test_untriggered_mark_hours_remain_separate_from_trigger():
     # 异常标记时段与触发线索分开写：在场记录离触发 9 小时以上，当日有计划单也不算临近。
     assert "触发线索时刻 22:00:00" in index_text
     assert "监测标记（非已确认影响）：11:00 SO2/NO2 H；12:00 CO H" in index_text
-    assert "线索前后6小时内无进站/抓拍记录（当日最近 12:38:41 抓拍，触发前9小时21分）" in index_text
+    assert "线索前后3小时内无进站/抓拍记录（当日最近 12:38:41 抓拍，触发前9小时21分）" in index_text
     assert "在场记录跨越线索时刻" not in index_text
     assert "周巡检单（计划｜处理中｜运维填写） 触发前11小时46分创建，计划任务单" in index_text
     assert len(index_text) < 2000
@@ -575,7 +575,7 @@ def test_unrelated_work_order_created_after_trigger_is_aligned_on_index_page():
     index_text = "\n".join(e["text"] for e in entries if e["name"].startswith("digest-00-index"))
     assert "门禁2条、抓拍1条，22:40:58—23:27:18" in index_text
     # 首页写离触发最近的那条；更晚的进站记录仍逐条列在上方。
-    assert ("线索前后6小时内：门禁2条（触发后2；触发后最近 22:47:12 无姓名 刷卡，触发后47分钟）；"
+    assert ("线索前后3小时内：门禁2条（触发后2；触发后最近 22:47:12 无姓名 刷卡，触发后47分钟）；"
             "抓拍1条（触发后1；触发后最近 22:40:58 抓拍（有图），触发后40分钟）") in index_text
     assert "门禁 23:27:18 无姓名 刷卡（触发后1小时27分）" in index_text
     assert "在场记录跨越线索时刻" not in index_text
@@ -1170,7 +1170,11 @@ def test_alarm_digest_merges_sources_and_hourly_rereports():
 
 
 def test_alarm_digest_lists_near_window_and_counts_the_rest():
-    """线索前后 6 小时内逐次列出；窗口外列出时刻；此前发生、至今未恢复且末次检测落在窗口内的也算相关。"""
+    """线索前后 6 小时内逐次列出；窗口外列出时刻；此前发生、至今未恢复且末次检测落在窗口内的也算相关。
+
+    告警汇总窗口固定 6 小时（ALARM_DIGEST_WINDOW_MINUTES），不随在场判定窗口变化：
+    2026-12-30 在场窗口由 6 小时收回 3 小时，本页取材范围不变。
+    """
     package = sample_package()
     package["time_windows"]["event"] = {"start": "2026-12-25T17:00:00", "end": "2026-12-25T17:00:00"}
 
@@ -1267,8 +1271,8 @@ def test_video_capture_lists_are_compacted_and_only_cached_images_are_near():
     assert "安防告警 60 条" in text and "|ID|时间|" not in text
     assert "10-26 09:02:00（触发前58分钟）—11:00:00（触发后1小时），共 60 条：1 09:02:00、" in text
     assert "60 11:00:00" in text
-    # 「前后 6 小时」段只列已缓存、模型能直接查看的图片，不再把抓拍原样再列一遍
-    assert "前后6小时内已缓存的抓拍图片，共 1 条" in text
+    # 「前后 3 小时」段只列已缓存、模型能直接查看的图片，不再把抓拍原样再列一遍
+    assert "前后3小时内已缓存的抓拍图片，共 1 条" in text
     assert ("|触发后56分钟|58|人脸抓拍告警|FaceStrange|站房内摄像机|2026-10-26 10:56:00|backend/x/58.jpg|"
             in text)
     assert text.count("2026-10-26 10:56:00") == 1

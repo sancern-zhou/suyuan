@@ -39,6 +39,9 @@ SOURCE_TITLES = {
 # 触发与恢复拆成两行（2026-12-25 实测一个事件 548 行记录只有 106 次告警）。四个来源合并成一份
 # 去重后的汇总页，各来源页只留自己的非告警内容。
 ALARM_DIGEST_NAME = "alarm_digest"
+# 诊断告警汇总的取材窗口（线索前后各 6 小时），与在场判定窗口 presence.NEAR_MINUTES 无关：
+# 在场窗口 2026-12-30 收回 3 小时，告警汇总口径不变。
+ALARM_DIGEST_WINDOW_MINUTES = 360
 ALARM_DIGEST_TITLE = "诊断告警汇总（站房/数采/动环闸门/仪器闸门去重）"
 ALARM_FEEDS = ("instrument_status", "environment", "acquisition_alarm", "station_alarm")
 # 来源表里给「明细全在汇总页」的来源写的指向文字（不是文件名）。
@@ -815,7 +818,7 @@ def _alarm_digest_lines(merged, sources, package):
         yield "线索时刻不可用，无法按临近时段筛选：以下列出全部告警。"
         yield from _alarm_event_lines(events, order, multi_station)
         return
-    margin = timedelta(minutes=presence.NEAR_MINUTES)
+    margin = timedelta(minutes=ALARM_DIGEST_WINDOW_MINUTES)
     low, high = alignment.start - margin, alignment.end + margin
 
     def near(key):
@@ -826,7 +829,7 @@ def _alarm_digest_lines(merged, sources, package):
 
     hits = [key for key in order if near(key)]
     rest = [key for key in order if key not in hits]
-    yield (f"## 线索前后{presence.window_text()}内（{low:%m-%d %H:%M}—{high:%m-%d %H:%M}，"
+    yield (f"## 线索前后{presence.window_text(ALARM_DIGEST_WINDOW_MINUTES)}内（{low:%m-%d %H:%M}—{high:%m-%d %H:%M}，"
            f"含此前发生且仍未恢复的告警）：{len(hits)} 次" + ("，逐次列出" if hits else ""))
     yield from _alarm_event_lines(events, hits, multi_station)
     if rest:
@@ -862,8 +865,8 @@ def _parse_dt(value):
 def _near_clue_lines(name, source, package):
     """线索时刻前后临近时段内的门禁记录、可查看的抓拍图片单独列出，供运维进站核验优先阅读。
 
-    窗口取线索前后各 NEAR_MINUTES（6 小时）：触发后才到场的运维（如接报警后进站处置）
-    同样要列出。每条注明相对线索的时刻，与入口页「在场与工单对齐」同一口径。
+    窗口取线索前后各 NEAR_MINUTES（与入口页「在场与工单对齐」同一口径）：触发后才到场的运维
+    （如接报警后进站处置）同样要列出。每条注明相对线索的时刻。
     安防抓拍只列已缓存图片的记录（模型读图片路径就能看画面）；没有图片的抓拍时间已在
     上方的时间串里，不再逐行重复一遍。
     """
@@ -1175,7 +1178,7 @@ def _panorama(sources, package):
         add("线索", [(alignment.start, "首次告警"), (alignment.end, "末次告警")], 2)
         doors = [x for x in alignment.presence if x.kind == "door"]
         videos = [x for x in alignment.presence if x.kind == "capture"]
-        yield (f"六小时窗口命中：门禁{len(alignment.doors_near)}条、抓拍"
+        yield (f"{presence.window_text()}窗口命中：门禁{len(alignment.doors_near)}条、抓拍"
                f"{len(alignment.captures_near)}条；仅按可解析时间计，不代表持续在场。")
         add("门禁", [(x.at, f"门禁 {x.who} {x.label} " + "；".join(
             f"较{key}{_gap_text(x.at, at)}" for key, at in anchors)) for x in doors], 3)

@@ -1,8 +1,8 @@
 """在场与工单相对线索时刻的对齐：导读首页与提交复核共用同一份事实。
 
-判定表（2026-12-20：线索前后 6 小时为临近时段；计划工单/故障单非必须，工单常为事后补录）：
-临近时段内有门禁或抓拍在场记录→先按合规运维核查（含触发后到场处置）；无在场记录→不下提示；
-离首末线索超过 6 小时的进站不解释本次触发；只有写明具体反证（不能只写无工单/无作业记录）才允许不改判。
+判定表（2026-12-30：线索前后 3 小时为临近时段，由 12-20 的 6 小时收回；计划工单/故障单非必须，工单常为事后补录）：
+临近时段内有门禁或抓拍在场记录→事件类型定为合规运维核查（含触发后到场处置）；无在场记录→不下提示；
+离首末线索超过 3 小时的进站不解释本次触发；只有写明具体反证（不能只写无工单/无作业记录）才允许不改判。
 """
 import json
 
@@ -42,10 +42,10 @@ def review(alignment, event_type="疑似仪器故障", compliance="无合规记�
 
 def test_align_marks_nearest_records_and_order_relative_to_trigger():
     alignment = presence.align(package()["sources"], package())
-    assert presence.window_text() == "6小时"
+    assert presence.window_text() == "3小时"
     assert [item.at.strftime("%H:%M:%S") for item in alignment.near] == ["09:53:26", "11:59:53", "12:29:09"]
     assert alignment.covers_window
-    # 放宽到线索前后 6 小时：进站后两个多小时才触发也算临近
+    # 临近时段为线索前后 3 小时：进站后两个多小时才触发也算临近
     assert alignment.relation(alignment.presence[0].at) == "触发前2小时6分"
     assert alignment.relation(alignment.captures_near[0].at) == "触发前7秒"
     assert alignment.relation(alignment.captures_near[1].at) == "触发后29分钟"
@@ -56,7 +56,7 @@ def test_align_marks_nearest_records_and_order_relative_to_trigger():
 
 def test_multi_clue_window_names_first_and_last_clue():
     alignment = presence.align(package()["sources"], package(start="2026-12-18 10:00:00", end="2026-12-18 11:00:00"))
-    # 线索窗口前后各 6 小时：首条线索前的进站与末条线索后的抓拍都算临近
+    # 线索窗口前后各 3 小时：首条线索前的进站与末条线索后的抓拍都算临近
     assert [item.at.strftime("%H:%M:%S") for item in alignment.near] == ["09:53:26", "11:59:53", "12:29:09"]
     # 单条线索说「触发」，多条线索区分首条与末条
     assert alignment.relation(alignment.presence[0].at) == "首条线索前6分钟"
@@ -65,11 +65,13 @@ def test_multi_clue_window_names_first_and_last_clue():
 
 
 def test_door_record_alone_points_to_compliance():
-    """6 小时内有门禁记录即可，不要求计划单、故障单或作业记录。"""
+    """3 小时内有门禁记录即可，不要求计划单、故障单或作业记录。"""
     alignment = presence.align(package(compliance=EMPTY)["sources"], package(compliance=EMPTY))
     assert alignment.hint == presence.COMPLIANCE_HINT
     problem = review(alignment)
-    assert problem and "线索前后 6 小时内有门禁记录或安防抓拍在场记录" in problem and "当日无同站工单" in problem
+    assert problem and "线索前后3小时内有门禁记录或安防抓拍在场记录" in problem and "当日无同站工单" in problem
+    # 命中即定为合规运维核查：回执不再把类型写成可选项，也不放任回退成仪器故障类
+    assert "事件类型定为合规运维核查" in problem and "不因查不到作业内容回退为仪器故障类" in problem
     for event_type, compliance in (("合规运维核查", "完全解释"), ("合规运维核查", "部分解释")):
         assert review(alignment, event_type=event_type, compliance=compliance) is None
     for compliance in ("不能解释", "无合规记录"):
@@ -82,7 +84,7 @@ def test_door_record_alone_points_to_compliance():
 
 
 def test_captures_only_without_orders_still_points_to_compliance():
-    """计划工单非必须：只有抓拍、没有门禁和工单时也先按合规运维核查核验。"""
+    """计划工单非必须：只有抓拍、没有门禁和工单时也定为合规运维核查。"""
     sources = package(door=EMPTY, compliance=EMPTY)["sources"]
     with_capture = presence.align(sources, package(door=EMPTY, compliance=EMPTY))
     assert with_capture.hint == presence.COMPLIANCE_HINT and not with_capture.doors_near
@@ -98,7 +100,7 @@ def test_captures_only_without_orders_still_compliance_and_interference_needs_ev
     alignment = presence.align(bare["sources"], bare)
     assert alignment.hint == presence.COMPLIANCE_HINT
     problem = review(alignment)
-    assert problem and "线索前后 6 小时内" in problem and "合规运维核查" in problem
+    assert problem and "线索前后3小时内" in problem and "合规运维核查" in problem
     assert review(alignment, event_type="合规运维核查", compliance="部分解释") is None
     # 判人为干扰要写明画面/行为证据，且不能只拿无工单当理由
     assert review(alignment, event_type="疑似人员进入采样区干扰操作", compliance="无合规记录")
@@ -140,12 +142,12 @@ def test_presence_between_first_clue_and_trigger_can_explain_the_trigger():
     assert [item.at.strftime("%H:%M:%S") for item in alignment.before_trigger] == ["10:30:00"]
     assert not alignment.covers_window
     assert alignment.hint == presence.COMPLIANCE_HINT
-    assert ("线索前后6小时内：门禁1条（触发前1；触发前最近 10:30:00 王亚运 刷卡，线索时段内，触发前30分钟）；无抓拍"
+    assert ("线索前后3小时内：门禁1条（触发前1；触发前最近 10:30:00 王亚运 刷卡，线索时段内，触发前30分钟）；无抓拍"
             in list(presence.alignment_lines(alignment)))
 
 
 def test_presence_far_before_trigger_in_long_window_is_not_a_cause():
-    """线索窗口拉得很长时也不外扩：离触发 6 小时以上的进站不解释本次触发，当日有计划单也一样。"""
+    """线索窗口拉得很长时也不外扩：离触发超过 3 小时的进站不解释本次触发，当日有计划单也一样。"""
     def door_at(hour):
         return {"status": "success", "data": {"list": [
             {"personName": "王亚运", "eventTime": f"2026-12-18T{hour}", "eventName": "acs.acs.eventType.successCard"},
@@ -156,24 +158,42 @@ def test_presence_far_before_trigger_in_long_window_is_not_a_cause():
     assert alignment.presence and not alignment.near
     assert alignment.plan_orders and alignment.hint is None
     assert review(alignment) is None
-    assert ("线索前后6小时内无进站/抓拍记录（当日最近 10:00:00 王亚运 刷卡，线索时段内，触发前12小时）"
+    assert ("线索前后3小时内无进站/抓拍记录（当日最近 10:00:00 王亚运 刷卡，线索时段内，触发前12小时）"
             in list(presence.alignment_lines(alignment)))
-    # 首条线索前 6 小时内的进站可能是首条异常的成因，离触发再远也算
+    # 首条线索前 3 小时内的进站可能是首条异常的成因，离触发再远也算
     dawn = package("2026-12-18 02:00:00", "2026-12-18 22:00:00", door=door_at("01:30:00"), video=EMPTY)
     early = presence.align(dawn["sources"], dawn)
     assert early.hint == presence.COMPLIANCE_HINT
     assert early.relation(early.before_trigger[0].at) == "首条线索前30分钟"
-    assert ("线索前后6小时内：门禁1条（首条线索前1；触发前最近 01:30:00 王亚运 刷卡，首条线索前30分钟）；无抓拍"
+    assert ("线索前后3小时内：门禁1条（首条线索前1；触发前最近 01:30:00 王亚运 刷卡，首条线索前30分钟）；无抓拍"
             in list(presence.alignment_lines(early)))
-    # 落在首末线索之间、但离触发 6 小时以内的进站才算临近
+    # 落在首末线索之间、但离触发 3 小时以内的进站才算临近
     evening = package("2026-12-18 02:00:00", "2026-12-18 22:00:00", door=door_at("20:00:00"), video=EMPTY)
     late = presence.align(evening["sources"], evening)
     assert len(late.before_trigger) == 1 and late.hint == presence.COMPLIANCE_HINT
     assert late.relation(late.before_trigger[0].at) == "线索时段内，触发前2小时"
 
 
+def test_presence_beyond_three_hours_is_no_longer_nearby():
+    """2026-12-30 窗口由 6 小时收回 3 小时：到场距触发 3～6 小时（如 12-29 盱眙触发后 5 小时 51 分）
+    不再命中，不下合规提示，提交复核也不拦；满 3 小时整的闭区间边界仍命中。"""
+    def door_at(clock):
+        return {"status": "success", "data": {"list": [
+            {"personName": "季宇昕", "eventTime": f"2026-12-18T{clock}", "eventName": "acs.acs.eventType.successCard"},
+        ]}}
+
+    late = package(door=door_at("17:51:00"), video=EMPTY)  # 触发 12:00，到场 17:51
+    alignment = presence.align(late["sources"], late)
+    assert alignment.presence and not alignment.near
+    assert alignment.hint is None and review(alignment) is None
+    assert ("线索前后3小时内无进站/抓拍记录（当日最近 17:51:00 季宇昕 刷卡，触发后5小时51分）"
+            in list(presence.alignment_lines(alignment)))
+    boundary = package(door=door_at("15:00:00"), video=EMPTY)  # 触发后 3 小时整
+    assert presence.align(boundary["sources"], boundary).hint == presence.COMPLIANCE_HINT
+
+
 def test_no_presence_nearby_gives_no_hint_even_with_plan_order():
-    """以触发告警为准：在场离触发超过 6 小时，当日有计划单也不据此判合规（丹阳）。"""
+    """以触发告警为准：在场离触发超过 3 小时，当日有计划单也不据此判合规（丹阳）。"""
     far = package("2026-12-17 22:00:00")
     alignment = presence.align(far["sources"], far)
     assert alignment is not None and not alignment.near and alignment.plan_orders
@@ -219,7 +239,7 @@ def test_order_created_after_trigger_is_listed_with_its_object():
     assert lines[0].startswith("## 在场与工单对齐")
     assert lines[1] == "触发线索时刻 22:00:00；异常标记：11:00 NO2 H；22:00 NO2 H"
     assert "门禁 22:47:12 无姓名 刷卡（触发后47分钟）" in lines
-    assert ("线索前后6小时内：门禁1条（触发后1；触发后最近 22:47:12 无姓名 刷卡，触发后47分钟）；"
+    assert ("线索前后3小时内：门禁1条（触发后1；触发后最近 22:47:12 无姓名 刷卡，触发后47分钟）；"
             "抓拍1条（触发后1；触发后最近 22:40:58 抓拍（有图），触发后40分钟）") in lines
     assert ("当日同站工单1条：23:01:48 故障单（计划外｜处理中｜故障处理｜江苏苏力） 触发后1小时1分创建，"
             "12.17射阳监测站no流量报警｜NO2分析仪（TE-42i）") in lines
