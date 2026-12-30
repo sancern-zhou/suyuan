@@ -267,7 +267,10 @@ def _enforce_release(graph: Graph) -> None:
     if synthetic:
         reasons.append(f"含 {len(synthetic)} 条合成来源的关系，例如 {synthetic[:3]}")
     if any(e.source_ref and e.source_ref.kind == SourceKind.MANUFACTURER_MANUAL for e in graph.edges):
-        reasons.append("厂家手册仅供离线审核")
+        from .flow_pilot import RELEASE_DIGEST, VERSION
+        if not (version.version == VERSION and version.content_digest == RELEASE_DIGEST
+                and version.published_at.strip() and version.review_ref.strip()):
+            reasons.append("厂家手册仅供离线审核，正式使用须匹配已审核的流量试点版本")
     if reasons:
         raise IndexReleaseError("图谱不满足生产用途：" + "；".join(reasons))
 

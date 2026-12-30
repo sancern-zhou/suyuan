@@ -1,0 +1,356 @@
+{
+  "version": {
+    "version": "sharp5030i-flow-1",
+    "release_status": "draft",
+    "content_digest": "b1242219b9ab0e861fa63183ae98f4b49e8397dbd43c5a72a38ec3635b704114",
+    "published_at": "",
+    "source_cutoff": "2014-03-25",
+    "review_ref": "",
+    "supersedes": null
+  },
+  "nodes": [
+    {
+      "id": "phenomenon.pm.flow_alarm",
+      "kind": "phenomenon",
+      "name": "颗粒物采样流量越限"
+    },
+    {
+      "id": "cause.flow.spot_change",
+      "kind": "cause",
+      "name": "自动换斑期间短时停泵"
+    },
+    {
+      "id": "check.spot_change.log",
+      "kind": "check",
+      "name": "核对仪器换斑记录与停泵、重启和调零时序"
+    },
+    {
+      "id": "check.spot_change.timer",
+      "kind": "check",
+      "name": "核对实际换斑周期和时刻设置"
+    },
+    {
+      "id": "check.spot_change.mass",
+      "kind": "check",
+      "name": "查换斑前滤带累积质量及复位记录"
+    },
+    {
+      "id": "check.spot_change.drop",
+      "kind": "check",
+      "name": "对齐换斑前的流量下降与滤带负载变化"
+    },
+    {
+      "id": "cause.flow.pump_path",
+      "kind": "cause",
+      "name": "采样泵或采样气路异常"
+    },
+    {
+      "id": "check.sharp.low",
+      "kind": "check",
+      "name": "低流量时核实泵连接和两个差压阀的关闭状态"
+    },
+    {
+      "id": "check.sharp.zero",
+      "kind": "check",
+      "name": "无流量时核查比例阀管路及测量接口板连接"
+    },
+    {
+      "id": "check.sharp.limits",
+      "kind": "check",
+      "name": "核对仪器流量报警上下限与本次报警来源"
+    },
+    {
+      "id": "cause.flow.measurement",
+      "kind": "cause",
+      "name": "流量测量或反馈调节异常"
+    },
+    {
+      "id": "check.sharp.pressure_alarm",
+      "kind": "check",
+      "name": "区分压力／真空组的 Flow 与流量组的 Flow"
+    },
+    {
+      "id": "check.sharp.orifice",
+      "kind": "check",
+      "name": "核实差压测点是否跨测量头孔板"
+    },
+    {
+      "id": "check.sharp.feedback",
+      "kind": "check",
+      "name": "对照流量测量与比例阀调节记录"
+    },
+    {
+      "id": "check.sharp.reference_flow",
+      "kind": "check",
+      "name": "对照同次单点核查的仪器与外部流量标准读数"
+    }
+  ],
+  "edges": [
+    {
+      "id": "e.pmflow.spot_change",
+      "source": "phenomenon.pm.flow_alarm",
+      "kind": "may_explain",
+      "target": "cause.flow.spot_change",
+      "status": "draft",
+      "factors": [
+        "PM10"
+      ],
+      "device_models": [
+        "TE-SHARP5030i"
+      ],
+      "source_ref": {
+        "kind": "manufacturer_manual",
+        "ref": "Thermo Fisher Scientific 5030i SHARP 108148-00 (2014-03-25) PDF p.34 https://documents.thermofisher.com/TFS-Assets/LSG/Package-Inserts/EPM-manual-5030i.pdf#page=34",
+        "cutoff": "2014-03-25"
+      },
+      "note": "换斑时泵暂停，滤带移动后泵重启并调零。核对骤降恢复时段的换斑日志。"
+    },
+    {
+      "id": "e.spot_change.check_log",
+      "source": "cause.flow.spot_change",
+      "kind": "check",
+      "target": "check.spot_change.log",
+      "status": "draft",
+      "factors": [
+        "PM10"
+      ],
+      "device_models": [
+        "TE-SHARP5030i"
+      ],
+      "source_ref": {
+        "kind": "manufacturer_manual",
+        "ref": "Thermo Fisher Scientific 5030i SHARP 108148-00 (2014-03-25) PDF p.34 https://documents.thermofisher.com/TFS-Assets/LSG/Package-Inserts/EPM-manual-5030i.pdf#page=34",
+        "cutoff": "2014-03-25"
+      },
+      "note": "对齐停泵、移带、重启和调零时序，再查触发条件。"
+    },
+    {
+      "id": "e.spot_change.check_timer",
+      "source": "cause.flow.spot_change",
+      "kind": "check",
+      "target": "check.spot_change.timer",
+      "status": "draft",
+      "factors": [
+        "PM10"
+      ],
+      "device_models": [
+        "TE-SHARP5030i"
+      ],
+      "source_ref": {
+        "kind": "manufacturer_manual",
+        "ref": "Thermo Fisher Scientific 5030i SHARP 108148-00 (2014-03-25) PDF p.34 https://documents.thermofisher.com/TFS-Assets/LSG/Package-Inserts/EPM-manual-5030i.pdf#page=34",
+        "cutoff": "2014-03-25"
+      },
+      "note": "按设备设置的周期和时刻核对定时换斑。"
+    },
+    {
+      "id": "e.spot_change.check_mass",
+      "source": "cause.flow.spot_change",
+      "kind": "check",
+      "target": "check.spot_change.mass",
+      "status": "draft",
+      "factors": [
+        "PM10"
+      ],
+      "device_models": [
+        "TE-SHARP5030i"
+      ],
+      "source_ref": {
+        "kind": "manufacturer_manual",
+        "ref": "Thermo Fisher Scientific 5030i SHARP 108148-00 (2014-03-25) PDF p.34 https://documents.thermofisher.com/TFS-Assets/LSG/Package-Inserts/EPM-manual-5030i.pdf#page=34",
+        "cutoff": "2014-03-25"
+      },
+      "note": "本版触发条件为斑点累积质量超过 1500 μg。核对换斑前读数、单位和仪器版本。"
+    },
+    {
+      "id": "e.spot_change.check_drop",
+      "source": "cause.flow.spot_change",
+      "kind": "check",
+      "target": "check.spot_change.drop",
+      "status": "draft",
+      "factors": [
+        "PM10"
+      ],
+      "device_models": [
+        "TE-SHARP5030i"
+      ],
+      "source_ref": {
+        "kind": "manufacturer_manual",
+        "ref": "Thermo Fisher Scientific 5030i SHARP 108148-00 (2014-03-25) PDF p.34 https://documents.thermofisher.com/TFS-Assets/LSG/Package-Inserts/EPM-manual-5030i.pdf#page=34",
+        "cutoff": "2014-03-25"
+      },
+      "note": "本版列出流量下降超过 5% 触发换斑的情形。核对沉积阻力与仪器流量变化。"
+    },
+    {
+      "id": "e.sharp.pump_path",
+      "source": "phenomenon.pm.flow_alarm",
+      "kind": "may_explain",
+      "target": "cause.flow.pump_path",
+      "status": "draft",
+      "factors": [
+        "PM10"
+      ],
+      "device_models": [
+        "TE-SHARP5030i"
+      ],
+      "source_ref": {
+        "kind": "manufacturer_manual",
+        "ref": "Thermo Fisher Scientific 5030i SHARP 108148-00 (2014-03-25) PDF p.199 https://documents.thermofisher.com/TFS-Assets/LSG/Package-Inserts/EPM-manual-5030i.pdf#page=199",
+        "cutoff": "2014-03-25"
+      },
+      "note": "Flow Alarms 组的 Flow 分为低流量与无流量，分别核对仪器端状态。"
+    },
+    {
+      "id": "e.sharp.check_low",
+      "source": "cause.flow.pump_path",
+      "kind": "check",
+      "target": "check.sharp.low",
+      "status": "draft",
+      "factors": [
+        "PM10"
+      ],
+      "device_models": [
+        "TE-SHARP5030i"
+      ],
+      "source_ref": {
+        "kind": "manufacturer_manual",
+        "ref": "Thermo Fisher Scientific 5030i SHARP 108148-00 (2014-03-25) PDF p.199 https://documents.thermofisher.com/TFS-Assets/LSG/Package-Inserts/EPM-manual-5030i.pdf#page=199",
+        "cutoff": "2014-03-25"
+      },
+      "note": "低流量时查泵连接及两个差压阀是否关闭。"
+    },
+    {
+      "id": "e.sharp.check_zero",
+      "source": "cause.flow.pump_path",
+      "kind": "check",
+      "target": "check.sharp.zero",
+      "status": "draft",
+      "factors": [
+        "PM10"
+      ],
+      "device_models": [
+        "TE-SHARP5030i"
+      ],
+      "source_ref": {
+        "kind": "manufacturer_manual",
+        "ref": "Thermo Fisher Scientific 5030i SHARP 108148-00 (2014-03-25) PDF p.199 https://documents.thermofisher.com/TFS-Assets/LSG/Package-Inserts/EPM-manual-5030i.pdf#page=199",
+        "cutoff": "2014-03-25"
+      },
+      "note": "仪器确认无流量时，查比例阀管路和测量接口板连接。"
+    },
+    {
+      "id": "e.sharp.check_limits",
+      "source": "cause.flow.pump_path",
+      "kind": "check",
+      "target": "check.sharp.limits",
+      "status": "draft",
+      "factors": [
+        "PM10"
+      ],
+      "device_models": [
+        "TE-SHARP5030i"
+      ],
+      "source_ref": {
+        "kind": "manufacturer_manual",
+        "ref": "Thermo Fisher Scientific 5030i SHARP 108148-00 (2014-03-25) PDF p.141 https://documents.thermofisher.com/TFS-Assets/LSG/Package-Inserts/EPM-manual-5030i.pdf#page=141",
+        "cutoff": "2014-03-25"
+      },
+      "note": "比对仪器当时的流量上下限与实际读数，另查平台报警口径。"
+    },
+    {
+      "id": "e.sharp.measurement",
+      "source": "phenomenon.pm.flow_alarm",
+      "kind": "may_explain",
+      "target": "cause.flow.measurement",
+      "status": "draft",
+      "factors": [
+        "PM10"
+      ],
+      "device_models": [
+        "TE-SHARP5030i"
+      ],
+      "source_ref": {
+        "kind": "manufacturer_manual",
+        "ref": "Thermo Fisher Scientific 5030i SHARP 108148-00 (2014-03-25) PDF p.36 https://documents.thermofisher.com/TFS-Assets/LSG/Package-Inserts/EPM-manual-5030i.pdf#page=36",
+        "cutoff": "2014-03-25"
+      },
+      "note": "孔板差压用于测流，滤带下真空和大气压参与流量控制。研判建议：先确认原始报警分组。"
+    },
+    {
+      "id": "e.sharp.pressure_alarm",
+      "source": "cause.flow.measurement",
+      "kind": "check",
+      "target": "check.sharp.pressure_alarm",
+      "status": "draft",
+      "factors": [
+        "PM10"
+      ],
+      "device_models": [
+        "TE-SHARP5030i"
+      ],
+      "source_ref": {
+        "kind": "manufacturer_manual",
+        "ref": "Thermo Fisher Scientific 5030i SHARP 108148-00 (2014-03-25) PDF p.199 https://documents.thermofisher.com/TFS-Assets/LSG/Package-Inserts/EPM-manual-5030i.pdf#page=199",
+        "cutoff": "2014-03-25"
+      },
+      "note": "Pressure/Vacuum Alarms 组的 Flow 查测压管路、电缆、差压阀及传感器。"
+    },
+    {
+      "id": "e.sharp.orifice",
+      "source": "cause.flow.measurement",
+      "kind": "check",
+      "target": "check.sharp.orifice",
+      "status": "draft",
+      "factors": [
+        "PM10"
+      ],
+      "device_models": [
+        "TE-SHARP5030i"
+      ],
+      "source_ref": {
+        "kind": "manufacturer_manual",
+        "ref": "Thermo Fisher Scientific 5030i SHARP 108148-00 (2014-03-25) PDF p.280 https://documents.thermofisher.com/TFS-Assets/LSG/Package-Inserts/EPM-manual-5030i.pdf#page=280",
+        "cutoff": "2014-03-25"
+      },
+      "note": "流量信号来自孔板两端压差。研判建议：同源差压和流量按一条证据看，另找独立流量实测。"
+    },
+    {
+      "id": "e.sharp.feedback",
+      "source": "cause.flow.measurement",
+      "kind": "check",
+      "target": "check.sharp.feedback",
+      "status": "draft",
+      "factors": [
+        "PM10"
+      ],
+      "device_models": [
+        "TE-SHARP5030i"
+      ],
+      "source_ref": {
+        "kind": "manufacturer_manual",
+        "ref": "Thermo Fisher Scientific 5030i SHARP 108148-00 (2014-03-25) PDF p.276 https://documents.thermofisher.com/TFS-Assets/LSG/Package-Inserts/EPM-manual-5030i.pdf#page=276",
+        "cutoff": "2014-03-25"
+      },
+      "note": "比例阀随测得的流量调整开度。研判建议：对齐流量变化和阀位响应的先后顺序。"
+    },
+    {
+      "id": "e.sharp.reference_flow",
+      "source": "cause.flow.measurement",
+      "kind": "check",
+      "target": "check.sharp.reference_flow",
+      "status": "draft",
+      "factors": [
+        "PM10"
+      ],
+      "device_models": [
+        "TE-SHARP5030i"
+      ],
+      "source_ref": {
+        "kind": "manufacturer_manual",
+        "ref": "Thermo Fisher Scientific 5030i SHARP 108148-00 (2014-03-25) PDF p.47 https://documents.thermofisher.com/TFS-Assets/LSG/Package-Inserts/EPM-manual-5030i.pdf#page=47",
+        "cutoff": "2014-03-25"
+      },
+      "note": "单点核查时，仪器和标准器各取三次稳定的实际体积流量均值比较。结果对应核查时段。"
+    }
+  ]
+}

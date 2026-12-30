@@ -87,6 +87,9 @@ class ShadowSettings:
 
     def errors(self) -> list[str]:
         problems: list[str] = []
+        from .flow_pilot import PILOT
+        if Path(self.asset).name == PILOT and (self.detail_file or self.query_tool):
+            problems.append("流量试点仅允许影子或摘要交付")
         if self.asset:
             problems.extend(_asset_path_errors(self.asset))
         if self.allow_unreleased and not self.asset:
@@ -195,6 +198,11 @@ def _load_asset(path: Path, mapping_file: Path, *, allow_unreleased: bool) -> Lo
         graph = graph_from_dict(raw)
     except ValueError as exc:
         raise ShadowAssetError(f"知识资产内容与声明的内容摘要不一致或结构非法：{str(exc)[:160]}") from exc
+    from .flow_pilot import PILOT, VERSION, RELEASE_DIGEST
+    if (graph.version.version == VERSION or graph.content_digest() == RELEASE_DIGEST) and ref != PILOT:
+        raise ShadowAssetError("流量试点文件名不匹配")
+    if ref == PILOT and graph.version.version != VERSION:
+        raise ShadowAssetError("流量试点版本不匹配")
     release_notes: tuple[str, ...] = ()
     try:
         index = build_index(graph, purpose=Purpose.PRODUCTION)
@@ -311,6 +319,10 @@ def shadow_guidance(
         except Exception as exc:  # noqa: BLE001 - 渲染失败不算检索失败
             record["block"] = None
             record["render_error"] = f"{type(exc).__name__}: {str(exc)[:160]}"
+    from .flow_pilot import PILOT, assess, pilot_text
+    if asset.ref == PILOT:
+        audit = record["flow_evidence"] = assess(event, package)
+        record["pilot_text"] = pilot_text(audit, asset.index, record["retrieval"]["hit_edge_ids"])
     return record
 
 
@@ -783,6 +795,8 @@ def summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
             "first": min((r.get("dispatched_at") or r.get("recorded_at") or "") for r in records) if records else None,
             "last": max((r.get("dispatched_at") or r.get("recorded_at") or "") for r in records) if records else None,
         },
+        "flow_evidence": dict(Counter(r["flow_evidence"]["status"] for r in records
+                                      if isinstance(r.get("flow_evidence"), dict) and "status" in r["flow_evidence"])),
         "by_continuity_mode": dict(by_mode),
         "by_asset": dict(assets),
         "status": dict(status),

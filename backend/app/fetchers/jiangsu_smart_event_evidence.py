@@ -1166,7 +1166,7 @@ class JiangsuSmartEventEvidenceFetcher:
                 "data": [],
             }
 
-    async def _instrument_status(self, event: dict[str, Any], station_code: str, window: dict[str, Any]) -> dict[str, Any]:
+    async def _instrument_status(self, event: dict[str, Any], station_code: str, window: dict[str, Any], *, pilot=False) -> dict[str, Any]:
         """先查询仪器告警；回看七天以覆盖跨小时、跨日尚未恢复的告警。"""
         start = datetime.fromisoformat(window["hour"]["start"])
         end = datetime.fromisoformat(window["hour"]["end"])
@@ -1183,7 +1183,15 @@ class JiangsuSmartEventEvidenceFetcher:
         event_type = str(event.get("ai_event_type") or event.get("event_type") or "").strip()
         initial_event_type = str(event.get("initial_event_name") or event.get("event_name") or "").strip()
         suspected_instrument_fault = "疑似仪器故障" in {event_type, initial_event_type}
+        from app.services.jiangsu_fault_reason_graph.flow_pilot import alarm_hour
+        flow_end = alarm_hour(event) if pilot else None
+        if flow_end is not None and start <= flow_end <= end:
+            suspected_instrument_fault = True
+        else:
+            flow_end = None
         targets = _target_pollutants(event, default_all=not suspected_instrument_fault)
+        if flow_end is not None and "PM10" not in targets:
+            targets.append("PM10")
         matched = []
         alarm_pollutants = set()
         def parse_time(value):
@@ -1236,8 +1244,12 @@ class JiangsuSmartEventEvidenceFetcher:
         if not matched and not suspected_instrument_fault:
             return {"success": True, "status": "skipped", "summary": "事件时段未命中目标污染物的仪器告警，未抓取仪器状态。",
                     "record_count": 0, "data": [], "gate": gate}
+        query_start = window["hour"]["start"]
+        if flow_end is not None and "PM10" in query_targets:
+            query_start = min(query_start, _format_time(flow_end - timedelta(hours=1)))
+            gate["status_query_start"] = query_start
         result = await self.legacy_adapter.instrument_status(
-            station_code=station_code, start_time=window["hour"]["start"], end_time=window["hour"]["end"],
+            station_code=station_code, start_time=query_start, end_time=window["hour"]["end"],
             pollutant_codes=_instrument_pollutant_codes(query_targets),
         )
         result["gate"] = gate
@@ -1245,6 +1257,10 @@ class JiangsuSmartEventEvidenceFetcher:
         original_data = result.get("data")
         result["data"] = _project_instrument_status(original_data)
         projected = result["data"] if isinstance(result["data"], dict) else {}
+        if flow_end is not None and result.get("success") is True and isinstance(original_data, dict):
+            from app.services.jiangsu_fault_reason_graph.flow_pilot import flow_window
+            projected["flow_window"] = flow_window(original_data.get("five_minute"), flow_end, station_code)
+            projected["note"] = "flow_window 单列五分钟原始值及标记，series 仅含异常标记点。"
         abnormal_count = int(projected.get("abnormal_count") or 0)
         result["status"] = result.get("status") or ("success" if raw_record_count else "empty")
         if result.get("success") is True:
@@ -1531,7 +1547,11 @@ class JiangsuSmartEventEvidenceFetcher:
                 end_time=day_window["end"],
             )
         if "instrument_status" in fetch_set:
-            sources["instrument_status"] = self._instrument_status(event, station_code, windows)
+            from app.services.jiangsu_fault_reason_graph.flow_pilot import PILOT
+            from app.services.jiangsu_fault_reason_graph.shadow import ShadowSettings
+            settings = ShadowSettings.from_config(config or {})
+            sources["instrument_status"] = self._instrument_status(
+                event, station_code, windows, pilot=settings.enabled and settings.asset == PILOT)
         if "environment" in fetch_set:
             sources["environment"] = self._environment(
                 event,
