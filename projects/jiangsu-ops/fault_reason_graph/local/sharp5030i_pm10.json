@@ -1,23 +1,23 @@
 {
   "project": "jiangsu-ops",
   "model": "TE-SHARP5030i",
-  "model_digest": "0383dd78d3019c11d1023c580c66dabafc21f96a73f732fa14f2d8bea8efb6e4",
+  "model_digest": "80ad5416d8d65d8a3a5eb81510646330688580390cdb4b49154636a869a05cb1",
   "records": [
     {
       "edge_id": "e.spot_change.check_log",
       "level": "model",
       "kind": "observation",
-      "ref": "reviews/sharp5030i_pm10_flow_knowledge.md v0.1 K1",
+      "ref": "reviews/sharp5030i_pm10_flow_knowledge.md v0.2 K1",
       "status": "draft",
-      "text": "江苏归纳样本出现单点骤降后恢复，部分伴随斑点累积质量复位。优先找直接换斑记录，不能据此免派单。"
+      "text": "江苏完整窗中 34/52 为单点骤降，其中 18 例有斑点累积质量读数且均同步复位，另 16 例缺测。研判建议：核对恢复时序和换斑记录，触发方式待核。"
     },
     {
       "edge_id": "e.sharp.check_zero",
       "level": "model",
       "kind": "observation",
-      "ref": "reviews/sharp5030i_pm10_flow_knowledge.md v0.1 K2",
+      "ref": "reviews/sharp5030i_pm10_flow_knowledge.md v0.2 K2",
       "status": "draft",
-      "text": "样本中有整小时流量零值伴随压差接近零的现象。先排查采集缺测及同设备状态，再核实气路。"
+      "text": "江苏 52 个完整窗中有 11 个连续 12 点流量为零。研判建议：先核实采集完整性和仪器端流量，再对照供电、泵状态与气路。"
     }
   ]
 }

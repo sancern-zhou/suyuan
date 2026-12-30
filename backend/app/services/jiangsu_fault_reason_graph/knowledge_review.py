@@ -87,3 +87,22 @@ def review_relations(graph: Graph, group: ClueGroup, *, project: str,
                 "ref": item["ref"], "status": item["status"], "text": item["text"],
             })
     return list(rows.values())
+
+
+def review_overview(rows: list[dict]) -> list[dict]:
+    """仅对同一次 review_relations 的已隔离结果做摘要，按关系 ID 回看原文。"""
+    overview = []
+    for row in rows:
+        if row["relation"] != "may_explain":
+            continue
+        checks = [r for r in rows if r["source"] == row["target"] and r["relation"] == "check"]
+        overview.append({
+            "phenomenon": row["source"],
+            "candidate": row["name"],
+            "id": row["id"],
+            "manual": row["sources"][0],
+            "checks": [r["id"] for r in checks],
+            "local": [{"id": r["id"], **source} for r in [row, *checks]
+                      for source in r["sources"][1:]],
+        })
+    return overview
