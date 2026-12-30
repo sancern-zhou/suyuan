@@ -1,3 +1,4 @@
+import runpy
 import json
 from pathlib import Path
 
@@ -175,3 +176,23 @@ def test_jiangsu_evidence_uses_complete_windows_and_auditable_refs():
         document = (ROOT / path).read_text(encoding="utf-8")
         assert version in document.splitlines()[0] and section == key and f"| {key} |" in document
         assert item["status"] == "draft" and item["origin"] == "本地运行记录"
+
+
+def test_offline_flow_experiment_arm_isolation():
+    module = runpy.run_path(str(ROOT / "experiment/flow_guidance.py"))
+    render = module["render_arms"]
+    matches = module["arm_matches"]
+    texts = render(project="jiangsu-ops", group=GROUP)
+    assert texts["A"] == "" and "江苏" not in texts["B"]
+    assert texts["C"].startswith(texts["B"]) and len(texts["C"]) <= 350
+    assert "固定时段" in texts["C"] and "压差和真空" in texts["C"]
+    for arm in texts:
+        for actual, content in texts.items():
+            assert matches("任务说明\n" + content, arm, texts) == (actual == arm)
+    assert not matches(texts["C"][:-1], "C", texts)
+    assert not matches(texts["B"] * 2, "B", texts)
+    assert not matches(texts["C"][:-1], "B", texts)
+    with pytest.raises(ValueError):
+        render(project="guangdong", group=GROUP)
+    with pytest.raises(ValueError):
+        render(project="jiangsu-ops", group=ClueGroup(GROUP.phenomena, factor="PM10"))

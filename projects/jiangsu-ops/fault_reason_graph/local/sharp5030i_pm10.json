@@ -7,17 +7,17 @@
       "edge_id": "e.spot_change.check_log",
       "level": "model",
       "kind": "observation",
-      "ref": "reviews/sharp5030i_pm10_flow_knowledge.md v0.2 K1",
+      "ref": "reviews/sharp5030i_pm10_flow_knowledge.md v0.3 K1",
       "status": "draft",
-      "text": "江苏完整窗中 34/52 为单点骤降，其中 18 例有斑点累积质量读数且均同步复位，另 16 例缺测。研判建议：核对恢复时序和换斑记录，触发方式待核。"
+      "text": "34/52 完整窗单点骤降，18 例质量读数同期复位，16 例缺测。无告警夜也见固定时段复位，部分流量正常。核对动作时序，触发方式待核。"
     },
     {
       "edge_id": "e.sharp.check_zero",
       "level": "model",
       "kind": "observation",
-      "ref": "reviews/sharp5030i_pm10_flow_knowledge.md v0.2 K2",
+      "ref": "reviews/sharp5030i_pm10_flow_knowledge.md v0.3 K2",
       "status": "draft",
-      "text": "江苏 52 个完整窗中有 11 个连续 12 点流量为零。研判建议：先核实采集完整性和仪器端流量，再对照供电、泵状态与气路。"
+      "text": "52 个完整窗有 11 个连续 12 点流量为零，3 个压差和真空也全零。先核采集与仪器，再查泵状态。"
     }
   ]
 }
