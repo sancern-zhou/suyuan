@@ -269,6 +269,26 @@ def test_inputs_source_states_and_monitoring_lag():
     assert evaluate(full, grown)[0]['clue_ids_bound'] is True
 
 
+def test_tracking_recovery_requires_matching_monitoring_hour():
+    start = '2026-12-20T01:00:00'
+    end = '2026-12-21T07:00:00'
+    event = dict(event_start_time=start, tracking_since=start, evidence_checked_at=end)
+    review = review_record('r', 2, 'alarm:1')
+    args = {**ARGS, 'narrative': {**ARGS['narrative'], 'onset': start, 'recovered': end}}
+    final = dict(name=checks.SUBMIT, args=args, result=submit_receipt(), ref='s', timestamp=None, iteration=2)
+    hours = [checks.hour(start), checks.hour(end)]
+    def evaluate(window):
+        return checks.delivery(final, review, event, {}, window, None, None)
+
+    assert evaluate(hours)[0]['narrative_time_valid'] is True
+    states, details = evaluate(hours[:1])
+    assert states['narrative_time_valid'] is None and details['recovery_hour_missing']
+    event['evidence_checked_at'] = '2026-12-21T06:59:59'
+    assert evaluate(hours)[0]['narrative_time_valid'] is False
+    event['evidence_checked_at'] = args['narrative']['recovered'] = '2026-12-27T02:00:00'
+    assert evaluate(hours)[0]['narrative_time_valid'] is False
+
+
 def test_delivery_drift_is_unknown_not_fail():
     event = dict(event_start_time='2026-12-20T01:00:00')
     package = {'time_windows': {'event': {'start': event['event_start_time']}}, 'sources': {}}

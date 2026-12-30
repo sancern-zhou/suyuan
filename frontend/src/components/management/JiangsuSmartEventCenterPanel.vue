@@ -68,6 +68,7 @@
               <td><div class="event-name"><strong>{{ event.event_name || event.initial_event_name || '待研判事件' }}</strong><small>{{ event.alarm_content || '暂无具体告警内容' }}</small></div></td>
               <td class="tag-cell">
                 <div class="tag-chip-wrap">
+                  <span v-if="event.maintenance_count" class="clue-chip compliance">维护/校准静默 {{ event.maintenance_count }} 条</span>
                   <span v-for="chip in visibleTagChips(event)" :key="chip.label" class="clue-chip" :class="chip.klass">{{ chip.label }}</span>
                   <button v-if="hiddenTagCount(event) > 0" type="button" class="tag-more" @click.stop="expandTags(event.event_id)">更多 {{ hiddenTagCount(event) }} 个</button>
                 </div>
@@ -247,6 +248,12 @@
                       </ol>
                       <p v-else class="source-empty">暂无具体告警内容</p>
                     </section>
+                    <div v-for="{ tag, notice } in maintenanceNotices" :key="tag.tag_id" class="delta-note">
+                      <strong>维护/校准静默</strong> · {{ formatTime(notice.at || tag.tag_start_time) }}
+                      · {{ tag.tag_name || tag.tag_display_text }}
+                      · {{ notice.mark_labels?.join('、') || '未记录具体标识' }}
+                      <div>此线索未触发自动研判或群推送。</div>
+                    </div>
                     <div v-if="detailTagChips.length" class="detail-tag-row" aria-label="线索标签集合">
                       <span class="detail-tag-title">线索标签</span>
                       <div class="tag-chip-wrap">
@@ -820,6 +827,13 @@ const hiddenTagCount = event => {
 }
 const expandTags = id => { expandedTagIds.value = new Set(expandedTagIds.value).add(String(id)) }
 const detailTagChips = computed(() => tagChips(selectedEvent.value))
+const maintenanceNotices = computed(() => {
+  const event = selectedEvent.value
+  return (event?.clue_tags || []).flatMap(tag => {
+    const notice = event.alarm_notices?.[tag?.tag_id]
+    return notice?.status === 'maintenance' ? [{ tag, notice }] : []
+  })
+})
 const evidenceSourceEntries = computed(() => {
   const labels = { monitoring: '本站监测数据', station_alarm: '站房设备报警', acquisition_alarm: '数采报警', environment: '动力环境历史', qc_history: '质控操作记录', compliance: '运维工单检索', comparison: '片区小时对比', weather: '气象时序数据', instrument_status: '仪器状态', door: '门禁记录', video: '安防告警记录' }
   const packageData = selectedEvent.value?.evidence_package || {}

@@ -54,6 +54,23 @@ def test_smart_event_router_exposes_workbench_queue_and_detail_routes():
     assert paths.index("/api/jiangsu/smart-events/workbench") < paths.index("/api/jiangsu/smart-events/{event_id}")
 
 
+async def test_maintenance_counts_are_scoped_to_each_event(monkeypatch):
+    from app.api import jiangsu_smart_event_routes as routes
+
+    class Service:
+        async def list_events(self, **kwargs):
+            return {"events": [{"clue_tags": [{"tag_id": 1}, {"tag_id": 2}, {"tag_id": 1}]},
+                               {"clue_tags": [{"tag_id": 3}]}]}
+
+        async def alarm_push_state(self):
+            return {"alarm_notifications": {"1": {"reason": "maintenance"}, "2": {"status": "queued"},
+                                            "3": {"status": "repeat"}, "4": {"status": "maintenance"}}}
+
+    monkeypatch.setattr(routes, "JiangsuSmartEventService", Service)
+    result = await routes.list_smart_events(refresh=False)
+    assert [row["maintenance_count"] for row in result["events"]] == [1, 0]
+
+
 async def test_workbench_queue_route_maps_argument_errors_to_422(monkeypatch):
     from app.api import jiangsu_smart_event_routes as routes
     from app.services import jiangsu_smart_event_db as smart_event_db

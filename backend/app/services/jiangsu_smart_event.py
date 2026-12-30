@@ -804,7 +804,7 @@ class JiangsuSmartEventService:
             from app.services.jiangsu_smart_event_db import load_state_value_async
             value = await load_state_value_async("alarm_push_state")
         else:
-            value = self._load_store().get("alarm_push_state")
+            value = (await asyncio.to_thread(self._load_store)).get("alarm_push_state")
         return value if isinstance(value, dict) else {}
 
     @staticmethod

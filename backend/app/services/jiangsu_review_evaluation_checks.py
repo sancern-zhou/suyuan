@@ -465,7 +465,15 @@ def delivery(final, review, event, package, hours, continuity, rule):
         if any('narrative.' in issue for issue in issues):
             checks['narrative_time_valid'] = False
         elif not issues and (hours or not stamps):
-            checks['narrative_time_valid'] = _time_in_window(stamps, hours, event, package)
+            valid = _time_in_window(stamps, hours, event, package)
+            # 跟踪边界由 _round_problems 统一校验。跨日恢复必须有对应小时，
+            # 不能用断数起点的窗口扩展或两侧的监测记录证明恢复。
+            recovered = j.narrative.recovered
+            if recovered and rules.local_time(recovered).date() > hour(event.get('event_start_time') or event['created_at']).date():
+                if rules.local_time(recovered) not in hours:
+                    diagnostics['recovery_hour_missing'] = True
+                    valid = False if _time_in_window(stamps[:-1], hours, event, package) is False else None
+            checks['narrative_time_valid'] = valid
         diagnostics['narrative_times'] = [t.isoformat() for t in stamps]
     if package and j.event_type not in rules.PENDING_EVENT_TYPES:
         alignment = presence.align(package.get('sources'), package)

@@ -150,6 +150,14 @@ def test_case_4_mixed_clues_keep_counter_evidence():
     assert "event-type-dictionary" in EVENT_SKILL
 
 
+def test_negative_reading_needs_independent_evidence():
+    refs = SKILLS / "smart-event-judgment" / "references"
+    for name in ("judgment-rules.md", "event-type-dictionary.md"):
+        text = (refs / name).read_text(encoding="utf-8")
+        assert "单点负值" in text and "独立证据" in text
+    assert "不能用维修完成时间代替" in (refs / "output-contract.md").read_text(encoding="utf-8")
+
+
 def test_compliance_plan_order_rule_is_documented():
     """计划工单是事前合规依据，完成工单内容多为事后填报；计划工单非必须，工单常为事后补录。"""
     rules = (SKILLS / "smart-event-judgment" / "references" / "judgment-rules.md").read_text(encoding="utf-8")

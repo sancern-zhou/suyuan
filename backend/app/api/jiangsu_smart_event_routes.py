@@ -304,7 +304,8 @@ async def list_smart_events(
 ) -> dict:
     default_start, default_end = _default_times()
     try:
-        return await JiangsuSmartEventService().list_events(
+        service = JiangsuSmartEventService()
+        result = await service.list_events(
             start_time=start_time or default_start,
             end_time=end_time or default_end,
             station_codes=station_code,
@@ -318,6 +319,15 @@ async def list_smart_events(
             event_types=event_types,
             level=level,
         )
+        if result.get("events"):
+            notes = (await service.alarm_push_state()).get("alarm_notifications") or {}
+            for event in result["events"]:
+                ids = {str(tag["tag_id"]) for tag in event.get("clue_tags") or [] if tag.get("tag_id")}
+                event["maintenance_count"] = sum(
+                    (entry.get("status") or entry.get("reason")) == "maintenance"
+                    for key in ids if isinstance(entry := notes.get(key), dict)
+                )
+        return result
     except SmartEventUpstreamError as exc:
         raise HTTPException(status_code=502, detail={"code": "smart_event_upstream_unavailable", "message": str(exc)}) from exc
 

@@ -40,7 +40,7 @@ class Narrative(task_review.ReviewModel):
         description="异常开始：本站小时数据首个明显偏离背景水平的整点，本地时间；判定不了不填（填到非整点时系统向下取整到小时）")
     recovered: datetime | None = Field(
         default=None,
-        description="数据恢复：指标回到事件前水平的整点，本地时间；截至证据末尾仍未恢复不填（填到非整点时系统向下取整到小时）")
+        description="数据恢复：本站监测指标回到事件前水平的整点，本地时间，不能用维修完成时间代替。通常限事件当天，跟踪事件可跨日至证据检查时间与跟踪起点后7天中较早者。未证实恢复不填，非整点向下取整到小时。")
     onset_note: str = Field(default="", max_length=120, description="异常开始的解读，写事实与依据；没有更具体的事实时留空")
     recovered_note: str = Field(default="", max_length=120, description="数据恢复的解读，写事实与依据；没有更具体的事实时留空")
     alarm: str = Field(min_length=1, max_length=300, description="告警与数据：各条线索告警与数据异常是否对得上、有无缺报或误报")

@@ -1786,3 +1786,90 @@ async def test_frozen_record_without_detail_stops_delivery(setup, monkeypatch, t
         assert path_config.is_agent_readable_path(first_detail, roots=[service.data_root]) is False
     finally:
         path_config.reset_current_execution_context(token)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("batch", [False, True])
+async def test_fixed_alarm_cooldown_across_scans(batch):
+    from app.services import jiangsu_smart_event_notifications as n
+
+    start = datetime.fromisoformat("2026-12-26T20:00:00+08:00")
+    cfg = {"alarm_push_enabled": True, "rescan_lookback_hours": 24,
+           "alarm_push_start": (start - timedelta(days=1)).isoformat()}
+    store = {"events": []}
+
+    class Service:
+        async def aload_store(self):
+            return deepcopy(store)
+
+        async def asave_store(self, value):
+            store.update(deepcopy(value))
+
+        def _needs_event_evidence(self, event):
+            return False
+
+    for minute in sorted([*range(0, 1440, 60), 359]):
+        now = start + timedelta(minutes=minute)
+        day = now.date().isoformat()
+        if not store["events"] or store["events"][-1]["event_id"] != day:
+            store["events"].append({"event_id": day, "site_id": "A",
+                                    "evidence_checked_at": now.isoformat(), "clue_tags": []})
+        store["events"][-1]["clue_tags"].append({
+            "tag_id": str(minute), "tag_source": "子站报警", "tag_category": "报警",
+            "tag_name": n.INSTRUMENT, "tag_display_text": f"报警：{n.INSTRUMENT}（SO2-采样流量的值为1）",
+            "tag_start_time": now.isoformat(),
+        })
+        if batch and minute < 180:
+            continue
+        await n.classify_alarms(Service(), now, cfg)
+        history = store["alarm_push_state"]["alarm_notifications"]
+        allowed = minute % 360 == 0 or (batch and minute < 240)
+        assert history[str(minute)]["status"] == ("pending" if allowed else "repeat"), minute
+    assert sum(x["status"] == "pending" for x in history.values()) == (7 if batch else 4)
+    assert not any((await n.classify_alarms(Service(), now, cfg))["classified"].values())
+
+
+@pytest.mark.asyncio
+async def test_archived_maintenance_evidence_survives_history_cleanup():
+    """归档后保留有标识证据的静默记录。"""
+    from app.services import jiangsu_smart_event_notifications as n
+
+    now = datetime.now().astimezone().replace(minute=0, second=0, microsecond=0)
+    old_at = now - timedelta(hours=40)
+
+    def alarm(tag_id, when, value):
+        return {"tag_id": tag_id, "tag_source": "子站报警", "tag_category": "报警",
+                "tag_name": n.INSTRUMENT,
+                "tag_display_text": f"报警：{n.INSTRUMENT}（SO2-采样流量的值为{value}）",
+                "tag_start_time": when.isoformat()}
+
+    new_tag = alarm("new", now, 4)
+    open_event = {"event_id": "open", "site_id": "A", "evidence_checked_at": now.isoformat(),
+                  "clue_tags": [new_tag]}
+    closed_event = {"event_id": "closed", "site_id": "B", "archived": True,
+                    "clue_tags": [alarm("closed", old_at, 5), alarm("saved", old_at, 6)]}
+    history = {
+        "closed": {"status": "maintenance", "reason": "maintenance", "at": old_at.isoformat()},
+        "saved": {"status": "maintenance", "at": old_at.isoformat(),
+                  "evidence": {"marks": {"CO": ["PZ", "PS"], "PM25": ["PF"]}}},
+    }
+    store = {"events": [open_event, closed_event], "tasks": [],
+             "alarm_push_state": {"alarm_notifications": history}}
+
+    class Service:
+        async def aload_store(self):
+            return store
+
+        async def asave_store(self, value):
+            assert value is store
+
+        def _needs_event_evidence(self, event):
+            return False
+
+    cfg = {"alarm_push_enabled": True, "rescan_lookback_hours": 24,
+           "alarm_push_start": (now - timedelta(days=3)).isoformat()}
+    result = await n.classify_alarms(Service(), now, cfg)
+    assert result["classified"] == {"maintenance": 0, "repeat": 0, "pending": 1}
+    assert "closed" not in history
+    saved = n.push_view(closed_event, store["alarm_push_state"])["alarm_notices"]["saved"]
+    assert saved["mark_labels"] == ["CO PZ（零点检查）", "CO PS（跨度检查）", "PM25 PF（流量检查）"]

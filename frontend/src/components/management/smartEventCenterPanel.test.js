@@ -8,6 +8,14 @@ const source = fs.readFileSync(
   'utf8'
 )
 
+test('维护静默按线索展示，混合事件只显示静默条数', () => {
+  assert.match(source, /维护\/校准静默 {{ event\.maintenance_count }} 条/)
+  assert.match(source, /event\.alarm_notices\?\.\[tag\?\.tag_id\]/)
+  assert.match(source, /notice\?\.status === 'maintenance'/)
+  assert.match(source, /notice\.mark_labels/)
+  assert.match(source, /此线索未触发自动研判或群推送/)
+})
+
 test('smart event center renders a fixed list and detail surface', () => {
   assert.match(source, /aria-label="智能事件列表"/)
   assert.match(source, /aria-label="智能事件详情"/)

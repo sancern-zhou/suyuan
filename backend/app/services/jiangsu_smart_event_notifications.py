@@ -15,7 +15,7 @@ from datetime import datetime, timedelta, timezone
 
 from app.scenarios.jiangsu_wechat_push import dispatch_routing, wechat_push_queue
 from app.services.jiangsu_smart_event_automation import parse_time
-from app.services.jiangsu_smart_event_marks import factor, silent_marks
+from app.services.jiangsu_smart_event_marks import SILENT, factor, silent_marks
 from app.services.jiangsu_smart_event_rule_clues import QC_RULE_LABEL
 
 INSTRUMENT = "仪器状态超上下限报警"
@@ -164,7 +164,7 @@ async def classify_alarms(service, now, config):
     """证据刷新后、派发研判前判定每条新告警：待推送 / 标识静默 / 冷却期重复。
 
     由已有单写 tick 锁串行执行。冷却按站点、规则、因子和参数跨日合并：同一轮里同
-    事件的同类告警一并待推送，其余 6 小时内的同类告警记为重复。
+    事件的同类告警一并待推送，从首条放行告警起冷却 6 小时，重复及合并项不续期。
     """
     if config.get("alarm_push_enabled") is not True:
         return {"status": "disabled"}
@@ -178,11 +178,17 @@ async def classify_alarms(service, now, config):
         return {"status": "initialized"}
     cutoff = max(since, now - timedelta(hours=config["rescan_lookback_hours"]))
     history = state.setdefault("alarm_notifications", {})
+    # 有证据的维护判定随线索保留，归档后仍可追溯。
+    tag_ids = {str(tag["tag_id"]) for event in store.get("events", []) for tag in alarm_tags(event)}
     for key, value in list(history.items()):
+        if (value.get("status") or value.get("reason")) == "maintenance" and value.get("evidence") and str(key) in tag_ids:
+            continue
         if parse_time(value["at"]) < cutoff - COOLDOWN:
             del history[key]
     last = {}
     for value in history.values():
+        if (value.get("status") or value.get("reason")) in SUPPRESSED or value.get("cooldown_merged"):
+            continue
         if value.get("key"):
             last[value["key"]] = max(parse_time(value["at"]), last.get(value["key"], since))
     counts = dict.fromkeys((*SUPPRESSED, PENDING), 0)
@@ -195,13 +201,16 @@ async def classify_alarms(service, now, config):
             entry["reason"] = entry["status"] = "maintenance"
         elif (key, event["event_id"]) not in fresh and key in last and at - last[key] < COOLDOWN:
             entry["reason"] = entry["status"] = "repeat"
-            last[key] = max(at, last[key])
         else:
             entry["status"] = PENDING
             # 等研判的起点：判定之后才开始计时，告警扫描晚了不占用等待额度。
             entry["wait_from"] = now.isoformat()
-            fresh.add((key, event["event_id"]))
-            last[key] = at
+            if (key, event["event_id"]) in fresh:
+                # 同批合并项仍需推送和研判，重建冷却时只认首条。
+                entry["cooldown_merged"] = True
+            else:
+                fresh.add((key, event["event_id"]))
+                last[key] = at
         history[str(tag["tag_id"])] = entry
         counts[entry["status"]] += 1
     if sum(counts.values()):
@@ -417,6 +426,12 @@ def push_view(event, state, status_of=None, text_of=None):
         for key in ("at", "reason", "message_id", "evidence"):
             if entry.get(key) not in (None, "", {}):
                 notice[key] = entry[key]
+        if notice["status"] == "maintenance":
+            marks = (notice.get("evidence") or {}).get("marks") or {}
+            notice["mark_labels"] = [
+                f"{name} {code}（{SILENT.get(code, '未知标识')}）"
+                for name, codes in marks.items() for code in codes
+            ]
         notices[tag_id] = notice
         message_id = entry.get("message_id")
         if not message_id:
