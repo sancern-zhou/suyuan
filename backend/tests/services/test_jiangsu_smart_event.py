@@ -2441,3 +2441,84 @@ async def test_associate_all_station_day_fault_orders_without_text_filter(tmp_pa
         event = service._load_store()["events"][0]
         assert set(event["app_fault_orders"]) == {"F1", "F2"}
         assert not event.get("platform_order_code")
+
+
+@pytest.mark.asyncio
+async def test_overnight_alarm_and_next_day_order(tmp_path):
+    row = dict(orderType="Fault", stationCodeStr="A", createTime="2026-09-10 09:00:00",
+               workingOrderCode="F", deviceId="D")
+    service = JiangsuSmartEventService(data_root=tmp_path, evidence_fetcher=FakeEvidenceFetcherWithTools(
+        work_orders=[row, dict(row, workingOrderCode="G", deviceId="other")]))
+    def alarm(code, time):
+        return normalize_alarm_event(dict(id=code, alarmId=code, stationCode="A", deviceId="D",
+                                          alarmTime=time, content="采样流量异常"))
+    service._upsert_events([alarm("1", "2026-09-09 23:20:00"), alarm("2", "2026-09-10 00:30:00")])
+    event, = service._load_store()["events"]
+    assert event["cross_day"] and len(event["clue_tags"]) == 2
+    result = await service.sync_compliance_clues(date="2026-09-10", fetch_evidence=False)
+    assert result["orders_complete"]
+    assert set(service._load_store()["events"][0]["app_fault_orders"]) == {"F"}
+
+
+def test_overnight_tracking_limits_and_failed_scan():
+    from datetime import timedelta
+    from app.services.jiangsu_smart_event_automation import update_tracking
+    from app.services.jiangsu_smart_event_cases import case_from_event
+    start = datetime(2026, 9, 9, 23, 30).astimezone()
+    event = dict(event_id="a", event_start_time=start.isoformat())
+    linked = dict(event, event_id="b", app_fault_orders={"F": {"match": "station_day_device"}})
+    store = {"events": [event, linked]}
+    scans = [dict(date="2026-09-09", orders_complete=True), dict(date="2026-09-10", orders_complete=True)]
+    update_tracking(store, start, [])
+    update_tracking(store, start + timedelta(days=1), scans)
+    assert not event.get("archived")
+    update_tracking(store, start + timedelta(hours=25), scans[:1])
+    assert not event.get("archived")
+    update_tracking(store, start + timedelta(hours=26), scans)
+    assert event["archived"] and case_from_event(event) is None
+    assert not linked.get("tracking_result")
+    update_tracking(store, start + timedelta(days=7), [])
+    assert linked["tracking_result"] == "未闭环·跟踪超期" and not linked.get("archived")
+
+
+def test_closure_card_and_case_update(tmp_path, monkeypatch):
+    from app.services.jiangsu_smart_event_automation import queue_closure
+    from app.services.jiangsu_smart_event_cases import case_from_event, FORM_SOURCE
+    from app.services.jiangsu_smart_event_closure import APPROVED, REJECTED
+    from app.services import task_review
+    service = JiangsuSmartEventService(data_root=tmp_path, evidence_fetcher=object())
+    order = dict(match="station_day_device", orderStatus="Finish", approval=REJECTED, fault_relation="同一故障")
+    event = dict(event_id="E", tracking_since="2026-09-09T23:00:00+08:00", app_fault_orders={"F": order},
+                 ai_judgment={"task_id": "T", "final_response": "初判"}, operation_records=[
+                     dict(action="event_feedback", details=dict(work_order_code="F", source=FORM_SOURCE,
+                                                              field_conclusion="更换采样泵"))])
+    cards = []
+    assert not queue_closure(service, event, cards)
+    order["approval"] = APPROVED
+    before = case_from_event(event)
+    for _ in range(2):
+        assert queue_closure(service, event, cards)
+    card, = cards
+    order["approval"] = REJECTED
+    assert not queue_closure(service, event, cards)
+    assert card["status"] == "已取消"
+    order["approval"] = APPROVED
+    assert queue_closure(service, event, cards)
+    card = cards[-1]
+    order["rounds"] = [dict(stage="approve", at="2026-09-10 09:00", passed=True, note="同意处理")]
+    context = service._continuity_with_brief(event, card)
+    assert context["fault_order_codes"] == ["F"] and "省中心" in context["instruction"]
+    brief, = tmp_path.rglob("*.txt")
+    assert "同意处理" in brief.read_text(encoding="utf8")
+    store = dict(events=[event], tasks=cards)
+    monkeypatch.setattr(service, "_load_store", lambda **kw: store)
+    monkeypatch.setattr(service, "_save_store", lambda *a: None)
+    monkeypatch.setattr(task_review, "list_reviews", lambda **kw: [
+        dict(subject_id="E", execution_id="X", summary="泵更换后流量恢复", review_id="R", sections=[])])
+    service._apply_task_execution_locked("E", SimpleNamespace(task_id="T"), SimpleNamespace(
+        execution_id="X", event_attributes={"smart_event_task_id": card["task_id"]}))
+    after = case_from_event(event)
+    assert event["tracking_result"] == "已闭环"
+    assert after.version != before.version and after.case_id == before.case_id
+    assert not after.verified_facts and "泵更换后流量恢复" in after.context.values()
+    assert not queue_closure(service, event, cards)

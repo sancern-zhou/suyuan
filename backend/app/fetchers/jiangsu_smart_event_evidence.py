@@ -839,6 +839,10 @@ class JiangsuSmartEventEvidenceFetcher:
         hour_end = end.replace(minute=0, second=0, microsecond=0) + timedelta(minutes=59, seconds=59)
         day_start = datetime.combine(start.date(), time.min, tzinfo=start.tzinfo)
         day_end = datetime.combine(end.date(), time.max.replace(microsecond=0), tzinfo=end.tzinfo)
+        tracking = _parse_time(event.get("tracking_since"))
+        if tracking and not event.get("tracking_result"):
+            until = min(datetime.now(tracking.tzinfo), tracking + timedelta(days=7))
+            day_end = max(day_end, until.replace(microsecond=0))
         # 凌晨事件的“当日”接口可能只返回已过去的少量小时，向前扩展至少 6 小时。
         # 仅在自然日窗口不足 6 小时时跨日回溯，保证 01:00 从前一日 19:00 起抓取。
         if start - day_start < timedelta(hours=6):
@@ -1464,7 +1468,7 @@ class JiangsuSmartEventEvidenceFetcher:
                 "monitoring_data_type": 0,
                 "monitoring_station_type": "全部",
                 "hour_window_scope": "事件起止时间所在整点小时区间",
-                "day_window_scope": "事件自然日（当天）",
+                "day_window_scope": "事件发生至跟踪日" if event.get("tracking_since") else "事件自然日（当天）",
                 "instrument_target_pollutants": target_pollutants,
                 "instrument_gated_by": "目标污染物仪器告警（700 < subCatalog < 800）",
                 "instrument_alarm_lookback_days": 7,

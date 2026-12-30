@@ -95,6 +95,10 @@ def test_round_checks_beijing_natural_day_and_continuity():
     assert not tool._round_problems(model, event, None)
     model.narrative.recovered = datetime.fromisoformat("2026-12-12T00:30:00+08:00")
     assert "自然日" in tool._round_problems(model, event, None)[0]
+    event.update(tracking_since=event["event_start_time"], evidence_checked_at="2026-12-12T01:00:00+08:00")
+    assert not tool._round_problems(model, event, None)
+    model.narrative.recovered = datetime.fromisoformat("2026-12-12T02:00:00+08:00")
+    assert "截止时间" in tool._round_problems(model, event, None)[0]
 
 
 def test_narrative_times_are_floored_by_code():

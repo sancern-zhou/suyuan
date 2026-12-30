@@ -27,7 +27,7 @@ export const SMART_EVENT_SIDE = TIMELINE_SIDES
 export const SMART_EVENT_KIND_LABELS = Object.freeze({
   clue: '线索告警', judgment: 'AI 研判', qc: '质控记录', acquisition: '数采告警', instrument: '仪器异常',
   environment: '动力环境异常', disposition: '数据处置', compliance: '运维工单', door: '门禁记录', video: '安防告警', operation: '处置操作', chain: '事件脉络',
-  alarm_push: '推送告警', app_order: '运维建单', order_form: '提交处理',
+  alarm_push: '推送告警', app_order: '运维建单', order_form: '提交处理', order_review: '工单复核',
 })
 
 // 告警推送的微信送达标示（来自推送队列目录：待发 / 已发送 / 发送失败）
@@ -47,7 +47,28 @@ export const OPERATION_ACTION_LABELS = Object.freeze({
 })
 export const operationActionLabel = action => OPERATION_ACTION_LABELS[action] || action || '事件操作'
 
-// 默认画在事件带上的处置操作：派单、平台工单创建与流转、事件反馈、归档是事件链的主干
+// 只按实际发生时间排列，保留退回后再次提交的记录。
+const STAGES = new Set(['process', 'review', 'approve'])
+const FIELDS = ['stage', 'at', 'actor', 'note', 'passed']
+function reviewRounds(rows) {
+  if (!Array.isArray(rows)) return []
+  const seen = new Set()
+  const steps = []
+  rows.forEach((row, i) => {
+    if (!row || typeof row !== 'object' || !STAGES.has(row.stage)) return
+    if (typeof row.at !== 'string') return
+    const time = toTime(row.at)
+    if (time === null) return
+    const key = JSON.stringify(row, FIELDS)
+    if (seen.has(key)) return
+    seen.add(key)
+    steps.push({ time, i, row })
+  })
+  steps.sort((a, b) => a.time - b.time || a.i - b.i)
+
+  return steps.map(step => step.row)
+}
+
 const CORE_OPERATIONS = new Set(['dispatch_order', 'platform_dispatch', 'platform_order_sync', 'event_feedback', 'archive_event'])
 
 const byStart = (left, right) => left.start - right.start || (left.end ?? left.start) - (right.end ?? right.start)
@@ -196,6 +217,7 @@ export function buildSmartEventNodes({ event, review, evidencePackage } = {}) {
   const qcRows = evidencePackage?.sources?.qc_history?.data
   ;(Array.isArray(qcRows) ? qcRows : []).forEach((row, index) => {
     if (!row || typeof row !== 'object') return
+    if (row.orderType === 'Fault') return
     const start = toTime(row.createTime) ?? toTime(row.Create_Time) ?? toTime(row.startTime)
     if (start === null) return
     const result = qcResultOf(row)
@@ -501,9 +523,10 @@ export function buildSmartEventNodes({ event, review, evidencePackage } = {}) {
     })
   })
 
-  // 运维在运维 APP 自建的故障单（同站同日只读关联）：建单节点 + 每份已提交的故障处理表单节点
+  // 已关联工单按实际提交时间展示各轮处理和复核。
   Object.values(event?.app_fault_orders || {}).forEach((order, index) => {
     if (!order || typeof order !== 'object') return
+    if ((order.match && order.match !== 'station_day_device') || order.fault_relation === '不同故障' || order.orderStatus === 'Invalid') return
     const code = String(order.workingOrderCode || `order-${index}`)
     const createdAt = toTime(order.createTime)
     if (createdAt !== null) {
@@ -525,7 +548,23 @@ export function buildSmartEventNodes({ event, review, evidencePackage } = {}) {
         core: true,
       })
     }
-    ;(Array.isArray(order.forms) ? order.forms : []).forEach((form, formIndex) => {
+    const forms = Array.isArray(order.forms) ? order.forms : []
+    const submitted = new Set(forms.map(form => toTime(form?.processed_at)))
+    reviewRounds(order.rounds).forEach((row, i) => {
+      const at = toTime(row.at)
+      const process = row.stage === 'process'
+      if (process && submitted.has(at)) return
+      const stage = row.stage === 'approve' ? '省中心复核' : '运维单位复核'
+      const result = row.passed === true ? '通过' : row.passed === false ? '退回' : '结果待核实'
+      nodes.push({
+        id: `order:${code}:${row.stage}:${i}`, kind: process ? 'order_form' : 'order_review', stage: row.stage,
+        side: TIMELINE_SIDES.PEOPLE, origin: 'system', start: at, end: null, at,
+        title: process ? '提交处理' : `${stage} · ${result}`,
+        summary: [code, row.note].filter(Boolean).join(' · '), who: row.actor || '',
+        orderCode: code, tone: 'process', core: true,
+      })
+    })
+    forms.forEach((form, formIndex) => {
       const at = toTime(form?.processed_at)
       if (at === null) return
       const processText = Number(form.remote) ? '远程处理' : String(form.process_type_label || '').trim()
@@ -691,6 +730,7 @@ export function smartEventNodeIcon(node = {}) {
   if (node.kind === 'disposition') return { kind: 'disposition', icon: 'table', label: '数据处置' }
   if (node.kind === 'alarm_push') return { kind: 'push', icon: 'send', label: '推送告警' }
   if (node.kind === 'app_order') return { kind: 'order', icon: 'clipboard', label: '运维建单' }
+  if (node.kind === 'order_review') return { kind: node.stage, icon: 'clipboard', label: node.title }
   if (node.kind === 'order_form') return { kind: 'submit', icon: 'check', label: '提交处理' }
   if (node.kind === 'operation') {
     if (node.action === 'dispatch_order') return { kind: 'dispatch', icon: 'send', label: '派单处置' }
@@ -711,6 +751,8 @@ export const SMART_EVENT_NODE_LEGEND = Object.freeze([
   { kind: 'push', icon: 'send', short: '推送告警' },
   { kind: 'order', icon: 'clipboard', short: '运维建单' },
   { kind: 'submit', icon: 'check', short: '提交处理' },
+  { kind: 'review', icon: 'clipboard', short: '运维单位复核' },
+  { kind: 'approve', icon: 'clipboard', short: '省中心复核' },
   { kind: 'feedback', icon: 'message', short: '事件反馈' },
   // 历史事件上的派单与平台工单节点（新流程不再产生）
   { kind: 'dispatch', icon: 'send', short: '派单处置' },
@@ -822,7 +864,7 @@ export function smartEventChainEvents(nodes, narrative) {
 // 说明「数据怎么异常」的线索（告警、数采、仪器、质控）排在后面，点开浮窗仍是这一簇的全部节点。
 // 同级取时间最早的：表里没有的类型（告警线索、数采、仪器等）互相同级，只有质控不合格仍先于它们（沿用原先的领头规则）。
 const LEAD_PRIORITY = Object.freeze({
-  onset: 0, recovered: 1, video: 2, door: 3, dispatch: 4, platform: 4, push: 4, order: 4, submit: 4,
+  onset: 0, recovered: 1, video: 2, door: 3, dispatch: 4, platform: 4, push: 4, order: 4, submit: 4, review: 4, approve: 4,
   feedback: 4, closed: 4, operation: 4, judgment: 5, disposition: 6, 'qc-fail': 7,
 })
 
@@ -838,11 +880,11 @@ export function smartEventGroups(events, range, width) {
 
 // 摊开成独立标记的关键节点类型；线索类（告警、数采、仪器、质控）留在簇标记里
 const SMART_KEY_KINDS = new Set([
-  'onset', 'recovered', 'video', 'door', 'dispatch', 'platform', 'push', 'order', 'submit',
+  'onset', 'recovered', 'video', 'door', 'dispatch', 'platform', 'push', 'order', 'submit', 'review', 'approve',
   'feedback', 'closed', 'operation', 'judgment', 'disposition',
 ])
 // 人在现场与处置画在轴线下方；数据（异常开始/数据恢复）、AI 研判、数据处置与线索在上方
-const SMART_BELOW_KINDS = new Set(['video', 'door', 'dispatch', 'platform', 'push', 'order', 'submit', 'feedback', 'closed', 'operation'])
+const SMART_BELOW_KINDS = new Set(['video', 'door', 'dispatch', 'platform', 'push', 'order', 'submit', 'review', 'approve', 'feedback', 'closed', 'operation'])
 
 // 事件带的标记：先按屏幕距离并簇，再把簇里的关键节点摊开成独立标记、上下错行（见 spreadEventMarkers），
 // 不点开就能逐个看到；返回 { list, above, below }（上下各用了几行）。
@@ -924,6 +966,13 @@ export function smartEventReviewRange(event, evidencePackage, nodes = [], now = 
   const range = start !== null && end !== null && end > start
     ? timelineRange(start, end)
     : smartEventRange(event, nodes)
+  if (range) {
+    for (const node of nodes) {
+      if (['app_order', 'order_form', 'order_review'].includes(node.kind) && node.start > range.end) {
+        range.end = node.start
+      }
+    }
+  }
   return range && now > range.start && now < range.end ? { ...range, end: now } : range
 }
 

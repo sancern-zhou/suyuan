@@ -447,7 +447,7 @@ def project_workbench_event(event: dict[str, Any], review: dict[str, Any] | None
         "event_start_time": event.get("event_start_time"),
         "occurred_at": event.get("latest_occurrence_time") or event.get("event_start_time") or "",
         "closure_blocker": blocker,
-        "status": blocker if blocker and current else state_label(state, status, card_status),
+        "status": event.get("tracking_result") or (blocker if blocker and current else state_label(state, status, card_status)),
         "event_status": status,
         "review_state": state,
         "stage": STAGE_BY_STATE[state],

@@ -548,7 +548,7 @@ const nodeDetail = node => {
   // 推送告警：点开固定弹窗先给摘要行（群名 · 送达 · 合并数），随后是推送正文全文
   if (node.kind === 'alarm_push') return [node.summary, node.content].filter(Boolean).join('\n')
   if (node.kind === 'app_order') return [node.summary, node.who, node.orderContent].filter(Boolean).join(' · ')
-  if (node.kind === 'order_form') return [node.summary, node.who, node.changeDevice ? `更换设备 ${node.changeDevice}` : ''].filter(Boolean).join(' · ')
+  if (node.kind === 'order_form' || node.kind === 'order_review') return [node.summary, node.who, node.changeDevice ? `更换设备 ${node.changeDevice}` : ''].filter(Boolean).join(' · ')
   if (node.kind === 'operation') return node.action === 'dispatch_order' ? '' : [node.summary, node.who].filter(Boolean).join(' · ')
   return ''
 }

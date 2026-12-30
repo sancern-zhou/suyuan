@@ -1,4 +1,4 @@
-"""只读关联同站同建单日的运维故障单，和智能事件主动派发的工单分开。
+"""只读关联同站当日及次日的运维故障单，和智能事件主动派发的工单分开。
 
 关联本身不写业务状态。故障处理节点提交了现场处理表单，才把它记成事件的现场反馈
 （案例的现场结论，并排一轮增量研判）；工单作废则让已记的结论失效。
@@ -54,7 +54,7 @@ def _process_type_label(value):
 
 
 def is_fault_order(row) -> bool:
-    """APP 故障单只做同站同日关联，不挂合规线索标签。线索挂靠与评测投影共用这一条。"""
+    """APP 故障单只做同站当日或次日关联，不挂合规线索标签。线索挂靠与评测投影共用这一条。"""
     return isinstance(row, dict) and row.get("orderType") == "Fault"
 
 
@@ -81,6 +81,35 @@ def order_link(row, day):
         "workingOrderCode", "uniqueCode", "orderTitle", "orderContent", "orderCreateType",
         "orderCreateTypeStr", "deviceId", "deviceInfo", "createTime", "orderStatus", "orderStatusStr"
     ) if key in row} | device_fields(row) | {"workingOrderCode": code, "stationCode": station, "match": "station_day"}
+
+
+def workflow_rounds(detail):
+    """流程定义可能只有当前一轮，历史以实际提交记录为准。"""
+    rows = list(detail.get("details") or [])
+    for step in (detail.get("workFlowInfo") or {}).get("stepList") or []:
+        dto = step.get("orderDetailDto")
+        if dto:
+            rows.append({**dto, "processStep": step.get("formCode")})
+    rounds = {}
+    for row in rows:
+        stage = {"FaultProcess": "process", "FaultReview": "review",
+                 "FaultApprove": "approve"}.get(row.get("processStep"))
+        at = row.get("processTimeStr") or row.get("processEdtTime")
+        if not stage or not at or parse_flag(row.get("isSubmit")) is not True:
+            continue
+        key = (stage, parse_time(at) or str(at), row.get("processUserName"),
+               row.get("submitRemark"), parse_flag(row.get("processStatus")))
+        rounds.setdefault(key, dict(stage=stage, at=at, actor=row.get("processUserName"),
+                                    note=row.get("submitRemark"), passed=parse_flag(row.get("processStatus"))))
+    return list(rounds.values())
+
+
+def closure_key(event):
+    orders = active_fault_orders(event)
+    if not orders or any(o.get("error") or o.get("orderStatus") != "Finish"
+                         or o.get("approval") != APPROVED for o in orders.values()):
+        return None
+    return [[code, orders[code].get("form_version")] for code in sorted(orders)]
 
 
 def submitted_forms(detail):
@@ -147,7 +176,7 @@ def form_conclusion(forms) -> str:
 
 def form_feedback(code: str, forms) -> str:
     """增量研判与处置记录看的反馈正文：比现场结论多带每次处理的时间。"""
-    return "\n".join([f"故障工单 {code}（同站同日同设备的 APP 故障单，需判断是否同一故障）已提交现场处理表单。",
+    return "\n".join([f"故障工单 {code}（同站同设备的 APP 故障单，需判断是否同一故障）已提交现场处理表单。",
                       _render(_rounds(forms, with_time=True))])
 
 
@@ -372,6 +401,9 @@ async def refresh(service, now, *, limit=30):
     links: dict[str, dict] = {}
     due = {}
     for event in snapshot.get("events", []):
+        tracking = parse_time(event.get("tracking_since"))
+        if event.get("tracking_result") or (tracking and now >= tracking + timedelta(days=7)):
+            continue
         for code, order in (event.get("app_fault_orders") or {}).items():
             links.setdefault(code, order)
             last = parse_time(order.get("checked_at"))
@@ -394,7 +426,7 @@ async def refresh(service, now, *, limit=30):
     async def update(code):
         detail = await asyncio.wait_for(read_detail(code), timeout=12)
         wo = detail["wo"]
-        patch = {"forms": submitted_forms(detail), "error": None, "approval": approval(detail),
+        patch = {"rounds": workflow_rounds(detail), "forms": submitted_forms(detail), "error": None, "approval": approval(detail),
                  **device_fields(wo)}
         for key in ("orderStatus", "orderStatusStr"):
             if wo.get(key):
@@ -448,6 +480,7 @@ async def refresh(service, now, *, limit=30):
             link = (event.get("app_fault_orders") or {}).get(code)
             if link is None:
                 continue
+            previous_key = closure_key(event)
             previous = {key: link.get(key) for key in compared}
             match = device_match(event, {**link, **patch})
             relation_changed = match != link.get("match") or (
@@ -459,6 +492,11 @@ async def refresh(service, now, *, limit=30):
                 link["form_version"] = uuid4().hex
             link["match"] = match
             link.update(patch, checked_at=now.isoformat())
+            # 全部通过后补取一次最新监测数据，复用现有证据就绪检查。
+            new_key = closure_key(event)
+            if event.get("tracking_since") and new_key and previous_key != new_key:
+                event.pop("evidence_fingerprint", None)
+                event.pop("evidence_checked_at", None)
             if link.get("orderStatus") in _FINISHED_STATES:
                 link.setdefault("closed_at", now.isoformat())
             else:

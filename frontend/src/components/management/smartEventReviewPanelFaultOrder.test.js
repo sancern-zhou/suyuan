@@ -97,7 +97,7 @@ const draft = { title: '丙站智能事件处置工单', description: '请现场
 test('关联到未作废的故障单：左栏完整展示该工单，不再显示待派发工单', async () => {
   const { html } = await renderPanel({ orders: { FA1: { workingOrderCode: 'FA1', match: 'station_day_device', orderStatus: 'Doing', orderStatusStr: '处理中', view: view('CO 零点漂移') } }, draft })
   assert.match(html, /sep-heading">关联故障工单</)
-  assert.match(html, /同站同日同设备匹配/)
+  assert.match(html, /同站同设备匹配，包含次日工单/)
   assert.match(html, /sep-app-order"[^>]*data-order-code="FA1"/)
   assert.match(html, /<strong>FA1 · 处理中<\/strong>/)
   assert.match(html, /<span>收起<\/span>/)

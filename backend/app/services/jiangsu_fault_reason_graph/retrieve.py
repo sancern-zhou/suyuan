@@ -266,6 +266,8 @@ def _enforce_release(graph: Graph) -> None:
     synthetic = sorted(e.id for e in graph.edges if e.source_ref and e.source_ref.kind == SourceKind.SYNTHETIC)
     if synthetic:
         reasons.append(f"含 {len(synthetic)} 条合成来源的关系，例如 {synthetic[:3]}")
+    if any(e.source_ref and e.source_ref.kind == SourceKind.MANUFACTURER_MANUAL for e in graph.edges):
+        reasons.append("厂家手册仅供离线审核")
     if reasons:
         raise IndexReleaseError("图谱不满足生产用途：" + "；".join(reasons))
 

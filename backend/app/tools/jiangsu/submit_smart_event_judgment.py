@@ -10,7 +10,7 @@ import re
 from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
-from datetime import datetime
+from datetime import datetime, timedelta
 from types import UnionType
 from typing import Annotated, Literal, Union, get_args, get_origin
 
@@ -141,7 +141,7 @@ def _execution_event(context) -> tuple[TaskEvent, object]:
 
 
 def _round_problems(judgment: SmartEventJudgment, smart_event: dict, continuity: dict | None) -> list[str]:
-    """依赖事件上下文的校验：脉络时刻落在事件自然日内，增量轮给出连续性判断。"""
+    """依赖事件上下文的校验：跟踪事件允许恢复时间跨日，增量轮给出连续性判断。"""
     problems = []
     stamp = smart_event.get("event_start_time") or smart_event.get("created_at")
     try:
@@ -149,7 +149,19 @@ def _round_problems(judgment: SmartEventJudgment, smart_event: dict, continuity:
     except ValueError:
         return ["事件上下文缺少有效的事件发生时间，无法核对事件自然日"]
     onset, recovered = judgment.narrative.onset, judgment.narrative.recovered
+    recovery_limit = None
+    if smart_event.get("tracking_since") and smart_event.get("evidence_checked_at"):
+        try:
+            anchor = rules.local_time(datetime.fromisoformat(smart_event["tracking_since"]))
+            checked = rules.local_time(datetime.fromisoformat(smart_event["evidence_checked_at"]))
+            recovery_limit = min(checked, anchor + timedelta(days=7))
+        except (ValueError, TypeError):
+            pass  # 无可靠跟踪窗口，仍按事件自然日校验。
     for name, when in (("onset", onset), ("recovered", recovered)):
+        if name == "recovered" and when and recovery_limit and day.date() < rules.local_time(when).date():
+            if rules.local_time(when) > recovery_limit:
+                problems.append(f"narrative.recovered 超出跟踪证据截止时间 {recovery_limit.isoformat()}")
+            continue
         if when is not None and day is not None and rules.local_time(when).date() != day.date():
             problems.append(f"narrative.{name} 必须落在事件自然日 {day.date().isoformat()} 内，当前为 {when.isoformat()}")
     if onset is not None and recovered is not None and rules.local_time(recovered) <= rules.local_time(onset):
