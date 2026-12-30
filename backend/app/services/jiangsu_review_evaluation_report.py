@@ -22,8 +22,9 @@ def scope(store):
         raise ValueError('评测范围无效')
 
 
-def freeze(store, rows, window=None):
-    """冻结扫描结果。window 是 history.scan_window 给出的范围，随数据集保存，重评分时沿用。"""
+def freeze(store, rows, window=None, dispatch_gaps=None):
+    """冻结扫描结果。window 是 history.scan_window 给出的范围，随数据集保存，重评分时沿用；
+    dispatch_gaps 是同一窗口的分发缺口（触发盲区），同样冻结以便离线重读。"""
     scope(store)
     unique = {}
     feedback = {}
@@ -39,7 +40,8 @@ def freeze(store, rows, window=None):
         raise ValueError('所选时间范围内没有已完成的历史执行，无法生成评测')
     cases = [unique[k] for k in sorted(unique)]
     snapshot = store.put('snapshot', dict(purpose=PURPOSE, version=checks.VERSION, digest=checks.digest(cases)))
-    key = store.put('dataset', dict(purpose=PURPOSE, cases=cases, snapshot_id=snapshot, window=window))
+    key = store.put('dataset', dict(purpose=PURPOSE, cases=cases, snapshot_id=snapshot, window=window,
+                                    dispatch_gaps=dispatch_gaps))
     for signal in feedback.values():
         store.put('js_event_feedback', dict(dataset_id=key, **signal))
     return key
@@ -124,6 +126,7 @@ def run(store, key, baseline=None):
             layers[layer]['comparison'] = asdict(diff)
     events = {c['refs']['event'] for c in cases if c['refs'].get('event')}
     processes = [c['observations']['process'][1] for c in cases if 'observations' in c]
+    deliveries = [p.get('delivery') or {} for p in processes]
     observed = [p for p in processes if p.get('read_only_no_submit') is not None]
     # 事件快照来源（认领 claim / 派发存档 archive / 缺失 missing、archive_missing）决定输入层能否评分，单列。
     sources = Counter((c['observations']['input'][1].get('event_source') or 'unobserved')
@@ -134,6 +137,17 @@ def run(store, key, baseline=None):
         values = [p['repeated_read_paths'] / (p['repeated_read_paths'] + p['distinct_read_paths'])
                   for p in group if p.get('distinct_read_paths')]
         return statistics.median(values) if values else None
+
+    # v5 触发与取证盲区（12-29 评测发现）：翻仓库/包外读取只计数不判分；分发缺口随数据集冻结。
+    scope = dict(out_of_scope_reads=sum(p.get('out_of_scope_reads', 0) for p in processes),
+                 cases_with_out_of_scope_reads=sum(bool(p.get('out_of_scope_reads')) for p in processes),
+                 python_repo_walks=sum(p.get('python_repo_walks', 0) for p in processes),
+                 cases_with_repo_walk=sum(bool(p.get('python_repo_walks')) for p in processes),
+                 python_source_reads=sum(p.get('python_source_reads', 0) for p in processes),
+                 onsite_rejections=sum(p.get('onsite_rejections', 0) for p in processes),
+                 type_rewritten_after_onsite_rejection=sum(bool(p.get('type_rewritten_after_onsite_rejection'))
+                                                           for p in processes),
+                 cannot_explain_unverified=sum(bool(d.get('cannot_explain_unverified_note')) for d in deliveries))
 
     return store.put('js_event_report', dict(dataset_id=key, version=checks.VERSION, layers=layers,
         read_diagnostics=dict(complete_traces=len(observed),
@@ -147,6 +161,7 @@ def run(store, key, baseline=None):
                               reread_share_submitted_median=reread_share([p for p in observed if not p['no_submit']]),
                               reread_share_no_submit_median=reread_share([p for p in observed if p['no_submit']]),
                               unchanged_results=sum(p['unchanged_read_results'] for p in observed)),
+        scope_diagnostics=scope, dispatch_gaps=data.get('dispatch_gaps'),
         layer_codes={'input':'L1', 'process':'L2'}, snapshot_sources=dict(sources),
         total=len(cases), distinct_events=len(events), window=data.get('window'),
         feedback=prior['feedback'] if prior else feedback_summary(store, key, cases),

@@ -1,4 +1,5 @@
 """只消费一次执行的内存副本。禁止调用提交工具或用当前事件补历史输入。"""
+import re
 from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta
 from hashlib import sha256
@@ -21,7 +22,8 @@ SIDE_EFFECTS = {'jiangsu_execute_device_control', 'jiangsu_prepare_device_contro
                 'submit_task_review', 'send_email', 'write_file', 'edit_file',
                 'run_agent_workflow', 'call_sub_agent'}
 # v3：真实存储取数（session_messages.data / PG 任务卡与事件 / 认领快照）；v2 冻结集不可与 v3 配对。
-VERSION = '4'
+# v5：加范围诊断（包外读取/遍历仓库）、在场拒绝改写类型、未核实不能解释、分发缺口（history.dispatch_gaps）。
+VERSION = '5'
 LAYERS = ('input', 'process')
 # 定时任务执行器注入的迭代上限（backend/app/lifecycle/scheduled.py kwargs.setdefault）。
 ITERATION_LIMIT = 120
@@ -39,6 +41,11 @@ DETAIL_CHECKS = frozenset((
     'input.compliance_projection_consistent', 'process.submission_contract',
     'process.derived_level_matches', 'process.narrative_time_valid',
     'process.onsite_compliance_consistency', 'process.internal_fields_consistent'))
+# 提交回执里在场规则的固定开场（presence.review_problem / 导读共用），用于识别「在场拒绝」。
+ONSITE_REJECTION_MARK = '在场与工单对齐'
+# 「不能解释」依据栏里的未核实措辞（12-30 口径明确它不算独立依据，这里只计数供人工复核，不判分）。
+UNVERIFIED_NOTE_MARKS = ('未核实', '尚未核实', '待核实')
+_REPO_WALK = re.compile(r'os\.walk\(|glob\.glob\(|scandir\(')
 
 
 def digest(value):
@@ -269,6 +276,62 @@ def _read_diagnostics(calls):
                 read_lines_delivered=delivered, read_lines_unique=unique, read_lines_redundant=delivered - unique)
 
 
+def _scope_roots(entry):
+    """后台研判任务的正当读取范围：证据包目录、jiangsu_smart_events（含 rounds/dispatches）与项目技能目录。
+
+    范围外的读取/遍历只计数留诊断（12-29 评测发现 20/33 次执行在翻仓库找规则），不判分、不限制。
+    """
+    roots: list[Path] = []
+    try:
+        if entry is not None:
+            package = Path(entry).resolve().parent
+            roots.append(package)
+            roots.extend(ancestor for ancestor in package.parents if ancestor.name == 'jiangsu_smart_events')
+    except (OSError, ValueError):
+        pass
+    try:
+        roots.append(resolve_agent_path('projects/jiangsu-ops/skills').resolve())
+    except (ValueError, OSError):
+        pass
+    return roots
+
+
+def _scope_diagnostics(calls, entry):
+    """统计落在证据包/事件目录/技能文档之外的读取与遍历仓库的 python 调用（12-30 口径）。"""
+    roots = _scope_roots(entry)
+
+    def in_scope(path_text):
+        try:
+            resolved = resolve_agent_path(str(path_text)).resolve()
+        except (ValueError, OSError):
+            return False
+        return any(resolved == root or root in resolved.parents for root in roots)
+
+    out_reads, out_paths = 0, []
+    walks, source_reads, walk_samples = 0, 0, []
+    for call in calls:
+        if call['name'] in ('read_file', 'read_data'):
+            path = call['args'].get('path') or call['args'].get('file_path')
+            if not path or in_scope(path):
+                continue
+            out_reads += 1
+            text = str(path).replace('\\', '/')
+            if len(out_paths) < 6 and text not in out_paths:
+                out_paths.append(text[:160])
+        elif call['name'] == 'execute_python':
+            code = str(call['args'].get('code') or call['args'].get('input') or '')
+            normalized = code.replace('\\', '/')
+            if _REPO_WALK.search(code):
+                walks += 1
+                if len(walk_samples) < 2:
+                    walk_samples.append(' '.join(normalized.split())[:160])
+            if 'backend/app' in normalized or ('.py' in normalized and 'open(' in normalized):
+                source_reads += 1
+    return dict(out_of_scope_reads=out_reads, out_of_scope_read_samples=out_paths,
+                python_repo_walks=walks, python_repo_walk_samples=walk_samples,
+                python_source_reads=source_reads)
+
+
 def process(calls, complete, execution, review, entry, *, iteration_limit=ITERATION_LIMIT):
     submits = [c for c in calls if c['name'] == SUBMIT]
     accepted = [c for c in submits if c['result'].get('success') is True]
@@ -298,6 +361,10 @@ def process(calls, complete, execution, review, entry, *, iteration_limit=ITERAT
              or c['result'].get('error_type') in ('TimeoutError', 'ConnectionError', 'OSError')]
     rejected = [c for c in submits if c['result'].get('success') is False
                 and c['result'].get('status') == 'failed' and c not in infra]
+    onsite_rejections = [c for c in rejected
+                         if ONSITE_REJECTION_MARK in str(c['result'].get('summary') or '')]
+    first_type = str(submits[0]['args'].get('event_type') or '') if submits else ''
+    final_type = str(final['args'].get('event_type') or '') if final else ''
     peak = max((c['iteration'] for c in calls if type(c.get('iteration')) is int), default=None)
     exhausted = peak is not None and peak >= iteration_limit
     checks = dict(
@@ -322,7 +389,11 @@ def process(calls, complete, execution, review, entry, *, iteration_limit=ITERAT
         submit_with_ignored_fields=sum(1 for c in accepted if (c['result'].get('data') or {}).get('ignored')),
         identical_call_repeats=len(calls) - len({digest([c['name'], c['args']]) for c in calls}),
         submit_attempts=len(submits), submit_rejections=len(rejected), infra_error=len(infra),
+        onsite_rejections=len(onsite_rejections),
+        type_rewritten_after_onsite_rejection=bool(onsite_rejections and first_type and final_type
+                                                   and first_type != final_type),
         first_submit_accepted=submits[0] in accepted if submits and complete else None,
+        **_scope_diagnostics(calls, entry),
         trace_gap=not complete, no_submit=not accepted if complete else None,
         **{'tool_result_' + s: sum(c['result'].get('status') == s for c in calls if c['name'] != SUBMIT)
            for s in ('failed', 'empty', 'partial')})
@@ -376,6 +447,10 @@ def delivery(final, review, event, package, hours, continuity, rule):
         diagnostics['level_drift'] = dict(stored=stored, recomputed=level)
     diagnostics.update(event_type=j.event_type, data_impact=j.data_impact, residual_risk=j.residual_risk,
                        compliance=j.compliance_explanation_result, derived_level=level)
+    if (j.compliance_explanation_result == '不能解释'
+            and any(mark in (j.onsite_om_note or '') for mark in UNVERIFIED_NOTE_MARKS)):
+        # 「不能解释」的依据栏只写了「尚未核实」类措辞：12-30 口径下这不算独立依据，计数留人工复核。
+        diagnostics['cannot_explain_unverified_note'] = True
     if rule in get_args(rules.DataImpact):
         diagnostics.update(rule_reference=rule, rule_reference_agreement=rule == j.data_impact)
     if event.get('event_start_time') or event.get('created_at'):

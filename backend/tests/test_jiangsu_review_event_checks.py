@@ -77,6 +77,11 @@ def test_history_and_pairing(store, monkeypatch, tmp_path):
         scanned.append(window)
         return iter([fixture_case(i) for i in range(12)])
     monkeypatch.setattr(history, 'history', rows)
+    async def gaps(window):
+        return dict(events_created=12, judged=12, card_unjudged=0, no_card=0,
+                    card_unjudged_by_status={}, no_card_by_reason={}, card_unjudged_events=[],
+                    no_card_events=[])
+    monkeypatch.setattr(history, 'dispatch_gaps', gaps)
     async def progress(percent):
         pass
     job = SimpleNamespace(project_id=store.project_id, owner_id=store.owner_id, request={'operation':'event_checks'})
@@ -94,6 +99,8 @@ def test_history_and_pairing(store, monkeypatch, tmp_path):
     assert scanned == [history.scan_window()]
     assert info['window'] == reports.dataset(store, first['dataset_id'])['window'] == scanned[0]
     assert info['window']['since'] == checks.SUPPORTED_SINCE.isoformat() and info['window']['until'] is None
+    # 分发缺口经 job 贯通进报告；作业里不指定时间窗时缺口用同一窗口
+    assert reports.report(store, baseline)['dispatch_gaps']['events_created'] == 12
     # 整层记 unknown 的案例里也有确定失败，counts 之外单列
     assert info['layers']['input']['definite_fail'] == 12 and info['layers']['input']['all_pass'] == 0
     assert info['layers']['process']['definite_fail'] == 0 and info['layers']['process']['all_pass'] == 0
@@ -667,3 +674,110 @@ def test_loader_dispatches_every_registrar_and_evaluation_handler(monkeypatch):
     finally:
         handlers.clear()
         handlers.update(before)
+
+
+def test_scope_diagnostics_flag_out_of_scope_reads_and_repo_walks(tmp_path):
+    """v5：包外读取与遍历仓库的 python 只计数留诊断；证据包与技能文档在正当范围内。"""
+    entry = tmp_path / 'digest-00-index.txt'
+    calls = [
+        dict(name='read_file', args={'path': str(entry)}, result=read_receipt(), ref='r1', timestamp=None,
+             iteration=1),
+        dict(name='read_file', args={'path': 'backend/app/services/jiangsu_smart_event_judgment.py'},
+             result=read_receipt(), ref='r2', timestamp=None, iteration=2),
+        dict(name='read_file',
+             args={'path': 'projects/jiangsu-ops/skills/smart-event-judgment/references/judgment-rules.md'},
+             result=read_receipt(), ref='r3', timestamp=None, iteration=3),
+        dict(name='execute_python', args={'code': 'import os\nfor dp, dn, fn in os.walk("E:/suyuan"): print(dp)'},
+             result={'status': 'success'}, ref='p1', timestamp=None, iteration=4),
+        dict(name='execute_python', args={'code': 'print(len("abc"))'}, result={'status': 'success'},
+             ref='p2', timestamp=None, iteration=5),
+    ]
+    _, diag, _ = checks.process(calls, True, {'status': 'failed'}, {}, entry)
+    assert diag['out_of_scope_reads'] == 1
+    assert diag['out_of_scope_read_samples'] == ['backend/app/services/jiangsu_smart_event_judgment.py']
+    assert diag['python_repo_walks'] == 1 and diag['python_repo_walk_samples']
+    assert diag['python_source_reads'] == 0
+    # read_data 同一口径；事件目录（jiangsu_smart_events 祖先）也在范围内
+    smart_entry = tmp_path / 'jiangsu_smart_events' / 'rounds' / 'abc' / 'brief.txt'
+    in_tree = [dict(name='read_file', args={'path': str(smart_entry)}, result=read_receipt(), ref='r4',
+                    timestamp=None, iteration=6),
+               dict(name='read_data', args={'file_path': 'backend/app/x.py'}, result={'status': 'success'},
+                    ref='d1', timestamp=None, iteration=7)]
+    diag = checks.process(in_tree, False, {}, {}, entry)[1]
+    assert diag['out_of_scope_reads'] == 1 and 'out_of_scope_read_samples' in diag
+
+
+def test_onsite_rejection_and_type_rewrite_diagnostics():
+    """v5：在场规则拒绝后改写事件类型要留痕（12-29 两个事件被改成合规运维核查）。"""
+    rejected = dict(success=False, status='failed',
+                    summary='在场与工单对齐：触发线索时刻 12-29 09:00；……不能填写无合规记录。')
+    calls = [
+        dict(name=checks.SUBMIT, args={'event_type': '疑似仪器故障',
+                                       'compliance_explanation_result': '无合规记录'},
+             result=rejected, ref='s1', timestamp=None, iteration=5),
+        dict(name=checks.SUBMIT, args={'event_type': '合规运维核查',
+                                       'compliance_explanation_result': '部分解释'},
+             result=submit_receipt(version=1), ref='s2', timestamp=None, iteration=6),
+    ]
+    _, diag, _ = checks.process(calls, True, {'status': 'success'}, review_record('r', 1, 'alarm:1'), None)
+    assert diag['onsite_rejections'] == 1 and diag['type_rewritten_after_onsite_rejection'] is True
+    # 类型没变的在场拒绝、以及非在场拒绝，都不算改写
+    same_type = [calls[0], {**calls[1], 'args': {**calls[1]['args'], 'event_type': '疑似仪器故障'}}]
+    _, diag, _ = checks.process(same_type, True, {'status': 'success'}, review_record('r', 1, 'alarm:1'), None)
+    assert diag['onsite_rejections'] == 1 and diag['type_rewritten_after_onsite_rejection'] is False
+    other_reject = [dict(calls[0], result={**rejected, 'summary': 'narrative.recovered: 必须落在事件自然日内'}),
+                    calls[1]]
+    _, diag, _ = checks.process(other_reject, True, {'status': 'success'}, review_record('r', 1, 'alarm:1'), None)
+    assert diag['onsite_rejections'] == 0 and diag['type_rewritten_after_onsite_rejection'] is False
+
+
+def test_cannot_explain_with_unverified_note_is_flagged():
+    """v5：依据栏只写「尚未核实」类措辞的不能解释单独计数（12-30 口径明确它不算独立依据）。"""
+    event = dict(event_start_time='2026-12-20T01:00:00')
+    package = {'time_windows': {'event': {'start': event['event_start_time']}}, 'sources': {}}
+    hours = [checks.hour(event['event_start_time'])]
+    review = review_record('r', 2, 'alarm:1')
+    final = dict(name=checks.SUBMIT, args=ARGS, result=submit_receipt(), ref='s', timestamp=None, iteration=2)
+    unverified = {**ARGS, 'compliance_explanation_result': '不能解释',
+                  'onsite_om_note': '15:52 计划巡检单作业内容及是否为流量告警原因尚未核实'}
+    _, details = checks.delivery({**final, 'args': unverified}, review, event, package, hours, None, None)
+    assert details['cannot_explain_unverified_note'] is True
+    verified = {**unverified, 'onsite_om_note': '门禁身份核对为保洁人员，采样时段无人接近采样口'}
+    _, details = checks.delivery({**final, 'args': verified}, review, event, package, hours, None, None)
+    assert 'cannot_explain_unverified_note' not in details
+
+
+def test_report_carries_scope_diagnostics_and_dispatch_gaps(store):
+    """v5 报告单列触发盲区与取证盲区；分发缺口随数据集冻结进报告。"""
+    case = fixture_case(1)
+    case['observations']['process'][1].update(out_of_scope_reads=2, python_repo_walks=3,
+                                              python_source_reads=1, onsite_rejections=1,
+                                              type_rewritten_after_onsite_rejection=True,
+                                              delivery={'cannot_explain_unverified_note': True})
+    gaps = dict(events_created=4, judged=3, card_unjudged=1, no_card=0,
+                card_unjudged_by_status={'待执行': 1}, no_card_by_reason={},
+                card_unjudged_events=[dict(event_id='alarm:1', status='待执行')], no_card_events=[])
+    key = reports.freeze(store, [case], dispatch_gaps=gaps)
+    info = reports.report(store, reports.run(store, key))
+    assert info['dispatch_gaps'] == gaps
+    scope = info['scope_diagnostics']
+    assert scope['out_of_scope_reads'] == 2 and scope['cases_with_repo_walk'] == 1
+    assert scope['python_source_reads'] == 1 and scope['onsite_rejections'] == 1
+    assert scope['type_rewritten_after_onsite_rejection'] == 1 and scope['cannot_explain_unverified'] == 1
+
+
+def test_error_text_hints_field_location_for_extra_inputs():
+    """extra_forbidden 按已知错位给位置提示（12-29 当日 3 次拒绝全是放错层级，模型靠猜重试）。"""
+    from pydantic import ValidationError
+
+    from app.tools.jiangsu.submit_smart_event_judgment import SmartEventJudgment, _error_text
+    for payload, needle in (
+        ({**ARGS, 'narrative': {**ARGS['narrative'], 'onsite_om_note': 'x'}},
+         'onsite_om_note 不是 narrative 的子字段'),
+        ({**ARGS, 'cause': '顶层成因'}, 'cause 属于 narrative 的子字段'),
+        ({**ARGS, 'action': ['核查流量']}, '提交契约里没有这个字段'),
+    ):
+        with pytest.raises(ValidationError) as excinfo:
+            SmartEventJudgment.model_validate(payload)
+        text = _error_text(excinfo.value)
+        assert needle in text, text

@@ -496,6 +496,16 @@ class SubmitSmartEventJudgmentTool(LLMTool):
         }
 
 
+def _extra_hint(field: str) -> str:
+    """多传字段按已知错位给出位置提示（12-29 当日 3 次拒绝全是字段放错层级，模型靠猜重试）。"""
+    leaf = field.rsplit('.', 1)[-1]
+    if field.startswith('narrative.'):
+        return f"{leaf} 不是 narrative 的子字段，请放到提交参数顶层"
+    if leaf in {'alarm', 'cause', 'impact', 'onset', 'recovered', 'onset_note', 'recovered_note'}:
+        return f"{leaf} 属于 narrative 的子字段，请放进 narrative"
+    return '提交契约里没有这个字段，删除后重提'
+
+
 def _error_text(exc: ValueError) -> str:
     """Pydantic 校验错误压成一行中文回执：写明哪个字段差多少。长度超限由 ``_fit_to_limits`` 给候选。"""
     if not isinstance(exc, ValidationError):
@@ -507,6 +517,8 @@ def _error_text(exc: ValueError) -> str:
         if item.get("type") in {"string_too_short", "too_short"} and isinstance(value, (str, list)):
             unit = "字" if isinstance(value, str) else "项"
             parts.append(f"{field}：当前 {len(value)} {unit}，至少要有 {context.get('min_length')} {unit}")
+        elif item.get("type") == "extra_forbidden":
+            parts.append(f"{field}: {item['msg']}（{_extra_hint(field)}）")
         else:
             parts.append(f"{field}: {item['msg']}")
     return "；".join(parts)

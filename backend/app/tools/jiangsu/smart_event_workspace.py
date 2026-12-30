@@ -362,7 +362,13 @@ class JiangsuSmartEventWorkspaceTool(LLMTool):
                            "调整当前视图请调用独立的 workbench_view 工具。",
             }
         if command == CURRENT_EVENT_QUERY:
-            return {"status": "failed", "success": False, "summary": "query_current_event 仅用于事件复核工作台。"}
+            return {
+                "status": "failed",
+                "success": False,
+                "summary": "query_current_event 仅用于事件复核工作台。后台研判任务读当前事件请直接读本轮"
+                           "证据包导读（read_file digest 页与增量简报）；查同站历史事件可用"
+                           " show_event_list / filter_event_list。",
+            }
         if command == "workbench_view":
             return await workbench_view(context, nodes, note, window)
         if command not in COMMANDS:

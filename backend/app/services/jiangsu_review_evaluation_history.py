@@ -1,6 +1,6 @@
 """管理员只读扫描。只返回脱敏判据，原始消息和包内容不进入评测存储。"""
 import json
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 
@@ -34,6 +34,79 @@ def scan_window(since=None, until=None):
     if end is not None and end < start:
         raise ValueError('结束时间早于开始时间')
     return dict(since=start.isoformat(), until=None if end is None else end.isoformat())
+
+
+async def dispatch_gaps(window):
+    """窗口内新建事件的分发缺口：评测只扫已完成执行，照不到「建了事件但从没进研判」的触发盲区
+    （2026-12-29 当日 4 个事件 0 张卡全是闸门判定，报告里完全不可见）。
+
+    只做计数与闸门原因分列，随数据集冻结、进报告单列。事件编号保留原文便于值班排查——
+    评测存储仅管理员可见，与判据材料的脱敏是两回事。judged=窗口内有已完成研判执行；
+    card_unjudged=有卡但没有执行；no_card=连卡都没有，原因取 alarm_push_state 对其报警类
+    线索的逐告警判定（repeat/maintenance/queued 等）。
+    """
+    from sqlalchemy import select
+    from app.db.models.jiangsu_smart_event_db import SmartEventDB, SmartEventStateDB, SmartEventTaskDB
+    from app.db.models.scheduled_task_execution_db import ScheduledTaskExecutionDB as E
+    from app.db.sync_bridge import bridge_session, session_db_session
+
+    start = datetime.fromisoformat(window['since'])
+    end = datetime.fromisoformat(window['until']) if window.get('until') else None
+    async with bridge_session() as db:
+        conditions = [SmartEventDB.created_at >= start, SmartEventDB.event_id != '__automation__']
+        if end:
+            conditions.append(SmartEventDB.created_at <= end)
+        events = {}
+        for eid, data in (await db.execute(
+                select(SmartEventDB.event_id, SmartEventDB.data).where(*conditions))).all():
+            if isinstance(data, dict):
+                events[eid] = data
+        card_conditions = [SmartEventTaskDB.created_at >= start]
+        if end:
+            card_conditions.append(SmartEventTaskDB.created_at <= end)
+        cards = defaultdict(list)
+        for eid, status in (await db.execute(select(SmartEventTaskDB.event_id, SmartEventTaskDB.status)
+                                             .where(*card_conditions))).all():
+            if eid:
+                cards[eid].append(status)
+        state = await db.get(SmartEventStateDB, 'alarm_push_state')
+    notices = (state.value or {}).get('alarm_notifications') if state and isinstance(state.value, dict) else None
+    async with session_db_session() as db:
+        conditions = [E.task_id == _TASK['event'], E.completed_at.is_not(None), E.completed_at >= start]
+        if end:
+            conditions.append(E.completed_at <= end)
+        judged = {eid for (eid,) in (await db.execute(select(E.event_id).where(*conditions))).all() if eid}
+
+    result = dict(events_created=len(events), judged=0, card_unjudged=0, no_card=0,
+                  card_unjudged_by_status=Counter(), no_card_by_reason=Counter(),
+                  card_unjudged_events=[], no_card_events=[])
+    for eid, data in sorted(events.items()):
+        if eid in judged:
+            result['judged'] += 1
+            continue
+        statuses = sorted({str(status) for status in cards.get(eid, []) if status})
+        if statuses:
+            result['card_unjudged'] += 1
+            for status in set(statuses):
+                result['card_unjudged_by_status'][status] += 1
+            if len(result['card_unjudged_events']) < 20:
+                result['card_unjudged_events'].append(dict(event_id=eid, status='/'.join(statuses)))
+            continue
+        counts = Counter()
+        for tag in data.get('clue_tags') or []:
+            if not isinstance(tag, dict) or tag.get('tag_category') == '合规' or tag.get('tag_source') == '合规记录':
+                continue
+            entry = notices.get(str(tag.get('tag_id'))) if isinstance(notices, dict) else None
+            reason = (entry.get('reason') or entry.get('status')) if isinstance(entry, dict) else None
+            counts[reason or 'no_gate_entry'] += 1
+        primary = counts.most_common(1)[0][0] if counts else 'unknown'
+        result['no_card'] += 1
+        result['no_card_by_reason'][primary] += 1
+        if len(result['no_card_events']) < 20:
+            result['no_card_events'].append(dict(event_id=eid, reasons=dict(counts)))
+    result['card_unjudged_by_status'] = dict(result['card_unjudged_by_status'])
+    result['no_card_by_reason'] = dict(result['no_card_by_reason'])
+    return result
 
 
 def _db_mode():

@@ -171,7 +171,11 @@ async def run_evaluation_job(job, progress):
             key = (await asyncio.to_thread(reports.report, store, baseline))['dataset_id']
         else:
             window = job.request.get('window') or scanning.scan_window()
-            key = await asyncio.to_thread(reports.freeze, store, scanning.history(window), window)
+            try:
+                gaps = await asyncio.to_thread(lambda: asyncio.run(scanning.dispatch_gaps(window)))
+            except Exception as exc:  # noqa: BLE001  分发缺口是诊断增强：失败不拖垮报告，错误本身进报告可见
+                gaps = {'error': type(exc).__name__}
+            key = await asyncio.to_thread(reports.freeze, store, scanning.history(window), window, gaps)
         await progress(50)
         rid = await asyncio.to_thread(reports.run, store, key, baseline)
         await progress(100)
