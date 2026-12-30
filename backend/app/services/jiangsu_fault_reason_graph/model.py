@@ -122,8 +122,9 @@ class Condition:
 
 
 class SourceKind(StrEnum):
-    """来源类型。生产检索只接受专家撰写或经审核的工单批次；合成数据只用于开发与测试。"""
+    """来源类型。厂家资料、专家撰写与工单归纳分别追溯；合成数据只用于开发与测试。"""
 
+    MANUFACTURER_MANUAL = "manufacturer_manual"  # 厂家手册，引用文档版本和页码
     EXPERT_AUTHORED = "expert_authored"   # 专家撰写，带审核记录号
     WORK_ORDER_BATCH = "work_order_batch"  # 从工单批次归纳，经专家审核发布
     SYNTHETIC = "synthetic"                # 合成样例，禁止进入生产
