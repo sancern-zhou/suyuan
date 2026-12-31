@@ -43,7 +43,14 @@ from app.tools.artifact_utils import (
 )
 from app.tools.base.tool_interface import LLMTool, ToolCategory
 from app.utils.path_config import resolve_agent_path
-from app.utils.path_config import get_data_registry, get_images_dir, get_uploads_dir, is_path_within, TEMP_ROOT
+from app.utils.path_config import (
+    TEMP_ROOT,
+    check_read_guards,
+    get_data_registry,
+    get_images_dir,
+    get_uploads_dir,
+    is_path_within,
+)
 
 logger = structlog.get_logger()
 
@@ -104,6 +111,16 @@ def _copy_file_to_dir(source: str, target_dir: Path, *, preferred_name: str | No
             "source": source,
             "success": False,
             "error": "asset source outside allowed data directories",
+        }
+    # Copying a file into the package is a content read: registered read guards
+    # (path_config.register_read_guard) apply exactly as for read_file, so a
+    # per-run protected resource cannot be lifted out of its guarded subtree.
+    if not check_read_guards(src):
+        logger.warning("report_asset_guard_denied", source=source)
+        return {
+            "source": source,
+            "success": False,
+            "error": "asset source is a protected resource of another run; not readable in this context",
         }
 
     target_dir.mkdir(parents=True, exist_ok=True)

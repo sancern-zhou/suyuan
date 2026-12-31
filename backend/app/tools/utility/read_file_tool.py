@@ -1670,6 +1670,11 @@ class ReadFileTool(LLMTool):
                 )
                 return None
 
+            # 受保护只读子树（已登记的项目资源）按当前执行上下文逐次复核。
+            from app.utils.path_config import check_read_guards
+            if not check_read_guards(file_path):
+                return None
+
             return file_path
 
         except Exception as e:
