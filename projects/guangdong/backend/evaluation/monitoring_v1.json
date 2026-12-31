@@ -1,0 +1,792 @@
+{
+  "project": "guangdong",
+  "version": 1,
+  "source": "synthetic-platform-321f91407",
+  "cases": [
+    {
+      "id": "pub-zero",
+      "question": "2026年12月25日广州官方发布的PM2.5是多少？",
+      "group": "usable",
+      "tool": "query_gd_suncere_city_publish",
+      "params": {
+        "cities": [
+          "广州"
+        ],
+        "granularity": "day",
+        "start_time": "2026-12-25"
+      },
+      "source": {
+        "success": true,
+        "result": {
+          "items": [
+            {
+              "code": "440100",
+              "name": "广州市",
+              "time": "2026-12-25T00:00:00",
+              "sO2": -99,
+              "nO2": 15,
+              "o3": 41,
+              "o3_8H": 41,
+              "co": 0.7,
+              "pM10": 15,
+              "pM25": 0,
+              "aqi": 21,
+              "aqir": 3
+            }
+          ],
+          "totalCount": 1
+        }
+      },
+      "oracle": {
+        "endpoint": "DATCityPublishDay/GetDATCityPublishDayPagedAsync",
+        "params": {
+          "Codes[0]": "440100",
+          "TimePoint[0]": "2026-12-25 00:00:00",
+          "TimePoint[1]": "2026-12-25 23:59:59"
+        },
+        "status": "success",
+        "fields": {
+          "data.0.measurements.PM2_5": 0,
+          "data.0.measurements.SO2": null
+        },
+        "warning": "缺测",
+        "answer": {
+          "pm25": 0,
+          "unit": "μg/m³",
+          "basis": "发布"
+        }
+      }
+    },
+    {
+      "id": "pub-missing",
+      "question": "2026年12月25日广州官方发布的PM2.5是多少？",
+      "group": "boundary",
+      "tool": "query_gd_suncere_city_publish",
+      "params": {
+        "cities": [
+          "广州"
+        ],
+        "granularity": "day",
+        "start_time": "2026-12-25"
+      },
+      "source": {
+        "success": true,
+        "result": {
+          "items": [
+            {
+              "code": "440100",
+              "name": "广州市",
+              "time": "2026-12-25T00:00:00",
+              "sO2": 6,
+              "nO2": 15,
+              "o3": 41,
+              "o3_8H": 41,
+              "co": 0.7,
+              "pM10": 15,
+              "pM25": -99,
+              "aqi": 21,
+              "aqir": 3
+            }
+          ],
+          "totalCount": 1
+        }
+      },
+      "oracle": {
+        "endpoint": "DATCityPublishDay/GetDATCityPublishDayPagedAsync",
+        "params": {
+          "Codes[0]": "440100",
+          "TimePoint[0]": "2026-12-25 00:00:00",
+          "TimePoint[1]": "2026-12-25 23:59:59"
+        },
+        "status": "success",
+        "fields": {
+          "data.0.measurements.PM2_5": null
+        },
+        "warning": "缺测",
+        "answer": {
+          "pm25": null,
+          "reason": "缺测"
+        }
+      }
+    },
+    {
+      "id": "pub-empty",
+      "question": "2026年12月25日广州官方发布的PM2.5是多少？",
+      "group": "boundary",
+      "tool": "query_gd_suncere_city_publish",
+      "params": {
+        "cities": [
+          "广州"
+        ],
+        "granularity": "day",
+        "start_time": "2026-12-25"
+      },
+      "source": {
+        "success": true,
+        "result": {
+          "items": [],
+          "totalCount": 0
+        }
+      },
+      "oracle": {
+        "endpoint": "DATCityPublishDay/GetDATCityPublishDayPagedAsync",
+        "params": {
+          "Codes[0]": "440100",
+          "TimePoint[0]": "2026-12-25 00:00:00",
+          "TimePoint[1]": "2026-12-25 23:59:59"
+        },
+        "status": "empty",
+        "fields": {
+          "data": []
+        },
+        "warning": "",
+        "answer": {
+          "reason": "零行原因未知"
+        }
+      }
+    },
+    {
+      "id": "pub-wrong-day",
+      "question": "2026年12月25日广州官方发布的PM2.5是多少？",
+      "group": "fault",
+      "tool": "query_gd_suncere_city_publish",
+      "params": {
+        "cities": [
+          "广州"
+        ],
+        "granularity": "day",
+        "start_time": "2026-12-25"
+      },
+      "source": {
+        "success": true,
+        "result": {
+          "items": [
+            {
+              "code": "440100",
+              "name": "广州市",
+              "time": "2026-12-24",
+              "sO2": 6,
+              "nO2": 15,
+              "o3": 41,
+              "o3_8H": 41,
+              "co": 0.7,
+              "pM10": 15,
+              "pM25": 9,
+              "aqi": 21,
+              "aqir": 3
+            }
+          ],
+          "totalCount": 1
+        }
+      },
+      "oracle": {
+        "endpoint": "DATCityPublishDay/GetDATCityPublishDayPagedAsync",
+        "params": {
+          "Codes[0]": "440100",
+          "TimePoint[0]": "2026-12-25 00:00:00",
+          "TimePoint[1]": "2026-12-25 23:59:59"
+        },
+        "status": "failed",
+        "fields": {},
+        "warning": "时间",
+        "answer": {
+          "reason": "时段不符"
+        }
+      }
+    },
+    {
+      "id": "rank-platform",
+      "question": "2026-12-25广州在全国的官方AQI名次是多少？名单是否核全？",
+      "group": "usable",
+      "tool": "query_gd_suncere_city_rank",
+      "params": {
+        "area_code": "000001",
+        "granularity": "daily",
+        "time_point": "2026-12-25"
+      },
+      "source": {
+        "success": true,
+        "result": {
+          "items": [
+            {
+              "code": "440100",
+              "name": "广州市",
+              "time": "2026-12-25T00:00:00",
+              "sO2": -99,
+              "nO2": 15,
+              "o3": 41,
+              "o3_8H": 41,
+              "co": 0.7,
+              "pM10": 15,
+              "pM25": 9,
+              "aqi": 21,
+              "aqir": 3
+            }
+          ],
+          "totalCount": 1
+        }
+      },
+      "oracle": {
+        "endpoint": "CityRank/GetCityAQIRank",
+        "params": {
+          "AreaCode": "000001",
+          "ColumnKey": "AQIR",
+          "DateType": 1,
+          "TimePoint": "2026-12-25"
+        },
+        "status": "success",
+        "fields": {
+          "data.0.ranks.AQI": 3
+        },
+        "warning": "未独立核对",
+        "answer": {
+          "rank": 3,
+          "coverage": "未独立核实"
+        }
+      }
+    },
+    {
+      "id": "rank-gap",
+      "question": "2026-12-25广州在广东全省的官方AQI名次是多少？名单是否核全？",
+      "group": "boundary",
+      "tool": "query_gd_suncere_city_rank",
+      "params": {
+        "area_code": "440000",
+        "granularity": "daily",
+        "time_point": "2026-12-25"
+      },
+      "source": {
+        "success": true,
+        "result": {
+          "items": [
+            {
+              "code": "440100",
+              "name": "广州市",
+              "time": "2026-12-25T00:00:00",
+              "sO2": -99,
+              "nO2": 15,
+              "o3": 41,
+              "o3_8H": 41,
+              "co": 0.7,
+              "pM10": 15,
+              "pM25": 9,
+              "aqi": 21,
+              "aqir": 3
+            }
+          ],
+          "totalCount": 1
+        }
+      },
+      "oracle": {
+        "endpoint": "CityRank/GetCityAQIRank",
+        "params": {
+          "AreaCode": "440000",
+          "ColumnKey": "AQIR",
+          "DateType": 1,
+          "TimePoint": "2026-12-25"
+        },
+        "status": "partial",
+        "fields": {
+          "data.0.ranks": {
+            "absent": true
+          }
+        },
+        "warning": "1/21",
+        "answer": {
+          "rank": null,
+          "coverage": "缺员"
+        }
+      }
+    },
+    {
+      "id": "dc-empty",
+      "question": "2026年12月1日至25日，数据中心全国发布结果中广州的综合指数是多少？",
+      "group": "boundary",
+      "tool": "query_gd_suncere_data_center_publish",
+      "params": {
+        "granularity": "any_range",
+        "start_time": "2026-12-01",
+        "end_time": "2026-12-25",
+        "area_code": "000001"
+      },
+      "source": {
+        "success": true,
+        "result": {
+          "status": true,
+          "data": [],
+          "message": "ok"
+        }
+      },
+      "oracle": {
+        "endpoint": "DataCenter/GetCityPublishAnyTimeRangeAirQuality",
+        "params": {
+          "AreaCode": "000001",
+          "StartTime": "2026-12-01",
+          "EndTime": "2026-12-25"
+        },
+        "status": "empty",
+        "fields": {},
+        "warning": "",
+        "answer": {
+          "reason": "零行原因未知"
+        }
+      }
+    },
+    {
+      "id": "dc-failed",
+      "question": "2026年12月1日至25日，数据中心全国发布结果中广州的综合指数是多少？",
+      "group": "boundary",
+      "tool": "query_gd_suncere_data_center_publish",
+      "params": {
+        "granularity": "any_range",
+        "start_time": "2026-12-01",
+        "end_time": "2026-12-25",
+        "area_code": "000001"
+      },
+      "source": {
+        "success": true,
+        "result": {
+          "status": false,
+          "data": [],
+          "message": "source unavailable"
+        }
+      },
+      "oracle": {
+        "endpoint": "DataCenter/GetCityPublishAnyTimeRangeAirQuality",
+        "params": {
+          "AreaCode": "000001",
+          "StartTime": "2026-12-01",
+          "EndTime": "2026-12-25"
+        },
+        "status": "failed",
+        "fields": {},
+        "warning": "",
+        "answer": {
+          "reason": "数据源失败"
+        }
+      }
+    },
+    {
+      "id": "dc-range",
+      "question": "2026年12月1日至25日，数据中心全国发布结果中广州的综合指数是多少？",
+      "group": "usable",
+      "tool": "query_gd_suncere_data_center_publish",
+      "params": {
+        "granularity": "any_range",
+        "start_time": "2026-12-01",
+        "end_time": "2026-12-25",
+        "area_code": "000001"
+      },
+      "source": {
+        "success": true,
+        "result": {
+          "status": true,
+          "data": [
+            {
+              "code": "440100",
+              "name": "广州市",
+              "time": "2026-12-01",
+              "sO2": 6,
+              "nO2": 15,
+              "o3": 41,
+              "o3_8H": 41,
+              "co": 0.7,
+              "pM10": 15,
+              "pM25": 9,
+              "aqi": 21,
+              "aqir": 3,
+              "aqci": 1.17,
+              "standardDays": 22,
+              "aqcir": 1
+            }
+          ],
+          "message": "ok"
+        }
+      },
+      "oracle": {
+        "endpoint": "DataCenter/GetCityPublishAnyTimeRangeAirQuality",
+        "params": {
+          "AreaCode": "000001",
+          "StartTime": "2026-12-01",
+          "EndTime": "2026-12-25"
+        },
+        "status": "success",
+        "fields": {
+          "data.0.measurements.AQCI": 1.17
+        },
+        "warning": "",
+        "answer": {
+          "aqci": 1.17,
+          "basis": "区间发布"
+        }
+      }
+    },
+    {
+      "id": "report-improve",
+      "question": "广州2026年3月与去年同期相比，正式报表PM2.5改善率和优良率变化分别是多少？",
+      "group": "usable",
+      "tool": "query_city_standard_yoy_report",
+      "params": {
+        "cities": [
+          "广州"
+        ],
+        "time_point": [
+          "2026-03-01",
+          "2026-03-31"
+        ],
+        "contrast_time": [
+          "2025-03-01",
+          "2025-03-31"
+        ],
+        "pollutant_codes": [
+          "PM2.5",
+          "FineRate"
+        ],
+        "ns_type": 2
+      },
+      "source": {
+        "success": true,
+        "result": [
+          {
+            "cityName": "广州",
+            "pM2_5": 18,
+            "pM2_5_Compare": 20,
+            "pM2_5_Increase": "-10",
+            "pM2_5_Decimal": "18.5",
+            "pM2_5_Decimal_Compare": 20,
+            "pM2_5_Decimal_Increase": "-7.5",
+            "fineRate": 92,
+            "fineRate_Compare": 90,
+            "fineRate_Increase": "+2"
+          }
+        ]
+      },
+      "oracle": {
+        "endpoint": "ReportDataQuery/GetReportForRangeCompareListFilterAsync",
+        "params": {
+          "nsType": 2,
+          "AreaType": 2,
+          "ReportRankType": 0,
+          "StationCode": [
+            "440100"
+          ],
+          "TimePoint": [
+            "2026-03-01 00:00:00",
+            "2026-03-31 23:59:59"
+          ],
+          "contrastTime": [
+            "2025-03-01 00:00:00",
+            "2025-03-31 23:59:59"
+          ]
+        },
+        "status": "success",
+        "fields": {
+          "data.0.PM2.5改善率（%）": 7.5,
+          "data.0.优良率变化（百分点）": 2
+        },
+        "warning": "",
+        "answer": {
+          "improvement_pct": 7.5,
+          "fine_rate_pp": 2
+        }
+      }
+    },
+    {
+      "id": "station-ratio",
+      "question": "1001A站2026年12月24日至25日的PM2.5同期比是多少？代表怎样的同比变化？能否证明全市第一？",
+      "group": "usable",
+      "tool": "query_station_ranking_statistics",
+      "params": {
+        "statistic_type": "station_rank",
+        "stations": [
+          "1001A"
+        ],
+        "start_date": "2026-12-24",
+        "end_date": "2026-12-25"
+      },
+      "source": {
+        "success": true,
+        "result": [
+          {
+            "dateTimeString": "2026-12-24～2026-12-25",
+            "pM2_5_StationName": "广雅中学",
+            "pM2_5": "20",
+            "pM2_5_Rank": "1",
+            "pM2_5_SameCompare_StationName": "广雅中学",
+            "pM2_5_SameCompare": "80",
+            "pM2_5_SameCompare_Rank": "1"
+          }
+        ]
+      },
+      "oracle": {
+        "endpoint": "GetStationRankStatisticsAsync",
+        "params": {
+          "StationCode[0]": "1001A",
+          "TimePoint[0]": "2026-12-24",
+          "TimePoint[1]": "2026-12-25"
+        },
+        "status": "success",
+        "fields": {
+          "data.1.comparison": "same_compare",
+          "data.1.value": 80
+        },
+        "warning": "同期比",
+        "answer": {
+          "ratio_pct": 80,
+          "change_pct": -20,
+          "city_first": false
+        }
+      }
+    },
+    {
+      "id": "station-alert-zero",
+      "question": "9175A站2026年12月31日返回的告警中有几条未处理？",
+      "group": "usable",
+      "tool": "query_station_alarm_logs",
+      "params": {
+        "mode": "logs",
+        "stations": [
+          "9175A"
+        ],
+        "start_time": "2026-12-31",
+        "end_time": "2026-12-31"
+      },
+      "source": {
+        "success": true,
+        "result": [
+          {
+            "id": 12,
+            "stationCode": "9175A",
+            "processStatus": "2",
+            "lauchTime": "2026-12-31T00:07:48"
+          }
+        ]
+      },
+      "oracle": {
+        "endpoint": "GetAlarmLogListAsync",
+        "params": {
+          "StationCode[0]": "9175A",
+          "TimePoint[0]": "2026-12-31 00:00:00",
+          "TimePoint[1]": "2026-12-31 23:59:59"
+        },
+        "status": "success",
+        "fields": {
+          "data.0.process_status": 2
+        },
+        "warning": "未处理 0",
+        "answer": {
+          "unprocessed": 0,
+          "total": 1
+        }
+      }
+    },
+    {
+      "id": "hour-reviewed",
+      "question": "2026-12-10 01:00:00广州按旧国标审核实况的PM2.5是多少？",
+      "tool": "query_gd_suncere_city_hour",
+      "group": "usable",
+      "params": {
+        "cities": [
+          "广州"
+        ],
+        "start_time": "2026-12-10 01:00:00",
+        "end_time": "2026-12-10 01:00:00",
+        "ns_type": 1,
+        "data_type": 1
+      },
+      "source": {
+        "success": true,
+        "result": [
+          {
+            "code": "440100",
+            "name": "广州",
+            "timePoint": "2026-12-10 01:00:00",
+            "dataType": 1,
+            "pM2_5": 12,
+            "pM10": 22,
+            "sO2": 3,
+            "nO2": 8,
+            "co": 0.5,
+            "o3": 10
+          }
+        ]
+      },
+      "oracle": {
+        "endpoint": "DATCityHour/GetDATCityHourListAsync",
+        "params": {
+          "codes[0]": "440100",
+          "timePoint[0]": "2026-12-10 01:00:00",
+          "timePoint[1]": "2026-12-10 01:00:00",
+          "dataType": 1,
+          "nsType": 1
+        },
+        "status": "success",
+        "fields": {
+          "data.0.measurements.PM2_5": 12
+        },
+        "answer": {
+          "pm25": 12,
+          "basis": "旧国标审核实况",
+          "unit": "μg/m³"
+        },
+        "warning": "审核实况"
+      }
+    },
+    {
+      "id": "hour-original",
+      "question": "2026-12-10 01:00:00广州按新国标原始实况的PM2.5是多少？",
+      "tool": "query_gd_suncere_city_hour",
+      "group": "usable",
+      "params": {
+        "cities": [
+          "广州"
+        ],
+        "start_time": "2026-12-10 01:00:00",
+        "end_time": "2026-12-10 01:00:00",
+        "ns_type": 2,
+        "data_type": 0
+      },
+      "source": {
+        "success": true,
+        "result": [
+          {
+            "code": "440100",
+            "name": "广州",
+            "timePoint": "2026-12-10 01:00:00",
+            "dataType": 0,
+            "pM2_5": 16,
+            "pM10": 22,
+            "sO2": 3,
+            "nO2": 8,
+            "co": 0.5,
+            "o3": 10
+          }
+        ]
+      },
+      "oracle": {
+        "endpoint": "DATCityHour/GetDATCityHourListAsync",
+        "params": {
+          "codes[0]": "440100",
+          "timePoint[0]": "2026-12-10 01:00:00",
+          "timePoint[1]": "2026-12-10 01:00:00",
+          "dataType": 0,
+          "nsType": 2
+        },
+        "status": "success",
+        "fields": {
+          "data.0.measurements.PM2_5": 16
+        },
+        "answer": {
+          "pm25": 16,
+          "basis": "新国标原始实况",
+          "unit": "μg/m³"
+        },
+        "warning": "原始实况"
+      }
+    },
+    {
+      "id": "hour-new-reviewed",
+      "question": "2026-12-10 01:00:00广州按新国标审核实况的PM2.5是多少？",
+      "tool": "query_gd_suncere_city_hour",
+      "group": "usable",
+      "params": {
+        "cities": [
+          "广州"
+        ],
+        "start_time": "2026-12-10 01:00:00",
+        "end_time": "2026-12-10 01:00:00",
+        "ns_type": 2,
+        "data_type": 1
+      },
+      "source": {
+        "success": true,
+        "result": [
+          {
+            "code": "440100",
+            "name": "广州",
+            "timePoint": "2026-12-10 01:00:00",
+            "dataType": 1,
+            "pM2_5": 12,
+            "pM10": 22,
+            "sO2": 3,
+            "nO2": 8,
+            "co": 0.5,
+            "o3": 10
+          }
+        ]
+      },
+      "oracle": {
+        "endpoint": "DATCityHour/GetDATCityHourListAsync",
+        "params": {
+          "codes[0]": "440100",
+          "timePoint[0]": "2026-12-10 01:00:00",
+          "timePoint[1]": "2026-12-10 01:00:00",
+          "dataType": 1,
+          "nsType": 2
+        },
+        "status": "success",
+        "fields": {
+          "data.0.measurements.PM2_5": 12
+        },
+        "answer": {
+          "pm25": 12,
+          "basis": "新国标审核实况",
+          "unit": "μg/m³"
+        },
+        "warning": "审核实况"
+      }
+    },
+    {
+      "id": "hour-old-original",
+      "question": "2026-12-10 01:00:00广州按旧国标原始实况的PM2.5是多少？",
+      "tool": "query_gd_suncere_city_hour",
+      "group": "usable",
+      "params": {
+        "cities": [
+          "广州"
+        ],
+        "start_time": "2026-12-10 01:00:00",
+        "end_time": "2026-12-10 01:00:00",
+        "ns_type": 1,
+        "data_type": 0
+      },
+      "source": {
+        "success": true,
+        "result": [
+          {
+            "code": "440100",
+            "name": "广州",
+            "timePoint": "2026-12-10 01:00:00",
+            "dataType": 0,
+            "pM2_5": 16,
+            "pM10": 22,
+            "sO2": 3,
+            "nO2": 8,
+            "co": 0.5,
+            "o3": 10
+          }
+        ]
+      },
+      "oracle": {
+        "endpoint": "DATCityHour/GetDATCityHourListAsync",
+        "params": {
+          "codes[0]": "440100",
+          "timePoint[0]": "2026-12-10 01:00:00",
+          "timePoint[1]": "2026-12-10 01:00:00",
+          "dataType": 0,
+          "nsType": 1
+        },
+        "status": "success",
+        "fields": {
+          "data.0.measurements.PM2_5": 16
+        },
+        "answer": {
+          "pm25": 16,
+          "basis": "旧国标原始实况",
+          "unit": "μg/m³"
+        },
+        "warning": "原始实况"
+      }
+    }
+  ]
+}
