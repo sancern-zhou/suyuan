@@ -163,7 +163,7 @@ class QueryGDSuncereCityHourTool(LLMTool):
             "name": "query_gd_suncere_city_hour",
             "description": (
                 "查询广东省城市级小时空气质量数据，适合时序、过程追溯、区域传输和多城市小时对比。"
-                "城市名自动映射编码；ns_type=2新国标、1旧国标；根据结束时间自动判断数据源；include_weather默认true。"
+                "城市名自动映射编码；ns_type=2新国标、1旧国标；未指定 data_type 时按结束日期判断数据源；include_weather默认true。"
                 "站点级小时数据用query_gd_suncere_station_hour_new。"
             ),
             "parameters": {
@@ -186,22 +186,16 @@ class QueryGDSuncereCityHourTool(LLMTool):
                         "type": "boolean",
                         "description": "是否包含气象字段，默认true"
                     },
+                    "data_type": {
+                        "type": "integer", "enum": [0, 1, 2, 3],
+                        "description": "0原始实况，1审核实况，2原始标况，3审核标况。跨近期分界的小时查询请明确指定。"
+                    },
                     "ns_type": {
                         "type": "integer",
                         "description": "标准类型：2=新国标，1=旧国标；默认2",
                         "enum": [1, 2],
                         "default": 2
                     },
-                    "skip_count": {
-                        "type": "integer",
-                        "description": "分页跳过数，默认0",
-                        "default": 0
-                    },
-                    "max_result_count": {
-                        "type": "integer",
-                        "description": "最大返回条数，默认1000",
-                        "default": 1000
-                    }
                 },
                 "required": ["cities", "start_time", "end_time"]
             }
@@ -224,8 +218,6 @@ class QueryGDSuncereCityHourTool(LLMTool):
         end_time: str,
         include_weather: bool = True,
         ns_type: int = 2,
-        skip_count: int = 0,
-        max_result_count: int = 1000,
         **kwargs
     ) -> Dict[str, Any]:
         """
@@ -238,8 +230,6 @@ class QueryGDSuncereCityHourTool(LLMTool):
             end_time: 结束时间
             include_weather: 是否包含气象字段
             ns_type: 标准类型（2新国标，1旧国标）
-            skip_count: 分页跳过数
-            max_result_count: 最大返回条数
 
         Returns:
             UDF v2.0格式的查询结果
@@ -253,21 +243,19 @@ class QueryGDSuncereCityHourTool(LLMTool):
             end_time=end_time,
             include_weather=include_weather,
             ns_type=ns_type,
-            skip_count=skip_count,
-            max_result_count=max_result_count,
             session_id=getattr(context, 'session_id', 'unknown')
         )
 
         result = await asyncio.to_thread(
             execute_query_gd_suncere_station_hour,
+            response_format="structured",
+            data_type=kwargs.get("data_type"),
             cities=cities,
             start_time=start_time,
             end_time=end_time,
             context=context,
             include_weather=include_weather,
             ns_type=ns_type,
-            skip_count=skip_count,
-            max_result_count=max_result_count
         )
 
         # 应用数据外部化检查
@@ -332,16 +320,6 @@ class QueryGDSuncereStationHourTool(LLMTool):
                         "enum": [1, 2],
                         "default": 2
                     },
-                    "skip_count": {
-                        "type": "integer",
-                        "description": "分页跳过数，默认0",
-                        "default": 0
-                    },
-                    "max_result_count": {
-                        "type": "integer",
-                        "description": "最大返回条数，默认1000",
-                        "default": 1000
-                    }
                 },
                 "required": ["start_time", "end_time"]
             }
@@ -429,13 +407,12 @@ class QueryGDSuncereStationHourTool(LLMTool):
             include_weather=include_weather,
             data_type=kwargs.get("data_type"),
             ns_type=kwargs.get("ns_type", 2),
-            skip_count=kwargs.get("skip_count", 0),
-            max_result_count=kwargs.get("max_result_count", 1000),
             session_id=getattr(context, 'session_id', 'unknown')
         )
 
         result = await asyncio.to_thread(
             execute_query_gd_suncere_station_hour_real,
+            response_format="structured",
             start_time=start_time,
             end_time=end_time,
             context=context,
@@ -445,8 +422,6 @@ class QueryGDSuncereStationHourTool(LLMTool):
             include_weather=include_weather,
             data_type=kwargs.get("data_type"),
             ns_type=kwargs.get("ns_type", 2),
-            skip_count=kwargs.get("skip_count", 0),
-            max_result_count=kwargs.get("max_result_count", 1000)
         )
 
         # 应用数据外部化检查
@@ -497,7 +472,7 @@ class QueryGDSuncereStationDayTool(LLMTool):
                     },
                     "data_type": {
                         "type": "integer",
-                        "description": "数据类型：0原始实况，1审核实况，2原始标况，3审核标况；不传时自动选择近三天原始三天外审核",
+                        "description": "数据类型：0原始实况，1审核实况，2原始标况，3审核标况；不传时自动选择今天及此前3个自然日原始、更早审核",
                         "enum": [0, 1, 2, 3]
                     },
                     "sand_type": {
@@ -512,16 +487,6 @@ class QueryGDSuncereStationDayTool(LLMTool):
                         "enum": [1, 2],
                         "default": 2
                     },
-                    "skip_count": {
-                        "type": "integer",
-                        "description": "分页跳过数，默认0",
-                        "default": 0
-                    },
-                    "max_result_count": {
-                        "type": "integer",
-                        "description": "最大返回条数，默认1000",
-                        "default": 1000
-                    }
                 },
                 "required": ["start_date", "end_date"]
             }
@@ -607,13 +572,12 @@ class QueryGDSuncereStationDayTool(LLMTool):
             data_type=kwargs.get("data_type"),
             sand_type=kwargs.get("sand_type", 1),
             ns_type=kwargs.get("ns_type", 2),
-            skip_count=kwargs.get("skip_count", 0),
-            max_result_count=kwargs.get("max_result_count", 1000),
             session_id=getattr(context, 'session_id', 'unknown')
         )
 
         result = await asyncio.to_thread(
             execute_query_gd_suncere_station_day,
+            response_format="structured",
             start_date=start_date,
             end_date=end_date,
             context=context,
@@ -623,8 +587,6 @@ class QueryGDSuncereStationDayTool(LLMTool):
             data_type=kwargs.get("data_type"),
             sand_type=kwargs.get("sand_type", 1),
             ns_type=kwargs.get("ns_type", 2),
-            skip_count=kwargs.get("skip_count", 0),
-            max_result_count=kwargs.get("max_result_count", 1000)
         )
 
         # 应用数据外部化检查
@@ -645,7 +607,7 @@ class QueryGDSuncereRegionalComparisonTool(LLMTool):
             "name": "query_gd_suncere_regional_comparison",
             "description": (
                 "查询广东省目标城市与周边城市小时数据，用于区域传输、本地生成与外部输送对比。"
-                "城市名自动映射编码；根据结束时间自动判断数据源。"
+                "城市名自动映射编码；未指定 data_type 时按结束日期判断数据源。"
             ),
             "parameters": {
                 "type": "object",
@@ -742,7 +704,7 @@ class QueryGDSuncereCityDayTool(LLMTool):
             "description": (
                 "查询广东省城市级日空气质量数据，适合日变化、多城市日均对比和长时间序列分析。"
                 "城市名自动映射编码；单接口通过ns_type选择标准：2新国标，1旧国标。"
-                "cal_area_type默认0总站；data_type默认None自动选择近三天原始三天外审核；sand_type透传接口扣沙参数。"
+                "cal_area_type默认0总站；data_type默认None自动选择今天及此前3个自然日原始、更早审核；sand_type透传接口扣沙参数。"
             ),
             "parameters": {
                 "type": "object",
@@ -762,7 +724,7 @@ class QueryGDSuncereCityDayTool(LLMTool):
                     },
                     "data_type": {
                         "type": "integer",
-                        "description": "数据类型：0原始实况，1审核实况，2原始标况，3审核标况；不传时自动选择近三天原始三天外审核",
+                        "description": "数据类型：0原始实况，1审核实况，2原始标况，3审核标况；不传时自动选择今天及此前3个自然日原始、更早审核",
                         "enum": [0, 1, 2, 3]
                     },
                     "sand_type": {
@@ -782,16 +744,6 @@ class QueryGDSuncereCityDayTool(LLMTool):
                         "description": "统计类型：0=总站，2=省站，3=国控，4=国控+省控，5=国控+省控(除区域)；默认0",
                         "enum": [0, 2, 3, 4, 5],
                         "default": 0
-                    },
-                    "skip_count": {
-                        "type": "integer",
-                        "description": "分页跳过数，默认0",
-                        "default": 0
-                    },
-                    "max_result_count": {
-                        "type": "integer",
-                        "description": "最大返回条数，默认1000",
-                        "default": 1000
                     },
                 },
                 "required": ["cities", "start_date", "end_date"]
@@ -838,8 +790,6 @@ class QueryGDSuncereCityDayTool(LLMTool):
         sand_type = kwargs.get("sand_type", 1)  # 默认1（扣沙）
         ns_type = kwargs.get("ns_type", 2)
         cal_area_type = kwargs.get("cal_area_type", 0)
-        skip_count = kwargs.get("skip_count", 0)
-        max_result_count = kwargs.get("max_result_count", 1000)
 
         logger.info(
             "query_gd_suncere_city_day_tool_start",
@@ -850,13 +800,12 @@ class QueryGDSuncereCityDayTool(LLMTool):
             sand_type=sand_type,
             ns_type=ns_type,
             cal_area_type=cal_area_type,
-            skip_count=skip_count,
-            max_result_count=max_result_count,
             session_id=getattr(context, 'session_id', 'unknown')
         )
 
         result = await asyncio.to_thread(
             execute_query_gd_suncere_city_day,
+            response_format="structured",
             cities=cities,
             start_date=start_date,
             end_date=end_date,
@@ -865,8 +814,6 @@ class QueryGDSuncereCityDayTool(LLMTool):
             sand_type=sand_type,
             ns_type=ns_type,
             cal_area_type=cal_area_type,
-            skip_count=skip_count,
-            max_result_count=max_result_count
         )
 
         # 应用数据外部化检查
@@ -941,16 +888,6 @@ class QueryGDSuncereDistrictDayTool(LLMTool):
                         "enum": [0, 1],
                         "default": 1
                     },
-                    "skip_count": {
-                        "type": "integer",
-                        "description": "分页跳过数，默认0",
-                        "default": 0
-                    },
-                    "max_result_count": {
-                        "type": "integer",
-                        "description": "最大返回条数，默认20",
-                        "default": 20
-                    },
                 },
                 "required": ["start_time", "end_time"]
             }
@@ -977,12 +914,10 @@ class QueryGDSuncereDistrictDayTool(LLMTool):
         cal_area_type: int = 0,
         ns_type: int = 2,
         sand_type: int = 1,
-        skip_count: int = 0,
-        max_result_count: int = 20,
         **kwargs
     ) -> Dict[str, Any]:
         """
-        执行区县日数据查询。
+        执行区县日数据查询（内部自动完整分页）。
         """
         from app.tools.query.query_gd_suncere import execute_query_gd_suncere_district_day
 
@@ -1009,13 +944,12 @@ class QueryGDSuncereDistrictDayTool(LLMTool):
             cal_area_type=cal_area_type,
             ns_type=ns_type,
             sand_type=sand_type,
-            skip_count=skip_count,
-            max_result_count=max_result_count,
             session_id=getattr(context, 'session_id', 'unknown')
         )
 
         result = await asyncio.to_thread(
             execute_query_gd_suncere_district_day,
+            response_format="structured",
             start_time=start_time,
             end_time=end_time,
             context=context,
@@ -1026,175 +960,11 @@ class QueryGDSuncereDistrictDayTool(LLMTool):
             sand_type=sand_type,
             ns_type=ns_type,
             cal_area_type=cal_area_type,
-            skip_count=skip_count,
-            max_result_count=max_result_count
         )
 
         return _apply_externalization_if_needed(result, context, "query_gd_suncere_district_day")
 
 
-class QueryGDSuncereReportTool(LLMTool):
-    """
-    广东省综合统计报表查询工具
-
-    兼容保留工具。城市正式统计报表应优先使用 query_city_standard_report。
-    用于查询广东省综合统计报表数据（周报、月报、季报、年报、任意时间）
-    """
-
-    def __init__(self):
-        function_schema = {
-            "name": "query_gd_suncere_report",
-            "description": """
-【兼容保留】查询广东省综合统计报表数据。
-
-城市正式统计报表、空气质量通报核数、全省/珠三角/粤东西北区域汇总等场景，
-请优先使用 query_city_standard_report；同比/环比请使用 query_city_standard_yoy_report。
-本工具仅保留给站点/区县通用综合报表或历史兼容调用使用。
-
-查询广东省综合统计报表数据。
-
-【核心功能】
-- 查询广东省综合统计报表数据（周报、月报、季报、年报、任意时间）
-- 支持多城市并发查询
-- 支持站点/区县/城市三种区域类型
-- 支持污染物字段过滤
-- 自动判断数据源类型
-
-【使用场景】
-- 城市空气质量周报、月报、季报、年报查询
-- 任意时间段综合统计分析
-- 多城市综合指数对比
-- 污染物浓度统计汇总
-
-【输入参数】
-- cities: 城市名称列表（如 ["广州", "深圳", "佛山"]）
-- start_time: 开始时间，格式 "YYYY-MM-DD HH:MM:SS"
-- end_time: 结束时间，格式 "YYYY-MM-DD HH:MM:SS"
-- time_type: 报表类型（可选，默认8）
-  * 3=周报, 4=月报, 5=季报, 7=年报, 8=任意时间
-- area_type: 区域类型（可选，默认2）
-  * 0=站点, 1=区县, 2=城市
-- pollutant_codes: 污染物代码列表（可选），如 ["PM2.5", "SO2"]
-
-【重要】
-- 工具会自动将城市名称转换为编码
-- 工具会自动根据结束时间判断数据源类型
-- 返回 UDF v2.0 标准格式数据
-- 综合报表包含综合指数、污染物浓度、达标天数等统计指标
-
-示例：
-cities=["广州", "深圳", "佛山"]
-start_time="2026-02-01 00:00:00"
-end_time="2026-02-28 23:59:59"
-time_type=8  # 任意时间报表
-
-【返回数据】
-- file_path: 数据引用ID（UDF v2.0格式）
-- 包含多城市的综合统计数据
-- 包含综合指数、各污染物浓度、达标天数等指标
-            """.strip(),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "cities": {
-                        "type": "array",
-                        "items": {"type": "string"},
-                        "description": "城市名称列表，如 ['广州', '深圳', '佛山']"
-                    },
-                    "start_time": {
-                        "type": "string",
-                        "description": "开始时间，格式 'YYYY-MM-DD HH:MM:SS'"
-                    },
-                    "end_time": {
-                        "type": "string",
-                        "description": "结束时间，格式 'YYYY-MM-DD HH:MM:SS'"
-                    },
-                    "time_type": {
-                        "type": "integer",
-                        "description": "报表类型：3=周报, 4=月报, 5=季报, 7=年报, 8=任意时间（默认8）",
-                        "enum": [3, 4, 5, 7, 8]
-                    },
-                    "area_type": {
-                        "type": "integer",
-                        "description": "区域类型：0=站点, 1=区县, 2=城市（默认2）",
-                        "enum": [0, 1, 2]
-                    },
-                    "pollutant_codes": {
-                        "type": "array",
-                        "items": {"type": "string"},
-                        "description": "污染物代码列表（可选），如 ['PM2.5', 'SO2', 'NO2']"
-                    }
-                },
-                "required": ["cities", "start_time", "end_time"]
-            }
-        }
-
-        super().__init__(
-            name="query_gd_suncere_report",
-            description=(
-                "Deprecated compatibility tool for Guangdong comprehensive statistical "
-                "reports. Prefer query_city_standard_report for city official reports."
-            ),
-            category=ToolCategory.QUERY,
-            function_schema=function_schema,
-            version="1.0.0",
-            requires_context=True
-        )
-
-    async def execute(
-        self,
-        context: ExecutionContext,
-        cities: List[str],
-        start_time: str,
-        end_time: str,
-        time_type: int = 8,
-        area_type: int = 2,
-        pollutant_codes: Optional[List[str]] = None,
-        **kwargs
-    ) -> Dict[str, Any]:
-        """
-        执行综合统计报表查询
-
-        Args:
-            context: 执行上下文
-            cities: 城市名称列表
-            start_time: 开始时间
-            end_time: 结束时间
-            time_type: 报表类型
-            area_type: 区域类型
-            pollutant_codes: 污染物代码列表
-
-        Returns:
-            UDF v2.0格式的查询结果
-        """
-        from app.tools.query.query_gd_suncere import execute_query_gd_suncere_report
-
-        logger.info(
-            "query_gd_suncere_report_tool_start",
-            cities=cities,
-            start_time=start_time,
-            end_time=end_time,
-            time_type=time_type,
-            area_type=area_type,
-            pollutant_codes=pollutant_codes,
-            session_id=getattr(context, 'session_id', 'unknown')
-        )
-
-        result = await asyncio.to_thread(
-            execute_query_gd_suncere_report,
-            cities=cities,
-            start_time=start_time,
-            end_time=end_time,
-            time_type=time_type,
-            area_type=area_type,
-            pollutant_codes=pollutant_codes,
-            context=context
-        )
-
-        # 应用数据外部化检查
-        result = _apply_externalization_if_needed(result, context, "query_gd_suncere_report")
-
-        return result
 
 
 class QueryGDSuncereDistrictReportTool(LLMTool):
@@ -1243,12 +1013,6 @@ class QueryGDSuncereDistrictReportTool(LLMTool):
                         "enum": [4, 7, 8],
                         "default": 8
                     },
-                    "area_type": {
-                        "type": "integer",
-                        "description": "区域类型：1=区县；默认1",
-                        "enum": [1],
-                        "default": 1
-                    },
                     "cal_area_type": {
                         "type": "integer",
                         "description": "统计类型：0=国控+省控，1=省控，2=国控；默认0",
@@ -1272,16 +1036,6 @@ class QueryGDSuncereDistrictReportTool(LLMTool):
                         "description": "扣沙类型：0不扣沙，1扣沙；默认1",
                         "enum": [0, 1],
                         "default": 1
-                    },
-                    "skip_count": {
-                        "type": "integer",
-                        "description": "分页跳过数，默认0",
-                        "default": 0
-                    },
-                    "max_result_count": {
-                        "type": "integer",
-                        "description": "最大返回条数，默认20",
-                        "default": 20
                     },
                 },
                 "required": ["start_time", "end_time"]
@@ -1307,13 +1061,10 @@ class QueryGDSuncereDistrictReportTool(LLMTool):
         cities: Optional[List[str]] = None,
         district_codes: Optional[List[str]] = None,
         time_type: int = 8,
-        area_type: int = 1,
         cal_area_type: int = 0,
         data_source: int = 1,
         ns_type: int = 2,
         sand_type: int = 1,
-        skip_count: int = 0,
-        max_result_count: int = 20,
         **kwargs
     ) -> Dict[str, Any]:
         """
@@ -1342,88 +1093,221 @@ class QueryGDSuncereDistrictReportTool(LLMTool):
             cities=cities,
             district_codes=district_codes,
             time_type=time_type,
-            area_type=area_type,
+            area_type=1,
             cal_area_type=cal_area_type,
             data_source=data_source,
             ns_type=ns_type,
             sand_type=sand_type,
-            skip_count=skip_count,
-            max_result_count=max_result_count
         )
 
         return _apply_externalization_if_needed(result, context, "query_gd_suncere_district_report")
 
 
-class QueryGDSuncereReportCompareTool(LLMTool):
-    """
-    广东省对比分析报表查询工具
-
-    兼容保留工具。城市正式同比/环比报表应优先使用 query_city_standard_yoy_report。
-    用于查询广东省对比分析报表数据（月报、任意时间对比）
-    """
+class QueryGDSuncereDistrictHourTool(LLMTool):
+    """广东省区县小时数据查询工具。"""
 
     def __init__(self):
         function_schema = {
-            "name": "query_gd_suncere_report_compare",
-            "description": """
-【兼容保留】查询广东省对比分析报表（当前时间段 vs 对比时间段）。
-
-城市正式同比/环比、空气质量通报核数、全省/珠三角/粤东西北区域对比，请优先使用
-query_city_standard_yoy_report；本工具仅保留给站点/区县通用对比报表或历史兼容调用。
-
-- area_type：0=站点、1=区县、2=城市（默认）；time_type：4=月报、8=任意时间对比（默认）
-- 城市名称自动转编码；未匹配到城市目录的城市不查询，并在结果中点名
-- 数据口径（原始/审核）按当前时间段的结束时间自动判定
-- 返回当前值、对比值、增幅等对比指标；数据量大时完整结果外部化，仅返回样本
-
-示例：cities=["广州", "深圳"]
-time_point=["2026-02-01 00:00:00", "2026-02-28 23:59:59"]
-contrast_time=["2025-02-01 00:00:00", "2025-02-28 23:59:59"]
-            """.strip(),
+            "name": "query_gd_suncere_district_hour",
+            "description": (
+                "查询广东省区县小时空气质量数据，使用DATDistrictHour分页接口并传9位区县编码。"
+                "支持区县名称/编码或按城市展开下辖区县；平台会为缺失小时补齐占位行，"
+                "占位值(-99/—)按缺测保留为null，不折算为0。"
+                "适合区县小时过程与对比分析，不替代区县日报表或城市发布口径。"
+            ),
             "parameters": {
                 "type": "object",
                 "properties": {
+                    "districts": {
+                        "type": "array", "items": {"type": "string"},
+                        "description": "区县名称或9位区县编码列表，如 ['白云区'] 或 ['440100001']"
+                    },
                     "cities": {
-                        "type": "array",
-                        "items": {"type": "string"},
-                        "description": "城市名称列表，如 ['广州', '深圳', '佛山']"
+                        "type": "array", "items": {"type": "string"},
+                        "description": "城市名称或6位城市编码列表，自动展开为该市下辖区县，如 ['广州']；全省传 ['广东']"
+                    },
+                    "district_codes": {
+                        "type": "array", "items": {"type": "string"},
+                        "description": "9位区县编码列表"
+                    },
+                    "start_time": {"type": "string", "description": "开始时间，格式 'YYYY-MM-DD HH:MM:SS'，须为整点"},
+                    "end_time": {"type": "string", "description": "结束时间，格式 'YYYY-MM-DD HH:MM:SS'，须为整点"},
+                    "data_type": {
+                        "type": "integer", "enum": [0, 1, 2, 3],
+                        "description": "数据类型：0原始实况，1审核实况，2原始标况，3审核标况；不传时按结束日期自动选择（structured跨近3天边界需显式指定）"
+                    },
+                    "ns_type": {
+                        "type": "integer", "enum": [1, 2], "default": 2,
+                        "description": "标准类型：2=新国标，1=旧国标；默认2"
+                    },
+                    "cal_area_type": {
+                        "type": "integer", "enum": [0, 1, 2], "default": 0,
+                        "description": "统计类型：0=国控+省控，1=省控，2=国控；默认0"
+                    },
+                },
+                "required": ["start_time", "end_time"]
+            }
+        }
+        super().__init__(
+            name="query_gd_suncere_district_hour",
+            description="Query Guangdong district hourly air quality data - Suncere API",
+            category=ToolCategory.QUERY,
+            function_schema=function_schema,
+            version="1.0.0",
+            requires_context=True
+        )
+
+    async def execute(
+        self,
+        context: ExecutionContext,
+        start_time: str,
+        end_time: str,
+        districts: Optional[List[str]] = None,
+        cities: Optional[List[str]] = None,
+        district_codes: Optional[List[str]] = None,
+        data_type: Optional[int] = None,
+        ns_type: int = 2,
+        cal_area_type: int = 0,
+        **kwargs
+    ) -> Dict[str, Any]:
+        from app.tools.query.query_gd_suncere import execute_query_gd_suncere_district_hour
+        if not districts and not cities and not district_codes:
+            return {
+                "status": "failed", "success": False, "data": None,
+                "summary": "必须提供districts、district_codes或cities参数，避免默认全省区县查询。",
+                "metadata": {"error": "Missing districts, district_codes or cities parameter"},
+            }
+        result = await asyncio.to_thread(
+            execute_query_gd_suncere_district_hour,
+            start_time=start_time,
+            end_time=end_time,
+            context=context,
+            districts=districts,
+            cities=cities,
+            district_codes=district_codes,
+            data_type=data_type,
+            ns_type=ns_type,
+            cal_area_type=cal_area_type,
+            response_format="structured",
+        )
+        return _apply_externalization_if_needed(result, context, "query_gd_suncere_district_hour")
+
+
+class QueryGDSuncereCityPublishTool(LLMTool):
+    """广东省城市官方发布数据查询工具。"""
+
+    def __init__(self):
+        function_schema = {
+            "name": "query_gd_suncere_city_publish",
+            "description": (
+                "查询广东城市官方发布数据（DATCityPublish：小时/日/月/年），是平台发布口径，"
+                "不是审核/原始监测观测，不接收data_type或ns_type。日/小时包含发布浓度、AQI、"
+                "等级、首要污染物及发布排名原值；月/年包含综合指数(AQCI)、达标天数与排名。"
+                "工具内部自动翻页取全量并核验覆盖，不向模型暴露分页参数。默认全省21市；月/年接口无城市过滤参数，取回后按城市本地筛选。"
+                "当前部署实测月/年发布接口返回空（原因未确认），优先使用小时/日接口；"
+                "遇到空列表按empty说明原因未确认，不要反复重试或用本地报表替代发布口径。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "granularity": {
+                        "type": "string", "enum": ["hour", "day", "month", "year"],
+                        "description": "发布粒度：hour小时、day日（当前部署可用）；month月、year年（当前部署实测返回空，原因未确认，勿反复尝试）"
+                    },
+                    "start_time": {
+                        "type": "string",
+                        "description": "开始时间：hour用'YYYY-MM-DD HH:MM:SS'整点；day用'YYYY-MM-DD'；month用'YYYY-MM'；year用'YYYY'"
+                    },
+                    "end_time": {
+                        "type": "string",
+                        "description": "可选结束时间，格式同start_time；省略时等于start_time；year仅支持同一年"
+                    },
+                    "cities": {
+                        "type": "array", "items": {"type": "string"},
+                        "description": "城市名称或6位编码列表，如 ['广州','深圳']；省略或传['广东']时为全省21市"
+                    },
+                },
+                "required": ["granularity", "start_time"]
+            }
+        }
+        super().__init__(
+            name="query_gd_suncere_city_publish",
+            description="Query Guangdong official city publish data (hour/day/month/year)",
+            category=ToolCategory.QUERY,
+            function_schema=function_schema,
+            version="1.0.0",
+            requires_context=True
+        )
+
+    async def execute(
+        self,
+        context: ExecutionContext,
+        granularity: str,
+        start_time: str,
+        end_time: Optional[str] = None,
+        cities: Optional[List[str]] = None,
+        **kwargs
+    ) -> Dict[str, Any]:
+        from app.tools.query.query_gd_suncere import execute_query_gd_suncere_city_publish
+        result = await asyncio.to_thread(
+            execute_query_gd_suncere_city_publish,
+            start_time=start_time,
+            context=context,
+            granularity=granularity,
+            end_time=end_time,
+            cities=cities,
+        )
+        return _apply_externalization_if_needed(result, context, "query_gd_suncere_city_publish")
+
+
+class QueryGDSuncereCityRankTool(LLMTool):
+    """广东省官方城市排名查询工具。"""
+
+    def __init__(self):
+        function_schema = {
+            "name": "query_gd_suncere_city_rank",
+            "description": (
+                "查询平台官方城市排名（CityRank接口，由数据中心发布数据提供排名）："
+                "hourly/daily 用AQI排名接口返回短期浓度、AQI与AQIR等名次；"
+                "monthly/quarterly/yearly 用AQCI排名接口返回综合指数、达标天数与AQCIR等名次；"
+                "any_range 返回区间AQCI排名。默认区域440000广东21市，可选000001全国（实测338城）、"
+                "000002全国168重点城市（实测168城）。缺独立名单时仅引用平台名次，不宣称完整覆盖；确认缺员或目标指标无效时隐藏排名，不按顺序推算；"
+                "本地报表口径排名分析仍用analyze_city_pollutant_rankings，两者不要混写。"
+                "当前部署实测monthly/quarterly/yearly排名接口返回空（原因未确认），优先使用hourly/daily/any_range，勿反复尝试。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "granularity": {
+                        "type": "string",
+                        "enum": ["hourly", "daily", "monthly", "quarterly", "yearly", "any_range"],
+                        "description": "排名粒度：hourly、daily、any_range（当前部署可用）；monthly、quarterly、yearly（当前部署实测返回空，原因未确认，勿反复尝试）"
                     },
                     "time_point": {
-                        "type": "array",
-                        "items": {"type": "string"},
-                        "description": "当前时间范围，格式 ['YYYY-MM-DD HH:MM:SS', 'YYYY-MM-DD HH:MM:SS']"
+                        "type": "string",
+                        "description": "时点：hourly用'YYYY-MM-DD HH:00'；daily用'YYYY-MM-DD'；monthly用'YYYY-MM'；quarterly用'YYYY-Q4'或'YYYY-MM'；yearly用'YYYY'；any_range不用此参数"
                     },
-                    "contrast_time": {
-                        "type": "array",
-                        "items": {"type": "string"},
-                        "description": "对比时间范围，格式 ['YYYY-MM-DD HH:MM:SS', 'YYYY-MM-DD HH:MM:SS']"
+                    "start_time": {"type": "string", "description": "any_range开始日期'YYYY-MM-DD'"},
+                    "end_time": {"type": "string", "description": "any_range结束日期'YYYY-MM-DD'"},
+                    "area_code": {
+                        "type": "string", "default": "440000",
+                        "description": "区域代码：440000广东21市（默认）、000001全国（实测338城）、000002全国168重点城市；也支持别名广东/全国/168城市"
                     },
-                    "time_type": {
-                        "type": "integer",
-                        "description": "报表类型：4=月报, 8=任意时间（默认8）",
-                        "enum": [4, 8]
+                    "column_key": {
+                        "type": "string",
+                        "description": "排序字段，默认短期AQIR、长期AQCIR；可传SO2R/NO2R/PM10R/COR/O3R/PM25R/AQIR/AQCIR或对应浓度字段(AQI/AQCI/SO2/NO2/PM10/CO/O3/PM25)"
                     },
-                    "area_type": {
-                        "type": "integer",
-                        "description": "区域类型：0=站点, 1=区县, 2=城市（默认2）",
-                        "enum": [0, 1, 2]
-                    },
-                    "pollutant_codes": {
-                        "type": "array",
-                        "items": {"type": "string"},
-                        "description": "污染物代码列表（可选），如 ['PM2.5', 'SO2', 'NO2']"
+                    "order": {
+                        "type": "string", "enum": ["ascend", "descend"], "default": "ascend",
+                        "description": "排序方向：ascend升序（排名1在前），descend降序"
                     }
                 },
-                "required": ["cities", "time_point", "contrast_time"]
+                "required": ["granularity"]
             }
         }
-
         super().__init__(
-            name="query_gd_suncere_report_compare",
-            description=(
-                "Deprecated compatibility tool for Guangdong comparative report data. "
-                "Prefer query_city_standard_yoy_report for city official comparisons."
-            ),
+            name="query_gd_suncere_city_rank",
+            description="Query official Guangdong/national city air quality rankings - CityRank API",
             category=ToolCategory.QUERY,
             function_schema=function_schema,
             version="1.0.0",
@@ -1433,105 +1317,69 @@ contrast_time=["2025-02-01 00:00:00", "2025-02-28 23:59:59"]
     async def execute(
         self,
         context: ExecutionContext,
-        cities: List[str],
-        time_point: List[str],
-        contrast_time: List[str],
-        time_type: int = 8,
-        area_type: int = 2,
-        pollutant_codes: Optional[List[str]] = None,
+        granularity: str,
+        time_point: Optional[str] = None,
+        start_time: Optional[str] = None,
+        end_time: Optional[str] = None,
+        area_code: str = "440000",
+        column_key: Optional[str] = None,
+        order: str = "ascend",
         **kwargs
     ) -> Dict[str, Any]:
-        """
-        执行对比分析报表查询
-
-        Args:
-            context: 执行上下文
-            cities: 城市名称列表
-            time_point: 当前时间范围
-            contrast_time: 对比时间范围
-            time_type: 报表类型
-            area_type: 区域类型
-            pollutant_codes: 污染物代码列表
-
-        Returns:
-            UDF v2.0格式的查询结果
-        """
-        from app.tools.query.query_gd_suncere import execute_query_gd_suncere_report_compare
-
-        logger.info(
-            "query_gd_suncere_report_compare_tool_start",
-            cities=cities,
-            time_point=time_point,
-            contrast_time=contrast_time,
-            time_type=time_type,
-            area_type=area_type,
-            pollutant_codes=pollutant_codes,
-            session_id=getattr(context, 'session_id', 'unknown')
-        )
-
+        from app.tools.query.query_gd_suncere import execute_query_gd_suncere_city_rank
         result = await asyncio.to_thread(
-            execute_query_gd_suncere_report_compare,
-            cities=cities,
+            execute_query_gd_suncere_city_rank,
+            context=context,
+            granularity=granularity,
             time_point=time_point,
-            contrast_time=contrast_time,
-            time_type=time_type,
-            area_type=area_type,
-            pollutant_codes=pollutant_codes,
-            context=context
+            start_time=start_time,
+            end_time=end_time,
+            area_code=area_code,
+            column_key=column_key,
+            order=order,
         )
-
-        # 应用数据外部化检查
-        result = _apply_externalization_if_needed(result, context, "query_gd_suncere_report_compare")
-
-        return result
+        return _apply_externalization_if_needed(result, context, "query_gd_suncere_city_rank")
 
 
-class QueryStandardComparisonTool(LLMTool):
-    """
-    新旧标准对比查询工具
-
-    用于查询任意时间段内新旧空气质量标准的统计指标对比
-    """
+class QueryGDSuncereDataCenterPublishTool(LLMTool):
+    """广东省数据中心城市发布数据查询工具。"""
 
     def __init__(self):
         function_schema = {
-            "name": "query_standard_comparison",
+            "name": "query_gd_suncere_data_center_publish",
             "description": (
-                "【第一优先级】查询同一时间段的新旧空气质量标准统计对比。"
-                "返回新旧标准综合指数、超标天数、达标率和统计浓度差异；不要手算。"
-                "result可直接用于报告；完整 cities/province/result 视图保存在 report_file_path。"
-                "本工具不保存日报明细；如需日数据，请调用城市日数据查询工具。"
+                "查询数据中心城市发布数据（DataCenter接口），支持小时/日/月/季度/年/任意时段。"
+                "返回城市发布浓度、AQI或AQCI、等级、首要污染物与发布名次；"
+                "区域440000广东21市（默认）、000001全国（实测338城）或000002全国168重点城市（实测168城）。"
+                "该接口是平台数据中心发布口径，不是审核/原始观测；若平台status=false则按失败返回，"
+                "覆盖不足时仅说明已返回范围，不能当作全省统计。若成功但data为空则如实说明无发布数据、不推断原因。"
+                "当前部署实测monthly/quarterly/yearly接口返回空（原因未确认），优先使用hourly/daily/any_range，勿反复尝试。"
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "cities": {
-                        "type": "array",
-                        "items": {"type": "string"},
-                        "description": "城市名称列表"
-                    },
-                    "start_date": {
+                    "granularity": {
                         "type": "string",
-                        "description": "开始日期，格式 'YYYY-MM-DD'"
+                        "enum": ["hourly", "daily", "monthly", "quarterly", "yearly", "any_range"],
+                        "description": "粒度：hourly、daily、any_range（当前部署可用）；monthly、quarterly、yearly（当前部署实测返回空，原因未确认，勿反复尝试）"
                     },
-                    "end_date": {
+                    "time_point": {
                         "type": "string",
-                        "description": "结束日期，格式 'YYYY-MM-DD'"
+                        "description": "时点：hourly用整点'YYYY-MM-DD HH:00'；daily用'YYYY-MM-DD'；monthly用'YYYY-MM'；quarterly用'YYYY-Q4'或'YYYY-MM'；yearly用'YYYY'；any_range不用此参数"
                     },
-                    "sand_type": {
-                        "type": "integer",
-                        "description": "接口扣沙类型：0不扣沙，1扣沙；默认1（扣沙）",
-                        "enum": [0, 1],
-                        "default": 1
+                    "start_time": {"type": "string", "description": "any_range开始日期'YYYY-MM-DD'"},
+                    "end_time": {"type": "string", "description": "any_range结束日期'YYYY-MM-DD'"},
+                    "area_code": {
+                        "type": "string", "default": "440000",
+                        "description": "区域代码：440000广东21市（默认）、000001全国（实测338城）、000002全国168重点城市；也支持别名广东/全国/168城市"
                     }
                 },
-                "required": ["cities", "start_date", "end_date"]
+                "required": ["granularity"]
             }
         }
-
         super().__init__(
-            name="query_standard_comparison",
-            description="Query air quality standard comparison",
+            name="query_gd_suncere_data_center_publish",
+            description="Query city publish air quality data from platform DataCenter",
             category=ToolCategory.QUERY,
             function_schema=function_schema,
             version="1.0.0",
@@ -1541,268 +1389,21 @@ class QueryStandardComparisonTool(LLMTool):
     async def execute(
         self,
         context: ExecutionContext,
-        cities: List[str],
-        start_date: str,
-        end_date: str,
+        granularity: str,
+        time_point: Optional[str] = None,
+        start_time: Optional[str] = None,
+        end_time: Optional[str] = None,
+        area_code: str = "440000",
         **kwargs
     ) -> Dict[str, Any]:
-        """
-        执行新旧标准对比查询
-
-        Args:
-            context: 执行上下文
-            cities: 城市名称列表
-            start_date: 开始日期
-            end_date: 结束日期
-            **kwargs: 工具参数
-                - sand_type: 接口扣沙类型（0不扣沙，1扣沙）
-
-        Returns:
-            新旧标准对比结果
-        """
-        from app.tools.query.query_gd_suncere.tool import execute_query_standard_comparison
-
-        # 提取可选参数
-        sand_type = kwargs.get("sand_type", 1)  # 默认1（扣沙）
-
-        logger.info(
-            "query_standard_comparison_tool_start",
-            cities=cities,
-            start_date=start_date,
-            end_date=end_date,
-            sand_type=sand_type,
-            session_id=getattr(context, 'session_id', 'unknown')
-        )
-
-        # 调用核心实现函数
-        result = await execute_query_standard_comparison(
-            cities=cities,
-            start_date=start_date,
-            end_date=end_date,
+        from app.tools.query.query_gd_suncere import execute_query_gd_suncere_data_center_publish
+        result = await asyncio.to_thread(
+            execute_query_gd_suncere_data_center_publish,
             context=context,
-            sand_type=sand_type
+            granularity=granularity,
+            time_point=time_point,
+            start_time=start_time,
+            end_time=end_time,
+            area_code=area_code,
         )
-
-        # 应用数据外部化检查
-        result = _apply_externalization_if_needed(result, context, "query_standard_comparison")
-
-        return result
-
-
-class QueryGDSuncereCityDayOldStandardTool(LLMTool):
-    """
-    广东省城市日数据查询工具（旧标准：十三五/十四五）
-
-    查询广东省城市日空气质量数据，支持十三五和十四五两种标准。
-    """
-
-    def __init__(self):
-        function_schema = {
-            "name": "query_gd_suncere_city_day_old_standard",
-            "description": """
-查询广东省城市日空气质量数据（旧标准：十三五/十四五）。
-
-【核心功能】
-- 查询广东省城市的日级别空气质量统计数据
-- 支持十三五（planType=135）和十四五（planType=0）两种标准
-- 返回综合统计报表数据
-
-【规划类型】
-- planType=0: 十四五标准（默认）
-- planType=135: 十三五标准
-
-【数据源】
-- data_source=1: 审核实况（默认）
-- data_source=0: 原始实况
-
-【使用场景】
-- 历史数据对比分析（十三五 vs 十四五）
-- 旧标准数据查询
-- 统计报表生成
-
-【输入参数】
-- cities: 城市名称列表（如 ["广州", "深圳", "佛山"]）
-- start_date: 开始日期，格式 "YYYY-MM-DD"
-- end_date: 结束日期，格式 "YYYY-MM-DD"
-- plan_type: 规划类型（0=十四五默认, 135=十三五）
-- data_source: 数据源（1=审核实况默认, 0=原始实况）
-
-【重要】
-- 返回综合统计数据，非原始日数据
-- 返回 UDF v2.0 标准格式数据
-- 可直接传递给可视化工具
-            """.strip(),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "cities": {
-                        "type": "array",
-                        "items": {"type": "string"},
-                        "description": "城市名称列表，如 ['广州', '深圳', '佛山']"
-                    },
-                    "start_date": {
-                        "type": "string",
-                        "description": "开始日期，格式 'YYYY-MM-DD'"
-                    },
-                    "end_date": {
-                        "type": "string",
-                        "description": "结束日期，格式 'YYYY-MM-DD'"
-                    },
-                    "plan_type": {
-                        "type": "integer",
-                        "description": "规划类型：0=十四五（默认），135=十三五",
-                        "enum": [0, 135]
-                    },
-                    "data_source": {
-                        "type": "integer",
-                        "description": "数据源：1=审核实况（默认），0=原始实况",
-                        "enum": [0, 1]
-                    }
-                },
-                "required": ["cities", "start_date", "end_date"]
-            }
-        }
-
-        super().__init__(
-            name="query_gd_suncere_city_day_old_standard",
-            description="Query Guangdong city daily air quality data (Old Standard: 13th/14th Five-Year Plan)",
-            category=ToolCategory.QUERY,
-            function_schema=function_schema,
-            version="1.0.0",
-            requires_context=True
-        )
-
-    async def execute(
-        self,
-        context: ExecutionContext,
-        cities: List[str],
-        start_date: str,
-        end_date: str,
-        plan_type: int = 0,
-        data_source: int = 1,
-        **kwargs
-    ) -> Dict[str, Any]:
-        """执行查询"""
-        from app.tools.query.query_gd_suncere.tool_city_day_old_standard import execute_query_city_day_old_standard
-
-        logger.info(
-            "query_gd_suncere_city_day_old_standard_tool_start",
-            cities=cities,
-            start_date=start_date,
-            end_date=end_date,
-            plan_type=plan_type,
-            data_source=data_source,
-            session_id=getattr(context, 'session_id', 'unknown')
-        )
-
-        result = await execute_query_city_day_old_standard(
-            cities=cities,
-            start_date=start_date,
-            end_date=end_date,
-            context=context,
-            plan_type=plan_type,
-            data_source=data_source
-        )
-
-        # 应用数据外部化检查
-        result = _apply_externalization_if_needed(result, context, "query_gd_suncere_city_day_old_standard")
-
-        return result
-
-
-class QueryGDSuncereOldStandardReportTool(LLMTool):
-    """
-    旧标准统计报表查询工具（HJ 633-2013）
-
-    查询基于旧标准的空气质量统计报表，返回旧标准综合指数、超标天数、首要污染物等统计指标。
-    """
-
-    def __init__(self):
-        function_schema = {
-            "name": "query_old_standard_report",
-            "description": (
-                "【第一优先级】查询HJ 633-2013旧标准空气质量统计报表。"
-                "用于综合指数、超标天数、达标率、六参数统计浓度、首要污染物等统计结果；不要手算。"
-                "result返回统计汇总，可直接用于分析和报告；完整 cities/regions/province/result 视图保存在 report_file_path。"
-                "本工具不保存日报明细；如需日数据，请调用城市日数据查询工具。"
-                "默认旧综合指数算法为所有污染物权重1，可选使用新综合指数算法。"
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "cities": {
-                        "type": "array",
-                        "items": {"type": "string"},
-                        "description": "城市名称列表"
-                    },
-                    "start_date": {
-                        "type": "string",
-                        "description": "开始日期，格式 'YYYY-MM-DD'"
-                    },
-                    "end_date": {
-                        "type": "string",
-                        "description": "结束日期，格式 'YYYY-MM-DD'"
-                    },
-                    "sand_type": {
-                        "type": "integer",
-                        "description": "接口扣沙类型：0不扣沙，1扣沙；默认1（扣沙）",
-                        "enum": [0, 1],
-                        "default": 1
-                    },
-                    "use_new_composite_algorithm": {
-                        "type": "boolean",
-                        "description": "是否使用新综合指数算法，默认false"
-                    }
-                },
-                "required": ["cities", "start_date", "end_date"]
-            }
-        }
-
-        super().__init__(
-            name="query_old_standard_report",
-            description="Query old standard (HJ 633-2013) air quality statistical report - Suncere API",
-            category=ToolCategory.QUERY,
-            function_schema=function_schema,
-            version="1.0.0",
-            requires_context=True
-        )
-
-    async def execute(
-        self,
-        context: ExecutionContext,
-        cities: List[str],
-        start_date: str,
-        end_date: str,
-        **kwargs
-    ) -> Dict[str, Any]:
-        """执行旧标准统计报表查询"""
-        from app.tools.query.query_gd_suncere.tool_city_day_old_standard_report import execute_query_old_standard_report
-
-        # 提取可选参数
-        sand_type = kwargs.get("sand_type", 1)  # 默认1（扣沙）
-        use_new_composite_algorithm = kwargs.get("use_new_composite_algorithm", False)  # 默认false（使用旧算法）
-
-        logger.info(
-            "query_old_standard_report_tool_start",
-            cities=cities,
-            start_date=start_date,
-            end_date=end_date,
-            sand_type=sand_type,
-            use_new_composite_algorithm=use_new_composite_algorithm,
-            session_id=getattr(context, 'session_id', 'unknown')
-        )
-
-        # 调用核心实现函数（async）
-        result = await execute_query_old_standard_report(
-            cities=cities,
-            start_date=start_date,
-            end_date=end_date,
-            sand_type=sand_type,
-            use_new_composite_algorithm=use_new_composite_algorithm,
-            context=context
-        )
-
-        # 应用数据外部化检查
-        result = _apply_externalization_if_needed(result, context, "query_old_standard_report")
-
-        return result
+        return _apply_externalization_if_needed(result, context, "query_gd_suncere_data_center_publish")

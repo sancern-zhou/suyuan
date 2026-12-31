@@ -26,3 +26,13 @@ DQ 状态来源：`../sync/dq_check.py` 每日写入 `guangdong_sync.dq_results`
 
 当 DQ 状态为 `blocked` 或 `degraded` 时，Agent 应在结论中明确说明质量影响；
 分母为零时应回答"不可评估"，不能转换成 0%（如部分工单类型无计划完成时间时，超期率不可评估）。
+
+## 平台基础参考数据语义注册
+
+`reference_registry.yaml` 是与业务指标 `registry.yaml` 分开的参考数据语义注册，登记平台基础同步表
+`ref_gd_region` / `ref_gd_city` / `ref_gd_station` 的粒度、来源、刷新 SLO、连接键、字段语义与限制：
+- 结构/字段契约在 `../sync/reference_datasets.yaml` + `../sync/reference_schema.sql`；
+- 语义注册校验：`python validate_reference_registry.py`（同时核对契约、DDL 与语义注册一致）；
+- 参考数据语义不进入 Cube 指标 catalog（无需重生成 `catalog.generated.json`），但运行时引用这些表的
+  工具/语义回答必须遵守其中的编码口径限制：平台区县 9 位码 ≠ 行政区划 6 位码、片区节点不是行政区、
+  站点目录含停用记录且不等同于三套站点体系、参考快照不代表账号权限或实时监测数据。

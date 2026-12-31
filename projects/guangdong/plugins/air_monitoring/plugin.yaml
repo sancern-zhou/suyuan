@@ -11,6 +11,6 @@ tools:
   # 全国省级对照与区域对比声明进 deferred 也不会被存根化，事实常驻、不付检索往返。
   resident: [query_city_standard_report, query_gd_suncere_city_day]
   # 低频粒度与扩展契约按需：同比、站点序列、小时粒度、区县、报表对比、排名中台。
-  # 5 分钟级精细取数由 query_monitoring_station 固定问数工作者承接，不进助手插件。
-  deferred: [query_city_standard_yoy_report, query_station_standard_report, query_gd_suncere_station_day_new, query_national_province_air_quality, query_gd_suncere_regional_comparison, query_gd_suncere_city_hour, query_gd_suncere_station_hour_new, query_gd_suncere_district_day, query_gd_suncere_district_report, query_gd_suncere_report_compare, query_station_standard_yoy_report, query_xcai_city_history, analyze_city_pollutant_rankings]
+  # 5 分钟数据由 guangdong_monitoring_extras 提供，站点固定问数流程也可用。
+  deferred: [query_city_standard_yoy_report, query_station_standard_report, query_gd_suncere_station_day_new, query_national_province_air_quality, query_gd_suncere_regional_comparison, query_gd_suncere_city_hour, query_gd_suncere_station_hour_new, query_gd_suncere_district_day, query_gd_suncere_district_report, query_station_standard_yoy_report, query_xcai_city_history, analyze_city_pollutant_rankings]
 skills: [guangdong-air-monitoring-answers]

@@ -1,0 +1,85 @@
+version: 1
+project: guangdong
+description: >-
+  广东平台基础参考数据语义注册。受控同步表由 sync_reference_data.py 从平台基础数据接口
+  生成日级全量快照，供区域/城市/站点实体解析和语义层引用；不用于替代实时监测数据，
+  也不代表当前账号的权限范围。表结构与字段契约见 sync/reference_datasets.yaml。
+reference_datasets:
+  ref_gd_region:
+    dataset: ref_gd_region
+    table: guangdong_ods.ref_gd_region
+    semantic_name: 广东平台区域字典
+    grain: 一行 = 一个平台区域节点（省/地市/区县/片区虚拟区域）
+    source: 平台 AirCityProductBase/GetBSDRegionAsync 日级全量快照
+    refresh_slo: 26小时（随每日参考数据同步刷新）
+    applicability: 将平台区域名称解析为平台区域编码，支撑区县名称查询、按城市展开和平台报表/监测接口的区域参数。
+    key_fields: [region_code]
+    join_keys:
+      - regions by region_code
+      - districts by platform 9-digit region_code
+      - cities by level=2 region_code (6-digit)
+    column_semantics:
+      level:
+        meaning: 平台区域层级；1=广东省、2=地市、3=区县（9位平台编码）、5=片区虚拟区域
+      parent_code:
+        meaning: 平台父级区域编码；level=5 片区节点父级为虚拟根444444
+    limitations:
+      - 区县采用平台9位编码（如440100001），不是国家行政区划6位码；跨表匹配请用 ref_gd_city 的行政区划字典。
+      - level=5 为珠三角/粤东/粤西/粤北/非珠三角等片区虚拟区域，不是实际行政区；不能当作区县或城市统计。
+      - 平台区域字典不证明当前账号有该区域查询权限；权限仍由接口/角色过滤决定。
+      - 快照每日刷新，平台新增、改名或启停区域在下次同步前可能滞后；变更须以同步日志和差异审计为准。
+  ref_gd_city:
+    dataset: ref_gd_city
+    table: guangdong_ods.ref_gd_city
+    semantic_name: 广东行政区划字典
+    grain: 一行 = 一个广东省行政区划字典节点（6位代码）
+    source: 平台 AirCityProductBase/GetBSDCityAsync 日级全量快照（广东子集）
+    refresh_slo: 26小时（随每日参考数据同步刷新）
+    applicability: 提供行政区划代码到标准地市/区县名称的命名对照、简拼与坐标；用于城市名称规范化及行政码归属解释。
+    key_fields: [city_code]
+    join_keys:
+      - cities by city_code/code
+      - administrative districts by city_code (6-digit)
+    column_semantics:
+      level:
+        meaning: 行政区划字典层级；2=地市、3=区县
+    limitations:
+      - 平台 GetBSDCityAsync 实测对部分地市同时返回 level=2 与 level=3 的同码同名记录（如同一地市出现两行）；同步按 level 优先（2 优先于 3）和字段完整度去重为一行。省码 440000 另同时返回“广东”(level=1,parentId=440000) 与“广东省”(level=3,parentId=0)，同步取 parentId=0 的省级全称“广东省”；原始返回行数记入快照 manifest 与同步日志 rows_fetched。
+      - city_code 为6位行政区划代码，不能直接与平台区县9位 region_code 或区县小时/日报代码等同。
+      - 字典名称带“市/区/县”后缀，与平台区域字典的简称可能不同；对外展示须保留原字段来源。
+      - 字典快照仅覆盖平台返回的广东子集，不提供全国完整行政区划查询服务。
+  ref_gd_station:
+    dataset: ref_gd_station
+    table: guangdong_ods.ref_gd_station
+    semantic_name: 广东平台站点基础目录
+    grain: 一行 = 一个平台站点基础目录记录（unique_code 唯一）
+    source: 平台 AirCityProductBase/GetAllBSDStationAsync 日级全量快照（广东子集，含启用与停用）
+    refresh_slo: 26小时（随每日参考数据同步刷新）
+    applicability: 提供平台站点编码、名称、区域归属、类型、启停状态、坐标与运维单位原值，作为平台站点实体解析和覆盖审计的参考目录。
+    key_fields: [unique_code]
+    join_keys:
+      - stations by unique_code / station_code
+      - station area by city_code (ref_gd_region/ref_gd_city)
+    column_semantics:
+      unique_code:
+        meaning: 平台站点唯一编码（主键，如440100051）
+      station_code:
+        meaning: 平台站点编码（如1001A）
+      city_code:
+        meaning: 站点所属地市编码，取来源接口 areaCode（实测6位，如440100）
+      city_name:
+        meaning: 站点所属地市名称，按 city_code 对照参考区域/行政字典解析
+      province_code:
+        meaning: 来源接口 cityCode 原值（平台实测为省级编码440000）
+      district_code:
+        meaning: 来源接口 districtCode 原值（平台实测常为地市编码440100，不代表9位区县编码）
+      status:
+        meaning: 平台站点启用状态；true=启用，false=停用
+      station_type_name:
+        meaning: 平台站点类型原文（如国控/评价网/地方站/路边站），不直接等同于本地站类枚举
+    limitations:
+      - 目录含停用站点；做有效站点清单时必须显式过滤 status=true，历史查询若需曾用站点须单独声明。
+      - 平台字段 cityCode/cityName 实测表示省级，districtCode/districtName 实测常复用为地市级；已保留原值并另派生 city_code/city_name，使用前需核对本注册表字段语义。
+      - 该目录是平台基础站点目录，不等同于监测站点地理快照（监测工具解析）、运维 dim_station 台账（运维工具）或组分 geo_mappings 三套体系，不可跨体系混用编码。
+      - station_name/坐标/电话/地址为平台基础数据原值，可能存在空值或历史值；不保证与现场台账一致。
+      - 本目录快照不表示平台账号的站点查询权限或监测数据可用性；实时到报与质量状态需查监测接口。

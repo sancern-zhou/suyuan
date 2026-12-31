@@ -17,14 +17,12 @@ import structlog
 from app.agent.context.execution_context import ExecutionContext
 from app.services.gd_suncere_api_client import get_gd_suncere_api_client
 from app.tools.base import LLMTool, ToolCategory
+from app.tools.guangdong.report_quality import check_report, projection, METRICS, change, number
 from app.tools.guangdong.query_result_status import close_candidates, sanitize_error_text
 from app.tools.query.query_gd_suncere.tool import QueryGDSuncereDataTool
 from app.tools.query.report_data_package import save_report_data_package
 
 logger = structlog.get_logger()
-
-DEFAULT_NEW_STANDARD_START = datetime(2025, 1, 1)
-DEFAULT_OLD_STANDARD_END = datetime(2024, 12, 31, 23, 59, 59)
 
 
 POLLUTANT_CODE_ALIASES = {
@@ -72,50 +70,10 @@ def _parse_report_datetime(value: str, *, end_of_day: bool = False) -> datetime:
     return datetime.strptime(_normalize_datetime(value, end_of_day=end_of_day), "%Y-%m-%d %H:%M:%S")
 
 
-def _default_ns_type_for_range(start_time: str, end_time: str) -> Optional[int]:
-    start_dt = _parse_report_datetime(start_time)
-    end_dt = _parse_report_datetime(end_time, end_of_day=True)
-    if end_dt < DEFAULT_NEW_STANDARD_START:
-        return 1
-    if start_dt >= DEFAULT_NEW_STANDARD_START:
-        return 2
-    return None
 
 
-def _resolve_ns_type(ns_type: Optional[Any], start_time: str, end_time: str) -> Any:
-    if ns_type is not None:
-        try:
-            return int(ns_type)
-        except (TypeError, ValueError):
-            return ns_type
-    return _default_ns_type_for_range(start_time, end_time)
 
 
-def _build_default_standard_segments(start_time: str, end_time: str) -> List[Dict[str, Any]]:
-    start = _normalize_datetime(start_time)
-    end = _normalize_datetime(end_time, end_of_day=True)
-    start_dt = datetime.strptime(start, "%Y-%m-%d %H:%M:%S")
-    end_dt = datetime.strptime(end, "%Y-%m-%d %H:%M:%S")
-    if start_dt > end_dt:
-        return []
-    if end_dt < DEFAULT_NEW_STANDARD_START:
-        return [{"ns_type": 1, "standard": "旧国标", "start_time": start, "end_time": end}]
-    if start_dt >= DEFAULT_NEW_STANDARD_START:
-        return [{"ns_type": 2, "standard": "新国标", "start_time": start, "end_time": end}]
-    return [
-        {
-            "ns_type": 1,
-            "standard": "旧国标",
-            "start_time": start,
-            "end_time": DEFAULT_OLD_STANDARD_END.strftime("%Y-%m-%d %H:%M:%S"),
-        },
-        {
-            "ns_type": 2,
-            "standard": "新国标",
-            "start_time": DEFAULT_NEW_STANDARD_START.strftime("%Y-%m-%d %H:%M:%S"),
-            "end_time": end,
-        },
-    ]
 
 
 STANDARD_REPORT_FIELD_DESCRIPTIONS: Dict[str, str] = {
@@ -135,7 +93,7 @@ STANDARD_REPORT_FIELD_DESCRIPTIONS: Dict[str, str] = {
     "seriousDays/seriousRate": "重污染及以上天数和占比。",
     "compositeIndex": "综合指数，数值越低通常表示空气质量越好。",
     "maxIndex": "统计期内最大单项指数，不是最大污染物浓度。",
-    "rank/comprehensiveRank/pM25Rank": "排名字段；具体排序方向依接口口径，回答涉及最好/最差时需谨慎核对上下文。",
+    "rank/comprehensiveRank/pM25Rank": "Rank 按综合指数升序，PM25Rank 按小数均值升序。综合名次另有破同分规则，仅保留原始值。",
     "comprehensiveChangeRate": "综合指数变化率；负值通常表示综合指数下降，空气质量改善。",
     "comprehensiveChangeRank": "综合指数变化排名；排序方向依接口口径。",
     "pM2_5_Decimal_Increase": (
@@ -211,13 +169,10 @@ def _normalize_datetime(value: str, *, end_of_day: bool = False) -> str:
 
 
 def _extract_report_records(api_result: Any) -> List[Dict[str, Any]]:
-    if isinstance(api_result, dict):
-        items = api_result.get("items", [])
-    elif isinstance(api_result, list):
-        items = api_result
-    else:
-        items = []
-    return [item for item in items if isinstance(item, dict)]
+    items = api_result.get("items") if isinstance(api_result, dict) else api_result
+    if not isinstance(items, list) or any(not isinstance(item, dict) or not item for item in items):
+        raise ValueError("报表响应结构无法解释")
+    return items
 
 
 def _normalize_increase_dash_values(records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -241,7 +196,8 @@ def _normalize_increase_dash_values(records: List[Dict[str, Any]]) -> List[Dict[
 
 def _city_name_from_record(record: Dict[str, Any]) -> str:
     return str(
-        record.get("cityName")
+        record.get("city")
+        or record.get("cityName")
         or record.get("CityName")
         or record.get("districtName")
         or record.get("DistrictName")
@@ -259,16 +215,13 @@ def _records_by_city(records: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]
     grouped: Dict[str, Dict[str, Any]] = {}
     for idx, record in enumerate(records):
         name = _city_name_from_record(record) or f"record_{idx + 1}"
-        grouped[name] = record
+        grouped[name if name not in grouped else f"{name}#{idx + 1}"] = record
     return grouped
 
 
 def _calculate_change_rate(current_value: Any, comparison_value: Any) -> Optional[float]:
-    current = _to_float(current_value)
-    comparison = _to_float(comparison_value)
-    if current is None or comparison is None or comparison == 0:
-        return None
-    return round((current - comparison) / comparison * 100, 1)
+    value = change(current_value, comparison_value)
+    return float(value) if value is not None else None
 
 
 def _first_present(record: Dict[str, Any], *field_names: str) -> Any:
@@ -282,64 +235,19 @@ def _first_present(record: Dict[str, Any], *field_names: str) -> Any:
     return None
 
 
-def _to_float(value: Any) -> Optional[float]:
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return None
-
-
-def _is_delta_only_record(record: Dict[str, Any]) -> bool:
-    """Detect rows that carry comparison deltas instead of current values."""
-    composite_index = _to_float(_first_present(record, "compositeIndex", "CompositeIndex"))
-    if composite_index is not None and composite_index < 0:
-        return True
-
-    pm25 = _to_float(_first_present(record, "pM2_5", "PM2_5"))
-    if pm25 is not None and pm25 < 0 and _first_present(record, "pM2_5_Increase", "PM2_5_Increase") is None:
-        return True
-
-    return False
-
-
 def _nonnegative_measure(value: Any) -> Any:
-    numeric = _to_float(value)
-    if numeric is not None and numeric < 0:
-        return None
-    return value
+    return value if number(value) is not None else None
 
 
 def _pm25_reporting_value(record: Dict[str, Any]) -> Any:
     value = _first_present(record, "pM2_5_Decimal", "PM2_5_Decimal")
-    if value is None:
-        single_index = _first_present(record, "pM2_5_SingleIndex", "PM2_5_SingleIndex")
-        if single_index is not None:
-            try:
-                value = float(single_index) * 30
-            except (TypeError, ValueError):
-                value = None
-    if value is None:
-        value = _first_present(record, "pM2_5", "PM2_5")
-    if value is None:
-        return None
-    numeric = _to_float(value)
-    if numeric is None:
-        return value
-    if numeric < 0:
-        return None
-    return round(numeric, 1)
+    decimal = number(value)
+    return float(round(decimal, 1)) if decimal is not None else None
 
 
-def _pm25_reporting_compare_value(record: Dict[str, Any]) -> Any:
-    value = _first_present(record, "pM2_5_Decimal_Compare", "PM2_5_Decimal_Compare")
-    if value is None:
-        value = _first_present(record, "pM2_5_Compare", "PM2_5_Compare")
-    numeric = _to_float(value)
-    if numeric is None:
-        return value
-    if numeric < 0:
-        return None
-    return round(numeric, 1)
+def _pm25_reporting_compare_value(record):
+    value = number(_first_present(record, "pM2_5_Decimal_Compare", "PM2_5_Decimal_Compare"))
+    return float(round(value, 1)) if value is not None else None
 
 
 def _add_if_present(target: Dict[str, Any], label: str, value: Any) -> None:
@@ -362,6 +270,8 @@ def _build_reporting_record(record: Dict[str, Any], *, name_label: str, name_val
     _add_if_present(row, name_label, name_value)
     _add_if_present(row, "城市编码", _first_present(record, "cityCode", "CityCode", "districtCode", "DistrictCode"))
     _add_if_present(row, "站点编码", _first_present(record, "stationCode", "StationCode", "uniqueCode", "UniqueCode"))
+    _add_measure_if_present(row, "有效天数", _first_present(record, "validDays", "ValidDays"))
+    _add_measure_if_present(row, "对比期有效天数", _first_present(record, "validDays_Compare", "ValidDays_Compare"))
     _add_if_present(row, "统计时段", _first_present(record, "timePoint", "TimePoint"))
 
     _add_measure_if_present(row, "SO2", _first_present(record, "sO2", "SO2"))
@@ -373,21 +283,21 @@ def _build_reporting_record(record: Dict[str, Any], *, name_label: str, name_val
     _add_measure_if_present(row, "O3-8h", _first_present(record, "o3_8h", "O3_8h"))
     _add_if_present(row, "PM2.5", _pm25_reporting_value(record))
 
-    _add_if_present(row, "SO2对比值", _first_present(record, "sO2_Compare", "SO2_Compare"))
+    _add_measure_if_present(row, "SO2对比值", _first_present(record, "sO2_Compare", "SO2_Compare"))
     _add_if_present(row, "SO2同比变化率", _first_present(record, "sO2_Increase", "SO2_Increase"))
-    _add_if_present(row, "NO2对比值", _first_present(record, "nO2_Compare", "NO2_Compare"))
+    _add_measure_if_present(row, "NO2对比值", _first_present(record, "nO2_Compare", "NO2_Compare"))
     _add_if_present(row, "NO2同比变化率", _first_present(record, "nO2_Increase", "NO2_Increase"))
-    _add_if_present(row, "PM10对比值", _first_present(record, "pM10_Compare", "PM10_Compare"))
+    _add_measure_if_present(row, "PM10对比值", _first_present(record, "pM10_Compare", "PM10_Compare"))
     _add_if_present(row, "PM10同比变化率", _first_present(record, "pM10_Increase", "PM10_Increase"))
-    _add_if_present(row, "CO对比值", _first_present(record, "cO_Compare", "CO_Compare", "co_Compare"))
+    _add_measure_if_present(row, "CO对比值", _first_present(record, "cO_Compare", "CO_Compare", "co_Compare"))
     _add_if_present(row, "CO同比变化率", _first_present(record, "cO_Increase", "CO_Increase", "co_Increase"))
-    _add_if_present(row, "O3-8h对比值", _first_present(record, "o3_8h_Compare", "O3_8h_Compare"))
+    _add_measure_if_present(row, "O3-8h对比值", _first_present(record, "o3_8h_Compare", "O3_8h_Compare"))
     _add_if_present(row, "O3-8h同比变化率", _first_present(record, "o3_8h_Increase", "O3_8h_Increase"))
-    _add_if_present(row, "PM2.5对比值", _pm25_reporting_compare_value(record))
-    _add_if_present(row, "PM2.5接口原始对比值", _first_present(record, "pM2_5_Compare", "PM2_5_Compare"))
+    _add_measure_if_present(row, "PM2.5对比值", _pm25_reporting_compare_value(record))
+    _add_measure_if_present(row, "PM2.5接口原始对比值", _first_present(record, "pM2_5_Compare", "PM2_5_Compare"))
     _add_if_present(row, "AQI达标率", _first_present(record, "fineRate", "FineRate"))
     _add_if_present(row, "AQI达标天数", _first_present(record, "fineDays", "FineDays"))
-    _add_if_present(row, "AQI同比变化", _first_present(record, "fineRate_Compare", "FineRate_Compare"))
+    _add_measure_if_present(row, "优良率对比值", _first_present(record, "fineRate_Compare", "FineRate_Compare"))
     _add_if_present(row, "超标天数", _first_present(record, "overDays", "OverDays"))
     _add_if_present(row, "超标率", _first_present(record, "overRate", "OverRate"))
     _add_if_present(row, "O3超标天数", _first_present(record, "o3_8h_PrimaryPollutantOverDays", "O3_8h_PrimaryPollutantOverDays"))
@@ -397,11 +307,21 @@ def _build_reporting_record(record: Dict[str, Any], *, name_label: str, name_val
     _add_if_present(row, "PM2.5首要污染物占比", _first_present(record, "pM2_5_PrimaryPollutantRate", "PM2_5_PrimaryPollutantRate"))
     _add_if_present(row, "PM2.5同比变化率", _first_present(record, "pM2_5_Decimal_Increase", "PM2_5_Decimal_Increase"))
     _add_if_present(row, "PM2.5接口原始同比变化率", _first_present(record, "pM2_5_Increase", "PM2_5_Increase"))
-    _add_if_present(row, "综合指数", _first_present(record, "compositeIndex", "CompositeIndex"))
-    _add_if_present(row, "综合指数同比变化率", _first_present(record, "compositeIndex_Increase", "CompositeIndex_Increase", "comprehensiveChangeRate", "ComprehensiveChangeRate"))
-    _add_if_present(row, "排名", _first_present(record, "rank", "Rank"))
-    _add_if_present(row, "综合指数排名", _first_present(record, "comprehensiveRank", "ComprehensiveRank"))
-    _add_if_present(row, "PM2.5排名", _first_present(record, "pM25Rank", "PM25Rank"))
+    _add_measure_if_present(row, "综合指数", _first_present(record, "compositeIndex", "CompositeIndex"))
+    _add_if_present(row, "综合指数同比变化率", _first_present(record, "compositeIndex_Increase", "CompositeIndex_Increase"))
+    _add_if_present(row, "综合指数排名", record.get("Rank"))
+    _add_if_present(row, "PM2.5排名", record.get("PM25Rank"))
+    values = {k.lower(): v for k, v in record.items()}
+    for token, label in METRICS.items():
+        rank_label = "PM2.5修约值" if token == "pm2_5" else label
+        _add_if_present(row, rank_label + "接口排名", values.get(token + "_rank"))
+        metric = "pm2_5_decimal" if token == "pm2_5" else token
+        delta = values.get(metric + "_increase")
+        if delta is not None:
+            if token == "finerate":
+                row["优良率变化（百分点）"] = float(delta)
+            else:
+                row[label + "改善率（%）"] = -float(delta)
     _add_if_present(row, "首要污染物", _first_present(record, "primaryPollutant", "PrimaryPollutant"))
     return row
 
@@ -422,9 +342,8 @@ def build_city_reporting_records(
     preferred_cities: Optional[List[str]] = None,
 ) -> List[Dict[str, Any]]:
     reporting_rows = [
-        _build_reporting_record(record, name_label="城市", name_value=_city_name_from_record(record) or f"record_{idx + 1}")
+        _build_reporting_record(record, name_label="城市", name_value=_city_name_from_record(record).removesuffix("市") or f"record_{idx + 1}")
         for idx, record in enumerate(records)
-        if not _is_delta_only_record(record)
     ]
     city_order = preferred_cities or PUBLIC_REPORT_CITY_ORDER
     return _sort_rows_by_name(reporting_rows, "城市", city_order + PUBLIC_REPORT_REGION_ORDER)
@@ -444,12 +363,13 @@ def _answer_ready_city_records(
             preferred_names.append(name)
 
     if preferred_names:
+        preferred_names.extend(name.removesuffix("市") for name in requested_cities if name not in REGION_ALIASES)
         wanted = set(preferred_names)
         filtered = [row for row in reporting_records if row.get("城市") in wanted]
         return _sort_rows_by_name(filtered, "城市", preferred_names)
 
     if expanded_cities:
-        preferred_names.extend(expanded_cities)
+        preferred_names.extend(name.removesuffix("市") for name in expanded_cities)
 
     if not preferred_names:
         preferred_names = PUBLIC_REPORT_CITY_ORDER + PUBLIC_REPORT_REGION_ORDER
@@ -463,7 +383,6 @@ def build_station_reporting_records(records: List[Dict[str, Any]], station_name_
     return [
         _build_reporting_record(record, name_label="站点", name_value=station_name_getter(record) or f"record_{idx + 1}")
         for idx, record in enumerate(records)
-        if not _is_delta_only_record(record)
     ]
 
 
@@ -476,6 +395,9 @@ def _normalize_pollutant_codes(pollutant_codes: Optional[List[str]]) -> Optional
         if not raw:
             continue
         normalized.append(POLLUTANT_CODE_ALIASES.get(raw.upper(), raw))
+    fields = {field.lower() for field in normalized}
+    if "pm2_5" in fields and "pm2_5_decimal" not in fields:
+        normalized.append("PM2_5_Decimal")
     return normalized or None
 
 
@@ -545,12 +467,11 @@ def _build_city_standard_report_payload(
     data_source: int,
     sand_type: int,
     revise_type: int,
+    is_check_valid: bool = False,
     skip_count: int,
     max_result_count: int,
 ) -> Dict[str, Any]:
     payload: Dict[str, Any] = {
-        "skipCount": skip_count,
-        "maxResultCount": max_result_count,
         "TimeType": 8,
         "AreaType": 2,
         "TimePoint": time_range,
@@ -558,11 +479,12 @@ def _build_city_standard_report_payload(
         "dataSource": data_source,
         "sandType": sand_type,
         "ReviseType": revise_type,
+        "IsCheckValid": is_check_valid,
         "nsType": ns_type,
     }
     effective_pollutants = _normalize_pollutant_codes(pollutant_codes)
     if effective_pollutants:
-        payload["PollutantCode"] = effective_pollutants
+        payload["PollutantCode"] = projection(effective_pollutants, False, "city")
 
     has_region_alias = any(city in REGION_ALIASES for city in requested_cities)
     is_all_cities = set(expanded_cities) == set(ALL_CITIES)
@@ -583,6 +505,7 @@ def _fetch_city_standard_records_for_range(
     data_source: int,
     sand_type: int,
     revise_type: int,
+    is_check_valid: bool = False,
     skip_count: int,
     max_result_count: int,
 ) -> List[Dict[str, Any]]:
@@ -597,6 +520,7 @@ def _fetch_city_standard_records_for_range(
         data_source=data_source,
         sand_type=sand_type,
         revise_type=revise_type,
+        is_check_valid=is_check_valid,
         skip_count=skip_count,
         max_result_count=max_result_count,
     )
@@ -607,7 +531,7 @@ def _fetch_city_standard_records_for_range(
         method="POST",
         timeout=60,
     )
-    if not response.get("success"):
+    if response.get("success") is not True:
         raise RuntimeError(response.get("msg") or "城市统计报表接口查询失败")
     return _normalize_increase_dash_values(_extract_report_records(response.get("result")))
 
@@ -625,6 +549,7 @@ def _attach_pm25_decimal_increase(
     data_source: int,
     sand_type: int,
     revise_type: int,
+    is_check_valid: bool = False,
     skip_count: int,
     max_result_count: int,
 ) -> None:
@@ -638,6 +563,7 @@ def _attach_pm25_decimal_increase(
         data_source=data_source,
         sand_type=sand_type,
         revise_type=revise_type,
+        is_check_valid=is_check_valid,
         skip_count=skip_count,
         max_result_count=max_result_count,
     )
@@ -651,17 +577,26 @@ def _attach_pm25_decimal_increase(
         data_source=data_source,
         sand_type=sand_type,
         revise_type=revise_type,
+        is_check_valid=is_check_valid,
         skip_count=skip_count,
         max_result_count=max_result_count,
     )
+    for batch in (current_records, comparison_records, records):
+        names = [_city_name_from_record(row) for row in batch]
+        if not all(names) or len(set(names)) != len(names):
+            raise ValueError("补查城市身份缺失或重复")
     current_by_city = _records_by_city(current_records)
     comparison_by_city = _records_by_city(comparison_records)
     for record in records:
         city_name = _city_name_from_record(record)
+        if "pm2_5_decimal_compare" in {k.lower() for k in record}:
+            continue
         current_record = current_by_city.get(city_name)
         comparison_record = comparison_by_city.get(city_name)
         if not current_record or not comparison_record:
-            continue
+            raise ValueError("补查两期未匹配相同城市")
+        if _pm25_reporting_value(record) != _pm25_reporting_value(current_record):
+            raise ValueError("补查本期与原记录不一致")
         increase = _calculate_change_rate(
             _first_present(current_record, "pM2_5_Decimal", "PM2_5_Decimal"),
             _first_present(comparison_record, "pM2_5_Decimal", "PM2_5_Decimal"),
@@ -669,126 +604,10 @@ def _attach_pm25_decimal_increase(
         comparison_decimal = _pm25_reporting_value(comparison_record)
         if comparison_decimal is not None:
             record["pM2_5_Decimal_Compare"] = comparison_decimal
-        if increase is not None:
+        if increase is not None and "pm2_5_decimal_increase" not in {k.lower() for k in record}:
             record["pM2_5_Decimal_Increase"] = increase
 
 
-async def _execute_split_query_city_standard_report(
-    *,
-    segments: List[Dict[str, Any]],
-    cities: Optional[List[str]],
-    pollutant_codes: Optional[List[str]],
-    plan_type: int,
-    data_source: int,
-    sand_type: int,
-    revise_type: int,
-    skip_count: int,
-    max_result_count: int,
-    context: Optional[ExecutionContext],
-) -> Dict[str, Any]:
-    segment_results: List[Dict[str, Any]] = []
-    combined_data: List[Dict[str, Any]] = []
-    combined_report_file_paths: List[str] = []
-    failures: List[str] = []
-
-    for segment in segments:
-        result = await execute_query_city_standard_report(
-            cities=cities,
-            start_time=segment["start_time"],
-            end_time=segment["end_time"],
-            ns_type=segment["ns_type"],
-            pollutant_codes=pollutant_codes,
-            plan_type=plan_type,
-            data_source=data_source,
-            sand_type=sand_type,
-            revise_type=revise_type,
-            skip_count=skip_count,
-            max_result_count=max_result_count,
-            context=context,
-        )
-        if result.get("report_file_path"):
-            combined_report_file_paths.append(str(result["report_file_path"]))
-
-        segment_meta = {
-            "standard": segment["standard"],
-            "ns_type": segment["ns_type"],
-            "start_time": segment["start_time"],
-            "end_time": segment["end_time"],
-            "status": result.get("status"),
-            "success": result.get("success"),
-            "summary": result.get("summary"),
-            "report_file_path": result.get("report_file_path"),
-            "data_records": len(result.get("data") or []),
-        }
-        segment_results.append(segment_meta)
-
-        if not result.get("success"):
-            failures.append(result.get("summary") or f"{segment['standard']}分段查询失败")
-            continue
-
-        for row in result.get("data") or []:
-            if not isinstance(row, dict):
-                continue
-            combined_row = {
-                "标准": segment["standard"],
-                "ns_type": segment["ns_type"],
-                "查询开始时间": segment["start_time"],
-                "查询结束时间": segment["end_time"],
-            }
-            combined_row.update(row)
-            combined_data.append(combined_row)
-
-    success = not failures
-    # 审计 P1：任一分段成功而已有可用结果 → partial（列出失败段）；全部分段失败 → failed。
-    # 此前"一段成功一段失败"被压成 failed/success=False，成功段数据被白白丢弃并触发重查。
-    has_partial_success = bool(combined_data) or any(
-        item.get("success") for item in segment_results
-    )
-    if failures and has_partial_success:
-        result_status, result_success = "partial", True
-    elif failures:
-        result_status, result_success = "failed", False
-    elif combined_data:
-        result_status, result_success = "success", True
-    else:
-        result_status, result_success = "empty", True
-    metadata = {
-        "schema_version": "v2.0",
-        "tool_name": "query_city_standard_report",
-        "split_by_standard": True,
-        "split_boundary": DEFAULT_NEW_STANDARD_START.strftime("%Y-%m-%d %H:%M:%S"),
-        "requested_cities": list(cities or []),
-        "plan_type": plan_type,
-        "data_source": data_source,
-        "sand_type": sand_type,
-        "revise_type": revise_type,
-        "segments": segment_results,
-        "data_records": len(combined_data),
-        "data_view": "reporting",
-        "data_is_complete_for_requested_scope": result_status == "success",
-        "report_file_paths": combined_report_file_paths,
-        "report_note": (
-            "跨 2025-01-01 且未显式指定 ns_type 时，工具已按旧国标/新国标拆分查询；"
-            "data 合并返回两个分段的请求范围报告口径记录，完整分段报表路径见 metadata.segments。"
-        ),
-    }
-    summary = (
-        "城市统计报表跨标准时段查询完成："
-        + "；".join(
-            f"{item['standard']} {item['start_time']} 至 {item['end_time']} 返回 {item['data_records']} 条 data 记录"
-            for item in segment_results
-        )
-    )
-    if failures:
-        summary += "；失败分段：" + "；".join(failures)
-
-    return {
-        "status": result_status,
-        "success": result_success,
-        "data": combined_data if result_status != "failed" else None,
-        "metadata": metadata,
-        "summary": summary,
-    }
 
 
 async def execute_query_city_standard_report(
@@ -796,12 +615,13 @@ async def execute_query_city_standard_report(
     cities: Optional[List[str]] = None,
     start_time: str,
     end_time: str,
-    ns_type: Optional[int] = None,
+    ns_type: int = 2,
     pollutant_codes: Optional[List[str]] = None,
     plan_type: int = 0,
     data_source: int = 1,
     sand_type: int = 1,
     revise_type: int = 0,
+    is_check_valid: bool = False,
     skip_count: int = 0,
     max_result_count: int = 200,
     context: Optional[ExecutionContext] = None,
@@ -809,37 +629,19 @@ async def execute_query_city_standard_report(
     """
     查询城市统计报表。
 
-    ns_type: 2=新国标，1=旧国标；不传且跨 2025-01-01 时自动拆分为旧国标/新国标两段查询。
+    ns_type: 2=新国标，1=旧国标，默认2；不按日期自动切换或拆段。
     """
     start = _normalize_datetime(start_time)
     end = _normalize_datetime(end_time, end_of_day=True)
-    default_segments: Optional[List[Dict[str, Any]]] = None
-    if ns_type is None:
-        default_segments = _build_default_standard_segments(start_time, end_time)
-        if not default_segments:
-            return {
-                "status": "failed",
-                "success": False,
-                "data": None,
-                "metadata": {"tool_name": "query_city_standard_report", "error": "Invalid time range"},
-                "summary": "时间范围错误：start_time 不能晚于 end_time",
-            }
-        if len(default_segments) > 1:
-            return await _execute_split_query_city_standard_report(
-                segments=default_segments,
-                cities=cities,
-                pollutant_codes=pollutant_codes,
-                plan_type=plan_type,
-                data_source=data_source,
-                sand_type=sand_type,
-                revise_type=revise_type,
-                skip_count=skip_count,
-                max_result_count=max_result_count,
-                context=context,
-            )
-
-    ns_type = _resolve_ns_type(ns_type, start_time, end_time)
-    if ns_type not in (1, 2):
+    if start > end:
+        return {
+            "status": "failed",
+            "success": False,
+            "data": None,
+            "metadata": {"tool_name": "query_city_standard_report", "error": "Invalid time range"},
+            "summary": "时间范围错误：start_time 不能晚于 end_time",
+        }
+    if type(ns_type) is not int or ns_type not in (1, 2):
         return {
             "status": "failed",
             "success": False,
@@ -856,8 +658,6 @@ async def execute_query_city_standard_report(
     effective_pollutants = _normalize_pollutant_codes(pollutant_codes)
 
     payload: Dict[str, Any] = {
-        "skipCount": skip_count,
-        "maxResultCount": max_result_count,
         "TimeType": 8,
         "AreaType": 2,
         "TimePoint": [start, end],
@@ -865,10 +665,11 @@ async def execute_query_city_standard_report(
         "dataSource": data_source,
         "sandType": sand_type,
         "ReviseType": revise_type,
+        "IsCheckValid": is_check_valid,
         "nsType": ns_type,
     }
     if effective_pollutants:
-        payload["PollutantCode"] = effective_pollutants
+        payload["PollutantCode"] = projection(effective_pollutants, False, "city")
 
     # 判断是否需要传StationCode
     # 1. 包含区域别名 → 不传StationCode（返回全部27条）
@@ -896,6 +697,15 @@ async def execute_query_city_standard_report(
     )
 
     try:
+        if type(is_check_valid) is not bool:
+            raise ValueError("is_check_valid 需要布尔值")
+        if type(revise_type) is not int or revise_type not in (0, 1):
+            raise ValueError("revise_type 只支持 0 或 1")
+        if payload["TimePoint"][0] > payload["TimePoint"][1]:
+            raise ValueError("本期开始时间晚于结束时间")
+        contrast = payload.get("ContrastTime") or payload.get("contrastTime")
+        if contrast and contrast[0] > contrast[1]:
+            raise ValueError("对比期开始时间晚于结束时间")
         api_client = get_gd_suncere_api_client()
         # suncere 客户端是同步 requests（timeout=60），放线程池避免阻塞事件循环。
         response = await asyncio.to_thread(
@@ -905,7 +715,7 @@ async def execute_query_city_standard_report(
             method="POST",
             timeout=60,
         )
-        if not response.get("success"):
+        if response.get("success") is not True:
             return {
                 "status": "failed",
                 "success": False,
@@ -919,7 +729,8 @@ async def execute_query_city_standard_report(
                 "summary": f"城市统计报表接口查询失败：{response.get('msg') or '未知错误'}",
             }
 
-        records = _normalize_increase_dash_values(_extract_report_records(response.get("result")))
+        original_records = _extract_report_records(response.get("result"))
+        records = _normalize_increase_dash_values(original_records)
         standard_label = "新国标" if ns_type == 2 else "旧国标"
         metadata = {
             "schema_version": "v2.0",
@@ -934,16 +745,13 @@ async def execute_query_city_standard_report(
             "data_source": data_source,
             "sand_type": sand_type,
             "revise_type": revise_type,
+            "is_check_valid": is_check_valid,
             "total_records": len(records),
             "field_descriptions": get_standard_report_field_descriptions("city"),
             "request_payload": payload,
         }
         if unresolved_cities:
             metadata["unresolved_cities"] = unresolved_cities
-        limit_note = (
-            f"；返回条数达到上限 {max_result_count}，可能还有记录（可用 skip_count 翻页）"
-            if len(records) >= max_result_count else ""
-        )
 
         result: Dict[str, Any] = {
             # 审计 P3：部分城市未匹配编码 → partial 并点名未查询对象；零行是合法 empty。
@@ -959,13 +767,23 @@ async def execute_query_city_standard_report(
             "summary": (
                 f"{standard_label}城市统计报表接口查询完成，"
                 f"{start} 至 {end}，返回 {len(records)} 条记录"
-                + limit_note
                 + _unresolved_cities_note(unresolved_cities)
             ),
         }
 
-        grouped = _records_by_city(records)
-        reporting_records = build_city_reporting_records(records, expanded_cities or PUBLIC_REPORT_CITY_ORDER)
+        name_codes = {name: QueryGDSuncereDataTool.get_city_code(name) for name in ALL_CITIES}
+        expected = city_codes if should_send_station_code else list(name_codes.values())
+        required = [PUBLIC_REPORT_REGION_ALIASES.get(name, name) for name in requested_cities
+                    if name in REGION_ALIASES]
+        checked = check_report(result, records, expected, area="city", name_codes=name_codes,
+                               aggregates=PUBLIC_REPORT_REGION_ORDER, required_groups=required,
+                               fields=effective_pollutants, revise_type=revise_type)
+        grouped = _records_by_city(checked)
+        reporting_records = build_city_reporting_records(checked, expanded_cities or PUBLIC_REPORT_CITY_ORDER)
+        answer_records = _answer_ready_city_records(reporting_records, expanded_cities=expanded_cities,
+                                                    requested_cities=requested_cities)
+        result["data"] = answer_records
+        result.pop("result", None)
         report_file_path = save_report_data_package(
             context=context,
             tool_name="query_city_standard_report",
@@ -980,32 +798,27 @@ async def execute_query_city_standard_report(
                 "data_source": data_source,
                 "sand_type": sand_type,
                 "revise_type": revise_type,
+                "is_check_valid": is_check_valid,
             },
             result=result,
             metadata=metadata,
             primary_view_name="cities",
             primary_name_field="city",
             primary_stats=grouped,
-            extra_views={"reporting": reporting_records, "raw": records, "result": records},
+            extra_views={"reporting": reporting_records, "raw": original_records, "result": records},
             package_kind="city_standard_report_api",
         )
         if report_file_path:
             metadata["report_file_path"] = report_file_path
             metadata["result_externalized"] = True
             metadata["default_view"] = "reporting"
-            answer_records = _answer_ready_city_records(
-                reporting_records,
-                expanded_cities=expanded_cities,
-                requested_cities=requested_cities,
-            )
             metadata["data_records"] = len(answer_records)
             metadata["data_view"] = "reporting"
-            metadata["data_is_complete_for_requested_scope"] = True
             result["report_file_path"] = report_file_path
             result["data"] = answer_records
             result.pop("result", None)
             result["summary"] += (
-                f" | data 已返回请求范围内完整报告口径记录，"
+                f" | data 为请求范围的可用报告记录，"
                 f"完整接口报表已保存为 report_file_path: {report_file_path}"
             )
 
@@ -1037,6 +850,8 @@ async def execute_query_city_standard_yoy_report(
     data_source: int = 1,
     sand_type: int = 1,
     revise_type: int = 0,
+    is_check_valid: bool = False,
+    report_rank_type: int = 0,
     skip_count: int = 0,
     max_result_count: int = 200,
     context: Optional[ExecutionContext] = None,
@@ -1076,11 +891,13 @@ async def execute_query_city_standard_yoy_report(
         _normalize_datetime(contrast_time[0]),
         _normalize_datetime(contrast_time[1], end_of_day=True),
     ]
+    if type(report_rank_type) is not int or report_rank_type not in (0, 1):
+        return {"status": "failed", "success": False, "data": None,
+                "metadata": {"error": "invalid_report_rank_type"},
+                "summary": "report_rank_type 仅支持 0 本期值排名或 1 变化排名，未执行查询"}
     effective_pollutants = _normalize_pollutant_codes(pollutant_codes)
 
     payload: Dict[str, Any] = {
-        "skipCount": skip_count,
-        "maxResultCount": max_result_count,
         "TimeType": 8,
         "AreaType": 2,
         "TimePoint": current_range,
@@ -1089,10 +906,12 @@ async def execute_query_city_standard_yoy_report(
         "dataSource": data_source,
         "sandType": sand_type,
         "ReviseType": revise_type,
+        "IsCheckValid": is_check_valid,
+        "ReportRankType": report_rank_type,
         "nsType": ns_type,
     }
     if effective_pollutants:
-        payload["PollutantCode"] = effective_pollutants
+        payload["PollutantCode"] = projection(effective_pollutants, True, "city")
 
     # 判断是否需要传StationCode
     has_region_alias = any(city in REGION_ALIASES for city in requested_cities)
@@ -1117,6 +936,15 @@ async def execute_query_city_standard_yoy_report(
     )
 
     try:
+        if type(is_check_valid) is not bool:
+            raise ValueError("is_check_valid 需要布尔值")
+        if type(revise_type) is not int or revise_type not in (0, 1):
+            raise ValueError("revise_type 只支持 0 或 1")
+        if payload["TimePoint"][0] > payload["TimePoint"][1]:
+            raise ValueError("本期开始时间晚于结束时间")
+        contrast = payload.get("ContrastTime") or payload.get("contrastTime")
+        if contrast and contrast[0] > contrast[1]:
+            raise ValueError("对比期开始时间晚于结束时间")
         api_client = get_gd_suncere_api_client()
         # suncere 客户端是同步 requests（timeout=60），放线程池避免阻塞事件循环。
         response = await asyncio.to_thread(
@@ -1126,7 +954,7 @@ async def execute_query_city_standard_yoy_report(
             method="POST",
             timeout=60,
         )
-        if not response.get("success"):
+        if response.get("success") is not True:
             return {
                 "status": "failed",
                 "success": False,
@@ -1140,10 +968,14 @@ async def execute_query_city_standard_yoy_report(
                 "summary": f"城市同比统计报表接口查询失败：{response.get('msg') or '未知错误'}",
             }
 
-        records = _normalize_increase_dash_values(_extract_report_records(response.get("result")))
-        pm25_decimal_increase_status = "not_calculated"
+        original_records = _extract_report_records(response.get("result"))
+        records = _normalize_increase_dash_values(original_records)
+        pm25_decimal_increase_status = "platform" if records else "not_calculated"
         pm25_decimal_increase_error = None
-        if records:
+        wants_pm = not effective_pollutants or "pm2_5" in effective_pollutants
+        if records and wants_pm and any(
+            "pm2_5_decimal_compare" not in {k.lower() for k in row} for row in records
+        ):
             try:
                 # 内部会再发两次 suncere 报表查询（同步 requests），放线程池。
                 await asyncio.to_thread(
@@ -1159,13 +991,14 @@ async def execute_query_city_standard_yoy_report(
                     data_source=data_source,
                     sand_type=sand_type,
                     revise_type=revise_type,
+                    is_check_valid=is_check_valid,
                     skip_count=skip_count,
                     max_result_count=max_result_count,
                 )
-                pm25_decimal_increase_status = "calculated"
+                pm25_decimal_increase_status = "supplemented"
             except Exception as exc:
                 pm25_decimal_increase_status = "failed"
-                pm25_decimal_increase_error = str(exc)
+                pm25_decimal_increase_error = sanitize_error_text(exc)
                 logger.warning(
                     "query_city_standard_yoy_pm25_decimal_increase_failed",
                     error=str(exc),
@@ -1186,6 +1019,8 @@ async def execute_query_city_standard_yoy_report(
             "data_source": data_source,
             "sand_type": sand_type,
             "revise_type": revise_type,
+            "is_check_valid": is_check_valid,
+            "report_rank_type": report_rank_type,
             "pollutant_codes": effective_pollutants,
             "total_records": len(records),
             "field_descriptions": get_standard_report_field_descriptions("city", comparative=True),
@@ -1233,8 +1068,19 @@ async def execute_query_city_standard_yoy_report(
             ),
         }
 
-        grouped = _records_by_city(records)
-        reporting_records = build_city_reporting_records(records, expanded_cities or PUBLIC_REPORT_CITY_ORDER)
+        name_codes = {name: QueryGDSuncereDataTool.get_city_code(name) for name in ALL_CITIES}
+        expected = city_codes if should_send_station_code else list(name_codes.values())
+        required = [PUBLIC_REPORT_REGION_ALIASES.get(name, name) for name in requested_cities
+                    if name in REGION_ALIASES]
+        checked = check_report(result, records, expected, area="city", name_codes=name_codes,
+                               aggregates=PUBLIC_REPORT_REGION_ORDER, required_groups=required,
+                               fields=effective_pollutants, revise_type=revise_type, compare=True, rank_type=report_rank_type)
+        grouped = _records_by_city(checked)
+        reporting_records = build_city_reporting_records(checked, expanded_cities or PUBLIC_REPORT_CITY_ORDER)
+        answer_records = _answer_ready_city_records(reporting_records, expanded_cities=expanded_cities,
+                                                    requested_cities=requested_cities)
+        result["data"] = answer_records
+        result.pop("result", None)
         report_file_path = save_report_data_package(
             context=context,
             tool_name="query_city_standard_yoy_report",
@@ -1249,32 +1095,27 @@ async def execute_query_city_standard_yoy_report(
                 "data_source": data_source,
                 "sand_type": sand_type,
                 "revise_type": revise_type,
+                "is_check_valid": is_check_valid,
             },
             result=result,
             metadata=metadata,
             primary_view_name="cities",
             primary_name_field="city",
             primary_stats=grouped,
-            extra_views={"reporting": reporting_records, "raw": records, "result": records},
+            extra_views={"reporting": reporting_records, "raw": original_records, "result": records},
             package_kind="city_standard_yoy_report_api",
         )
         if report_file_path:
             metadata["report_file_path"] = report_file_path
             metadata["result_externalized"] = True
             metadata["default_view"] = "reporting"
-            answer_records = _answer_ready_city_records(
-                reporting_records,
-                expanded_cities=expanded_cities,
-                requested_cities=requested_cities,
-            )
             metadata["data_records"] = len(answer_records)
             metadata["data_view"] = "reporting"
-            metadata["data_is_complete_for_requested_scope"] = True
             result["report_file_path"] = report_file_path
             result["data"] = answer_records
             result.pop("result", None)
             result["summary"] += (
-                f" | data 已返回请求范围内完整报告口径记录，"
+                f" | data 为请求范围的可用报告记录，"
                 f"完整接口报表已保存为 report_file_path: {report_file_path}"
             )
 
@@ -1304,10 +1145,8 @@ class QueryCityStandardReportTool(LLMTool):
             "description": (
                 "【第一优先级】查询广东省城市统计报表接口，直接使用联网接口返回的新/旧国标统计结果，"
                 "不进行本地日报重算。用于综合指数、达标/超标天数、污染物统计浓度、首要污染物、排名等统计报表。"
-                "ns_type=2 表示新国标；ns_type=1 表示旧国标；不传时按查询时段自动选择："
-                "2025-01-01 之前默认旧国标，2025-01-01 及之后默认新国标；"
-                "跨 2025-01-01 时自动拆成旧国标、新国标两次查询并合并返回分段结果。"
-                "注意：2025-01-01 之前接口只有旧标准数据，指定 ns_type=2 查询 2025 年前时段通常无数据返回。"
+                "ns_type=2 表示新国标，ns_type=1 表示旧国标，默认2；不按日期自动切换或拆段，"
+                "查询历史旧标准时段需显式传 ns_type=1。"
                 "工具返回默认使用 reporting 报告口径视图，"
                 "其中 PM2.5 已按信息公开规范取 pM2_5_Decimal 并保留1位小数；"
                 "cities 传入粤东、粤西、粤北、珠三角、非珠三角、粤东西北、全省/广东省等区域别名时，"
@@ -1322,6 +1161,8 @@ class QueryCityStandardReportTool(LLMTool):
             "parameters": {
                 "type": "object",
                 "properties": {
+                    "is_check_valid": {"type": "boolean", "default": False,
+                        "description": "请求平台执行有效性检查。正式评价请按业务要求明确指定，默认沿用接口关闭值。"},
                     "cities": {
                         "type": "array",
                         "items": {"type": "string"},
@@ -1341,20 +1182,15 @@ class QueryCityStandardReportTool(LLMTool):
                     },
                     "ns_type": {
                         "type": "integer",
-                        "description": (
-                            "接口标准类型：2=新国标，1=旧国标；不传时按查询时段自动选择。"
-                            "2025-01-01 之前默认旧国标，2025-01-01 及之后默认新国标；"
-                            "跨 2025-01-01 时工具自动拆成旧国标、新国标两次查询并合并返回分段结果。"
-                            "注意：2025-01-01 之前接口只有旧标准数据，指定 ns_type=2 查询 2025 年前时段通常无数据返回。"
-                        ),
+                        "description": "接口标准类型：2=新国标，1=旧国标；默认2，不按日期自动切换或拆段",
                         "enum": [1, 2],
+                        "default": 2,
                     },
                     "pollutant_codes": {
                         "type": "array",
                         "items": {"type": "string"},
                         "description": "接口字段过滤列表，如 ['so2','compositeIndex']；默认不传/为空，接口返回全部字段。仅当需要主动筛选字段时传入",
                     },
-                    "plan_type": {"type": "integer", "description": "接口 planType，默认0", "default": 0},
                     "data_source": {
                         "type": "integer",
                         "description": "数据源：0原始实况，1审核实况，2原始标况，3审核标况；默认1",
@@ -1367,9 +1203,6 @@ class QueryCityStandardReportTool(LLMTool):
                         "enum": [0, 1],
                         "default": 1,
                     },
-                    "revise_type": {"type": "integer", "description": "接口 ReviseType，默认0", "default": 0},
-                    "skip_count": {"type": "integer", "description": "分页 skipCount，默认0", "default": 0},
-                    "max_result_count": {"type": "integer", "description": "分页 maxResultCount，默认200", "default": 200},
                 },
                 "required": ["start_time", "end_time"],
             },
@@ -1410,12 +1243,13 @@ class QueryCityStandardReportTool(LLMTool):
             cities=kwargs.get("cities"),
             start_time=start_time,
             end_time=end_time,
-            ns_type=kwargs.get("ns_type"),
+            ns_type=2 if kwargs.get("ns_type") is None else int(kwargs.get("ns_type")),
             pollutant_codes=kwargs.get("pollutant_codes"),
             plan_type=int(kwargs.get("plan_type", 0)),
             data_source=int(kwargs.get("data_source", 1)),
             sand_type=int(kwargs.get("sand_type", 1)),
             revise_type=int(kwargs.get("revise_type", 0)),
+            is_check_valid=kwargs.get("is_check_valid", False),
             skip_count=int(kwargs.get("skip_count", 0)),
             max_result_count=int(kwargs.get("max_result_count", 200)),
             context=context,
@@ -1431,14 +1265,14 @@ class QueryCityStandardYoyReportTool(LLMTool):
             "description": (
                 "【第一优先级】查询广东省城市同比/环比统计报表接口，直接调用联网接口"
                 "GetReportForRangeCompareListFilterAsync 返回当前值、对比值、增幅和排名等字段，"
-                "不再本地计算城市新/旧国标同比统计报表。"
+                "接口已返回两期小数时直接核验，缺对比小数列时按城市补查。浓度改善率为变化率取反，优良率用百分点差。"
                 "ns_type=2 表示新国标；ns_type=1 表示旧国标。"
                 "适用于同比、环比、双时段对比、变化率、改善/恶化分析。"
                 "工具返回默认使用 reporting 报告口径视图，"
                 "其中 PM2.5 已按信息公开规范取 pM2_5_Decimal 并保留1位小数；"
                 "按新标准，PM2.5 使用阶段均值进行统计评价，因此 reporting/data 中的 "
-                "PM2.5对比值 使用补算字段 pM2_5_Decimal_Compare，PM2.5同比变化率 "
-                "使用补算字段 pM2_5_Decimal_Increase；"
+                "PM2.5对比值 使用 pM2_5_Decimal_Compare，PM2.5同比变化率 "
+                "使用 pM2_5_Decimal_Increase；"
                 "接口原始 pM2_5_Compare/pM2_5_Increase 基于修约值，仅作为 "
                 "PM2.5接口原始对比值/PM2.5接口原始同比变化率 保留供追溯。"
                 "cities 传入粤东、粤西、粤北、珠三角、非珠三角、粤东西北、全省/广东省等区域别名时，"
@@ -1453,6 +1287,11 @@ class QueryCityStandardYoyReportTool(LLMTool):
             "parameters": {
                 "type": "object",
                 "properties": {
+                    "is_check_valid": {"type": "boolean", "default": False,
+                        "description": "请求平台执行有效性检查。正式评价请按业务要求明确指定，默认沿用接口关闭值。"},
+                    "report_rank_type": {"type": "integer", "enum": [0, 1], "default": 0,
+                        "description": "0按本期值排名，1按变化排名。PM2.5变化排名用修约浓度，区别于小数均值改善率。"},
+
                     "cities": {
                         "type": "array",
                         "items": {"type": "string"},
@@ -1472,14 +1311,6 @@ class QueryCityStandardYoyReportTool(LLMTool):
                         "items": {"type": "string"},
                         "description": "对比时间范围，如 ['2025-05-08 00:00:00','2025-05-14 00:00:00']",
                     },
-                    "query_period": {
-                        "type": "object",
-                        "description": "兼容旧对比工具的当前时段对象，包含 start_date/end_date",
-                    },
-                    "comparison_period": {
-                        "type": "object",
-                        "description": "兼容旧对比工具的对比时段对象，包含 start_date/end_date",
-                    },
                     "ns_type": {
                         "type": "integer",
                         "description": "接口标准类型：2=新国标，1=旧国标",
@@ -1490,7 +1321,6 @@ class QueryCityStandardYoyReportTool(LLMTool):
                         "items": {"type": "string"},
                         "description": "接口字段过滤列表，如 ['so2']；不传则返回接口默认字段",
                     },
-                    "plan_type": {"type": "integer", "description": "接口 planType，默认0", "default": 0},
                     "data_source": {
                         "type": "integer",
                         "description": "数据源：0原始实况，1审核实况，2原始标况，3审核标况；默认1",
@@ -1503,9 +1333,6 @@ class QueryCityStandardYoyReportTool(LLMTool):
                         "enum": [0, 1],
                         "default": 1,
                     },
-                    "revise_type": {"type": "integer", "description": "接口 ReviseType，默认0", "default": 0},
-                    "skip_count": {"type": "integer", "description": "分页 skipCount，默认0", "default": 0},
-                    "max_result_count": {"type": "integer", "description": "分页 maxResultCount，默认200", "default": 200},
                 },
                 "required": [],
             },
@@ -1572,6 +1399,8 @@ class QueryCityStandardYoyReportTool(LLMTool):
             data_source=int(kwargs.get("data_source", 1)),
             sand_type=int(kwargs.get("sand_type", 1)),
             revise_type=int(kwargs.get("revise_type", 0)),
+            is_check_valid=kwargs.get("is_check_valid", False),
+            report_rank_type=kwargs.get("report_rank_type", 0),
             skip_count=int(kwargs.get("skip_count", 0)),
             max_result_count=int(kwargs.get("max_result_count", 200)),
             context=context,

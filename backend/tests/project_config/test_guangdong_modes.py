@@ -498,3 +498,124 @@ def test_ops_mode_exposes_case_library_for_feedback_resume():
     """
     tools = get_tools_by_mode("ops")
     assert "agent_case_library" in tools
+
+
+def _assert_workflow_access(mode, required, forbidden):
+    from app.agent.workflow.mode_workflows import get_mode_workflow
+
+    tools = set(get_tools_by_mode(mode))
+    allowed = set(get_mode_workflow(mode).phases[0].allowed_tools)
+    assert set(required) <= {s["name"] for s in get_tool_schemas(mode=mode)}
+    effective = tools & allowed
+    for layer, names in (("get_tools_by_mode", tools), ("phases[0].allowed_tools", allowed)):
+        missing = set(required) - names
+        assert not missing, f"{mode}: {layer} is missing required {sorted(missing)}; has {sorted(names)}"
+    leaked = set(forbidden) & effective
+    assert not leaked, f"{mode}: forbidden {sorted(leaked)} are in effective intersection {sorted(effective)}"
+
+def test_monitoring_query_access_across_modes_and_plugin_switches():
+    from app.agent.plugins.runtime import resolve_host_plugins
+
+    city = {
+        "query_city_standard_report", "query_city_standard_yoy_report",
+        "query_gd_suncere_city_hour", "query_gd_suncere_city_day",
+        "query_gd_suncere_district_day", "query_gd_suncere_district_report",
+        "query_gd_suncere_regional_comparison", "query_national_province_air_quality",
+        "query_xcai_city_history",
+    }
+    station = {
+        "query_station_standard_report", "query_station_standard_yoy_report",
+        "query_gd_suncere_station_hour_new", "query_gd_suncere_station_day_new",
+    }
+    core = city | station | {"analyze_city_pollutant_rankings"}
+    extras = {"get_5min_data"}
+    components = {"get_vocs_data", "get_vocs_species", "get_vocs_ofp", "get_ofp_top10",
+                  "get_pm25_ionic", "get_pm25_carbon", "get_pm25_crustal", "get_pm25_recovery", "get_pm25_trace"}
+    required = core | extras | components
+    assert required <= set(get_tools_by_mode("query"))
+    assert required <= {s["name"] for s in get_tool_schemas(mode="query")}
+    _assert_workflow_access("query_monitoring", city | station | extras, components)
+    _assert_workflow_access("query_monitoring_city", city, station | extras)
+    _assert_workflow_access("query_monitoring_station", station | extras, city)
+    _assert_workflow_access("query_component", components, core)
+
+    def visible(entry, overrides=None):
+        result = resolve_host_plugins("assistant", overrides, project_id="guangdong", entry_id=entry)
+        assert not result.over_budget
+        return set(result.enabled.resident_tools) | set(result.enabled.deferred_tools)
+
+    assert core <= visible(None)
+    active_tools = visible("monitoring")
+    assert required <= active_tools
+    schemas = get_tool_schemas(mode="assistant", allowed_tool_names=sorted(active_tools))
+    assert required <= {s["name"] for s in schemas}
+    for pack, removed in (("air_monitoring", core), ("guangdong_monitoring_extras", extras),
+                          ("guangdong_component_data", components)):
+        active = visible("monitoring", {pack: False})
+        assert not removed & active
+        assert required - removed <= active
+
+
+def test_publish_rank_extensions_are_wired_in_modes_and_extras_pack():
+    from app.agent.plugins.runtime import resolve_host_plugins
+
+    new_tools = {
+        "query_gd_suncere_district_hour", "query_gd_suncere_city_publish",
+        "query_gd_suncere_city_rank", "query_gd_suncere_data_center_publish",
+    }
+    assert new_tools <= set(get_tools_by_mode("query"))
+    assert new_tools <= set(get_tools_by_mode("gd_query"))
+    assert new_tools <= {schema["name"] for schema in get_tool_schemas(mode="query")}
+    _assert_workflow_access("query_monitoring", new_tools, set())
+    _assert_workflow_access("query_monitoring_city", new_tools, {"query_gd_suncere_station_hour_new"})
+
+    monitoring = resolve_host_plugins("assistant", None, project_id="guangdong", entry_id="monitoring")
+    assert not monitoring.over_budget
+    visible = set(monitoring.enabled.resident_tools) | set(monitoring.enabled.deferred_tools)
+    assert new_tools <= visible
+    disabled = resolve_host_plugins(
+        "assistant", {"guangdong_monitoring_extras": False}, project_id="guangdong", entry_id="monitoring")
+    assert not new_tools & (set(disabled.enabled.resident_tools) | set(disabled.enabled.deferred_tools))
+    combined = resolve_host_plugins("assistant", {}, project_id="guangdong")
+    combined_visible = set(combined.enabled.resident_tools) | set(combined.enabled.deferred_tools)
+    assert not new_tools & combined_visible
+
+
+def test_station_statistics_tools_are_wired_in_ops_query_and_assistant_extras():
+    from app.agent.plugins.runtime import resolve_host_plugins
+
+    new_tools = {
+        "query_station_data_statistics",
+        "query_station_ranking_statistics",
+        "query_station_alarm_logs",
+    }
+    assert new_tools <= set(get_tools_by_mode("query"))
+    assert new_tools <= set(get_tools_by_mode("gd_query"))
+    assert new_tools <= {schema["name"] for schema in get_tool_schemas(mode="query")}
+    assert new_tools <= {schema["name"] for schema in get_tool_schemas(mode="gd_query")}
+    for workflow_mode in ("query_monitoring", "query_monitoring_station", "query_monitoring_city"):
+        _assert_workflow_access(workflow_mode, new_tools, set())
+    assert new_tools <= set(get_tools_by_mode("expert"))
+
+    monitoring = resolve_host_plugins("assistant", None, project_id="guangdong", entry_id="monitoring")
+    assert not monitoring.over_budget
+    visible = set(monitoring.enabled.resident_tools) | set(monitoring.enabled.deferred_tools)
+    assert new_tools <= visible
+    assistant_schemas = get_tool_schemas(mode="assistant", allowed_tool_names=sorted(visible))
+    assert new_tools <= {schema["name"] for schema in assistant_schemas}
+    from app.agent.plugins.loader import load_plugin_catalog
+    plugin = load_plugin_catalog("guangdong").get("guangdong_monitoring_extras")
+    assert plugin is not None
+    assert new_tools <= set(plugin.manifest.tools.deferred)
+    disabled = resolve_host_plugins(
+        "assistant", {"guangdong_monitoring_extras": False}, project_id="guangdong", entry_id="monitoring")
+    assert not new_tools & (set(disabled.enabled.resident_tools) | set(disabled.enabled.deferred_tools))
+    combined = resolve_host_plugins("assistant", {}, project_id="guangdong")
+    combined_visible = set(combined.enabled.resident_tools) | set(combined.enabled.deferred_tools)
+    assert not new_tools & combined_visible
+    combined_optional = resolve_host_plugins(
+        "assistant", {"guangdong_monitoring_extras": True}, project_id="guangdong")
+    optional_visible = (
+        set(combined_optional.enabled.resident_tools) | set(combined_optional.enabled.deferred_tools)
+    )
+    assert new_tools <= optional_visible

@@ -8,6 +8,14 @@
 - 城市/站点名称自动映射到编码
 - LLM 驱动的结构化参数查询
 """
+from .time_grid import check_grid
+from .observations import normalize, require_rows, select_hour_type
+from .publication import (
+    audit_publication,
+    AREA_LABELS, DAY_FIELDS, GRANULARITY_LABELS, LONG_TERM_FIELDS, SHORT_FIELDS,
+    normalize_order, normalize_period_time, normalize_publication_rows,
+    normalize_publish_window, normalize_rank_column_key, resolve_area_code,
+)
 from typing import Dict, Any, List, Optional, Tuple
 from datetime import datetime, timedelta
 import asyncio
@@ -15,9 +23,12 @@ import structlog
 import json
 from pathlib import Path
 
-from app.services.gd_suncere_api_client import get_gd_suncere_api_client
+from app.services.gd_suncere_api_client import (
+    get_gd_suncere_api_client, observation_endpoint, validate_daily_scope,
+)
 from app.agent.context.execution_context import ExecutionContext
 from app.utils.data_standardizer import get_data_standardizer
+from app.tools.guangdong.report_quality import check_report
 from app.tools.guangdong.query_result_status import close_candidates, sanitize_error_text
 
 
@@ -34,6 +45,18 @@ def _data_type_label(data_type: Optional[int]) -> str:
     if data_type is None:
         return "自动判定"
     return DATA_TYPE_LABELS.get(data_type, f"data_type={data_type}")
+
+
+def _day_source_label(data_type, response):
+    """分段只描述已发送的口径。实际返回的 DataType 另在适配层核验。"""
+    segments = response.get("completed_segments") or []
+    if data_type is not None or not segments:
+        return _data_type_label(data_type)
+    ranges = "、".join(
+        f"{part['start']}至{part['end']}请求{_data_type_label(part['data_type'])}"
+        for part in segments
+    )
+    return "自动判定，" + ranges
 
 
 def _data_source_fallback_note(data_source_fallback: bool) -> str:
@@ -54,6 +77,51 @@ def _limit_hint(total_count: int, max_result_count: Optional[int] = None, api_to
     if max_result_count and total_count >= max_result_count:
         return f"返回条数达到上限 {max_result_count}，可能还有记录"
     return ""
+
+
+INTERNAL_PAGE_SIZE = 500
+MAX_INTERNAL_FETCH_ROWS = 20000
+
+
+def _fetch_all_paged_records(fetch_page, *, label: str, allow_list_fallback: bool = False):
+    """Agent 侧不暴露分页：内部固定页长取全量并核对分页一致性。"""
+    records: List[dict] = []
+    expected_total = None
+    skip = 0
+    while True:
+        response = fetch_page(skip, INTERNAL_PAGE_SIZE)
+        if not isinstance(response, dict) or response.get("success") is not True:
+            message = response.get("msg") if isinstance(response, dict) else None
+            raise Exception(f"API 查询失败: {message or 'Unknown error'}")
+        payload = response.get("result")
+        if isinstance(payload, list) and allow_list_fallback:
+            rows = require_rows(payload)
+            return rows, len(rows)
+        if not isinstance(payload, dict):
+            raise Exception(
+                f"API 响应结构无法解释（result 为 {type(payload).__name__}），"
+                "本次无法确认是否有匹配记录"
+            )
+        total = payload.get("totalCount")
+        items = require_rows(payload.get("items"))
+        if (type(total) is not int or total < 0 or len(items) > INTERNAL_PAGE_SIZE
+                or skip + len(items) > total):
+            raise ValueError(f"{label}分页条数与总数不一致，无法确认覆盖范围")
+        if expected_total is None:
+            expected_total = total
+            if total > MAX_INTERNAL_FETCH_ROWS:
+                raise ValueError(
+                    f"查询结果共 {total} 条，超过单次完整取数上限 {MAX_INTERNAL_FETCH_ROWS} 条，"
+                    "请缩小对象或时段范围"
+                )
+        elif total != expected_total:
+            raise ValueError(f"{label}分页 totalCount 前后不一致，无法确认覆盖范围")
+        if not items and skip < total:
+            raise ValueError(f"{label}分页提前为空，无法确认覆盖范围")
+        records.extend(items)
+        if skip + len(items) >= total:
+            return records, total
+        skip += len(items)
 
 
 def _unresolved_note(names: List[str], label: str) -> str:
@@ -529,6 +597,7 @@ class GeoMappingResolver:
     def resolve_station_codes_with_unmatched(cls, station_names: List[str]) -> Tuple[List[str], List[str]]:
         """站点名→站点编码；返回 (编码列表, 未匹配的原始输入名列表)。"""
         full_station_map = cls._get_full_station_code_map()
+        known_codes = set(full_station_map.values())
 
         station_codes: List[str] = []
         unmatched: List[str] = []
@@ -542,14 +611,14 @@ class GeoMappingResolver:
                 station_codes.append(full_station_map[station_name])
                 continue
 
-            fuzzy_code = None
-            for mapped_name, code in full_station_map.items():
-                if station_name in mapped_name or mapped_name in station_name:
-                    fuzzy_code = code
-                    break
+            if station_name in known_codes:
+                station_codes.append(station_name)
+                continue
 
-            if fuzzy_code:
-                station_codes.append(fuzzy_code)
+            candidates = {code for name, code in full_station_map.items()
+                          if name and (station_name in name or name in station_name)}
+            if len(candidates) == 1:
+                station_codes.append(next(iter(candidates)))
                 continue
 
             unmatched.append(station_name)
@@ -1041,7 +1110,8 @@ class QueryGDSuncereDataTool:
         cal_area_type: int = 0,
         skip_count: int = 0,
         max_result_count: int = 1000,
-        enable_sand_deduction: Optional[bool] = None
+        enable_sand_deduction: Optional[bool] = None,
+        response_format: str = "display",
     ) -> Dict[str, Any]:
         """
         查询城市日报数据
@@ -1051,7 +1121,7 @@ class QueryGDSuncereDataTool:
             start_date: 开始日期 (YYYY-MM-DD)
             end_date: 结束日期 (YYYY-MM-DD)
             context: 执行上下文
-            data_type: 数据类型（0原始实况，1审核实况，2原始标况，3审核标况）；None时底层自动近三天原始、三天外审核
+            data_type: 数据类型（0原始实况，1审核实况，2原始标况，3审核标况）；None时底层自动今天及此前3个自然日原始、更早审核
             sand_type: 接口扣沙类型（0不扣沙，1扣沙；默认1扣沙）
             ns_type: 标准类型（2新国标，1旧国标）；默认2
             cal_area_type: 统计类型（0总站，2省站，3国控，4国控+省控，5国控+省控(除区域)）；默认0
@@ -1106,19 +1176,21 @@ class QueryGDSuncereDataTool:
 
             # 调用 API 查询城市日报数据
             response = api_client.query_city_day_data(
+                response_format=response_format,
                 city_codes=city_codes,
                 start_date=start_date,
                 end_date=end_date,
                 data_type=data_type,
+                ns_type=ns_type, cal_area_type=cal_area_type,
                 sand_type=sand_type
             )
 
-            if not response.get("success"):
+            if response.get("success") is not True:
                 error_msg = response.get("msg", "Unknown error")
                 raise Exception(f"API 查询失败: {error_msg}")
 
             # 提取结果
-            raw_records = response.get("result", [])
+            raw_records = require_rows(response.get("result"))
 
             if not raw_records:
                 logger.warning(
@@ -1128,7 +1200,7 @@ class QueryGDSuncereDataTool:
                 )
                 base_summary = (
                     f"已查询 {', '.join(cities)} 在 {start_date} 至 {end_date} 的日报数据"
-                    f"（{_data_type_label(data_type)}口径），匹配 0 条"
+                    f"（{_day_source_label(data_type, response)}口径），匹配 0 条"
                 )
                 if unmatched_cities:
                     return {
@@ -1140,6 +1212,7 @@ class QueryGDSuncereDataTool:
                             "cities": cities,
                             "unresolved_cities": unmatched_cities,
                             "date_range": f"{start_date} to {end_date}",
+                            "response_format": response_format,
                             "row_count": 0,
                         },
                         "summary": base_summary + _unresolved_note(unmatched_cities, "城市"),
@@ -1154,9 +1227,10 @@ class QueryGDSuncereDataTool:
                         "date_range": f"{start_date} to {end_date}",
                         "data_type": data_type,
                         "data_type_note": (
-                            "未指定，由数据源按结束时间自动判定（近3天原始实况，其余审核实况）"
+                            "按日分段，今天及此前3个自然日用原始实况，更早用审核实况"
                             if data_type is None else None
                         ),
+                        "response_format": response_format,
                         "row_count": 0,
                         "message": "查询成功但无数据返回"
                     },
@@ -1170,7 +1244,12 @@ class QueryGDSuncereDataTool:
 
             # 数据标准化
             standardizer = get_data_standardizer()
-            standardized_records = standardizer.standardize(raw_records)
+            standardized_records, quality, quality_note = normalize(
+                raw_records, standardizer, "city", expected=city_codes,
+                window=(start_date, end_date), hourly=False, response_format=response_format,
+                data_type=data_type, ns_type=ns_type, segments=response.get("completed_segments", ()),
+                gaps=response.get("failed_segments", ()),
+            )
 
             logger.info(
                 "gd_suncere_data_standardized",
@@ -1178,49 +1257,12 @@ class QueryGDSuncereDataTool:
                 standardized_count=len(standardized_records)
             )
 
-            # 对日数据浓度值应用修约规则（按原始监测数据规则：保留整数位）
-            def safe_float(value, default=0.0):
-                """安全转换为浮点数"""
-                if value is None or value == '' or value == '-':
-                    return default
-                try:
-                    return float(value)
-                except (TypeError, ValueError):
-                    return default
-
-            for record in standardized_records:
-                measurements = record.get("measurements", {})
-
-                # 提取原始浓度值
-                pm25_raw = safe_float(measurements.get("PM2_5") or measurements.get("pm2_5") or
-                                    record.get("pm2_5") or record.get("PM2_5"))
-                pm10_raw = safe_float(measurements.get("PM10") or measurements.get("pm10") or
-                                    record.get("pm10") or record.get("PM10"))
-
-                so2_raw = safe_float(measurements.get("SO2") or measurements.get("so2") or
-                                   record.get("so2") or record.get("SO2"))
-                no2_raw = safe_float(measurements.get("NO2") or measurements.get("no2") or
-                                   record.get("no2") or record.get("NO2"))
-                co_raw = safe_float(measurements.get("CO") or measurements.get("co") or
-                                  record.get("co") or record.get("CO"))
-                o3_8h_raw = safe_float(measurements.get("O3_8h") or measurements.get("o3_8h") or
-                                    record.get("o3_8h") or record.get("O3_8h"))
-
-                # 应用修约规则并更新 measurements
-                # 0位小数转为整数类型，避免显示 .0
-                measurements['PM2_5'] = int(apply_rounding(pm25_raw, 'PM2_5', 'raw_data'))
-                measurements['PM10'] = int(apply_rounding(pm10_raw, 'PM10', 'raw_data'))
-
-                measurements['SO2'] = int(apply_rounding(so2_raw, 'SO2', 'raw_data'))
-                measurements['NO2'] = int(apply_rounding(no2_raw, 'NO2', 'raw_data'))
-                measurements['CO'] = apply_rounding(co_raw, 'CO', 'raw_data')  # CO保留1位小数
-                measurements['O3_8h'] = int(apply_rounding(o3_8h_raw, 'O3_8h', 'raw_data'))
-
             # 保存到上下文
             data_id = context.data_manager.save_data(
                 data=standardized_records,
                 schema="air_quality_unified",
                 metadata={
+                    "quality": quality, "response_format": response_format,
                     "source": "gd_suncere_api",
                     "query_type": "city_day",
                     "cities": cities,
@@ -1247,6 +1289,8 @@ class QueryGDSuncereDataTool:
             is_externalized = total_count > 24
 
             success_metadata = {
+                "quality": quality,
+                "response_format": response_format,
                 "tool_name": "query_gd_suncere_city_day",
                 "total_records": total_count,
                 "returned_records": sample_count,
@@ -1256,7 +1300,7 @@ class QueryGDSuncereDataTool:
                 "date_range": f"{start_date} to {end_date}",
                 "data_type": data_type,
                 "data_type_note": (
-                    "未指定，由数据源按结束时间自动判定（近3天原始实况，其余审核实况）"
+                    "按日分段，今天及此前3个自然日用原始实况，更早用审核实况"
                     if data_type is None else None
                 ),
                 "ns_type": ns_type,
@@ -1273,18 +1317,18 @@ class QueryGDSuncereDataTool:
             queried_cities = [city for city in cities if city.strip() not in unmatched_cities]
             summary_text = (
                 f"成功获取 {', '.join(queried_cities)} 在 {start_date} 至 {end_date} 的日报数据"
-                f"（{_data_type_label(data_type)}口径）共 {total_count} 条，已保存为 {data_id}。"
+                f"（{_day_source_label(data_type, response)}口径）共 {total_count} 条，已保存为 {data_id}。"
                 + ("（完整数据已外部化存储，当前仅返回前24条样本）" if is_externalized else "")
                 + _unresolved_note(unmatched_cities, "城市")
             )
 
             return {
-                "status": "partial" if unmatched_cities else "success",
+                "status": "partial" if unmatched_cities or quality["query_partial"] else "success",
                 "success": True,
                 "data": standardized_records[:sample_count],  # 返回前24条供预览
                 "data_id": data_id,
                 "metadata": success_metadata,
-                "summary": summary_text
+                "summary": summary_text + quality_note
             }
 
         except Exception as e:
@@ -1312,13 +1356,12 @@ class QueryGDSuncereDataTool:
         sand_type: Optional[int] = 1,
         ns_type: int = 2,
         cal_area_type: int = 0,
-        skip_count: int = 0,
-        max_result_count: int = 20,
+        response_format: str = "display",
     ) -> Dict[str, Any]:
         """
         查询区县日数据。
 
-        使用 DATDistrictDay/GetDATDistrictDayDisplayPagedListAsync，codes 参数传9位区县编码。
+        使用 DATDistrictDay 分页接口内部翻页取全量，codes 参数传9位区县编码。
         支持：
         - districts: 区县名称或9位区县编码
         - district_codes: 9位区县编码
@@ -1335,8 +1378,6 @@ class QueryGDSuncereDataTool:
             sand_type=sand_type,
             ns_type=ns_type,
             cal_area_type=cal_area_type,
-            skip_count=skip_count,
-            max_result_count=max_result_count,
         )
 
         try:
@@ -1394,46 +1435,31 @@ class QueryGDSuncereDataTool:
                 }
 
             api_client = get_gd_suncere_api_client()
-            endpoint = "/api/airprovinceproduct/airdata/DATDistrictDay/GetDATDistrictDayDisplayPagedListAsync"
+            validate_daily_scope("DistrictDay", sand_type, cal_area_type)
+            check_grid([], [], start_time, end_time, False)
+            endpoint = observation_endpoint("DistrictDay", response_format, data_type, ns_type)
             params = {
                 "codes": resolved_codes,
                 "timePoint": [start_time, end_time],
                 "calAreaType": cal_area_type,
                 "dataType": data_type,
                 "nsType": ns_type,
-                "skipCount": skip_count,
-                "maxResultCount": max_result_count,
             }
             if sand_type is not None:
                 params["sandType"] = sand_type
 
-            response = api_client._make_request(
-                endpoint,
-                api_client._to_indexed_query_params(params),
-                method="GET",
-                timeout=60,
-            )
-
-            if not response.get("success"):
-                error_msg = response.get("msg", "Unknown error")
-                raise Exception(f"API 查询失败: {error_msg}")
-
-            result_payload = response.get("result", [])
-            api_total_count = None
-            if isinstance(result_payload, dict):
-                api_total_count = result_payload.get("totalCount")
-                raw_records = result_payload.get("items", [])
-            elif isinstance(result_payload, list):
-                raw_records = result_payload
-                api_total_count = len(raw_records)
-            elif result_payload is None:
-                raw_records = []
-            else:
-                # 无法解释的响应不是零行
-                raise Exception(
-                    f"API 响应结构无法解释（result 为 {type(result_payload).__name__}），"
-                    "本次无法确认是否有匹配记录"
+            def fetch_page(page_skip: int, page_size: int):
+                page_params = {**params, "skipCount": page_skip, "maxResultCount": page_size}
+                return api_client._make_request(
+                    endpoint,
+                    api_client._to_indexed_query_params(page_params),
+                    method="GET",
+                    timeout=60,
                 )
+
+            raw_records, api_total_count = _fetch_all_paged_records(
+                fetch_page, label="区县", allow_list_fallback=(response_format == "display")
+            )
             district_names = [
                 cls.geo_resolver.get_district_name(code) for code in resolved_codes
             ]
@@ -1457,6 +1483,7 @@ class QueryGDSuncereDataTool:
                             "time_range": f"{start_time} to {end_time}",
                             "request_params": params,
                             "api_total_count": api_total_count,
+                            "response_format": response_format,
                             "row_count": 0,
                         },
                         "summary": base_summary + _unresolved_note(unmatched, "区县/城市"),
@@ -1473,6 +1500,7 @@ class QueryGDSuncereDataTool:
                         "time_range": f"{start_time} to {end_time}",
                         "request_params": params,
                         "api_total_count": api_total_count,
+                        "response_format": response_format,
                         "row_count": 0,
                         "message": "查询成功但无数据返回",
                     },
@@ -1480,12 +1508,17 @@ class QueryGDSuncereDataTool:
                 }
 
             standardizer = get_data_standardizer()
-            standardized_records = standardizer.standardize(raw_records)
+            standardized_records, quality, quality_note = normalize(
+                raw_records, standardizer, "district", expected=resolved_codes,
+                window=(start_time, end_time), hourly=False, response_format=response_format,
+                data_type=data_type, ns_type=ns_type,
+            )
 
             data_id = context.data_manager.save_data(
                 data=standardized_records,
                 schema="air_quality_unified",
                 metadata={
+                    "quality": quality, "response_format": response_format,
                     "source": "gd_suncere_api",
                     "query_type": "district_day",
                     "districts": districts or [],
@@ -1510,9 +1543,10 @@ class QueryGDSuncereDataTool:
             total_count = len(standardized_records)
             sample_count = min(24, total_count)
             is_externalized = total_count > 24
-            limit_hint = _limit_hint(total_count, max_result_count, api_total_count)
 
             success_metadata = {
+                "quality": quality,
+                "response_format": response_format,
                 "tool_name": "query_gd_suncere_district_day",
                 "total_records": total_count,
                 "returned_records": sample_count,
@@ -1524,7 +1558,6 @@ class QueryGDSuncereDataTool:
                 "district_names": district_names,
                 "time_range": f"{start_time} to {end_time}",
                 "api_total_count": api_total_count,
-                "max_result_count": max_result_count,
                 "data_type": data_type,
                 "sand_type": sand_type,
                 "ns_type": ns_type,
@@ -1543,18 +1576,17 @@ class QueryGDSuncereDataTool:
                 f"成功获取区县 {', '.join(district_names)} 在 {start_time} 至 {end_time} 的日报数据"
                 f"（{_data_type_label(data_type)}口径）共 {total_count} 条"
                 + (f"，已保存为 {data_id}" if data_id else "")
-                + (f"。{limit_hint}" if limit_hint else "")
                 + ("。（完整数据已外部化存储，当前仅返回前24条样本）" if is_externalized else "")
                 + _unresolved_note(unmatched, "区县/城市")
             )
 
             return {
-                "status": "partial" if unmatched else "success",
+                "status": "partial" if unmatched or quality["query_partial"] else "success",
                 "success": True,
                 "data": standardized_records[:sample_count],
                 "data_id": data_id,
                 "metadata": success_metadata,
-                "summary": summary_text,
+                "summary": summary_text + quality_note,
             }
 
         except Exception as e:
@@ -1574,6 +1606,814 @@ class QueryGDSuncereDataTool:
             )
 
     @classmethod
+    def query_district_hour_data(
+        cls,
+        start_time: str,
+        end_time: str,
+        context: ExecutionContext,
+        districts: Optional[List[str]] = None,
+        cities: Optional[List[str]] = None,
+        district_codes: Optional[List[str]] = None,
+        data_type: Optional[int] = None,
+        ns_type: int = 2,
+        cal_area_type: int = 0,
+        response_format: str = "display",
+    ) -> Dict[str, Any]:
+        """查询区县小时数据（DATDistrictHour Paged 入口，内部翻页取全量）。"""
+        logger.info(
+            "query_gd_suncere_district_hour_start",
+            districts=districts,
+            cities=cities,
+            district_codes=district_codes,
+            start_time=start_time,
+            end_time=end_time,
+            data_type=data_type,
+            ns_type=ns_type,
+            cal_area_type=cal_area_type,
+        )
+
+        try:
+            resolved_codes: List[str] = []
+            seen = set()
+            unmatched_districts: List[str] = []
+            unmatched_cities: List[str] = []
+
+            def add_codes(codes: List[str]) -> None:
+                for code in codes:
+                    code = str(code).strip()
+                    if code and code not in seen:
+                        resolved_codes.append(code)
+                        seen.add(code)
+
+            codes_from_districts, un_d1 = cls.geo_resolver.resolve_district_codes_with_unmatched(districts or [])
+            add_codes(codes_from_districts)
+            unmatched_districts.extend(un_d1)
+            codes_from_codes_param, un_d2 = cls.geo_resolver.resolve_district_codes_with_unmatched(district_codes or [])
+            add_codes(codes_from_codes_param)
+            unmatched_districts.extend(un_d2)
+            codes_from_cities, un_c = cls.geo_resolver.resolve_district_codes_by_city_with_unmatched(cities or [])
+            add_codes(codes_from_cities)
+            unmatched_cities.extend(un_c)
+
+            if not resolved_codes:
+                candidates: Dict[str, List[str]] = {}
+                for name in unmatched_districts:
+                    candidates[name] = cls.geo_resolver.get_close_candidates(
+                        name, cls.geo_resolver._district_code_map_from_geo.keys()
+                    )
+                for name in unmatched_cities:
+                    candidates[name] = cls.geo_resolver.get_close_candidates(
+                        name, cls.geo_resolver.CITY_CODE_MAP.keys()
+                    )
+                return {
+                    "status": "failed",
+                    "success": False,
+                    "data": None,
+                    "metadata": {
+                        "tool_name": "query_gd_suncere_district_hour",
+                        "districts": districts or [],
+                        "cities": cities or [],
+                        "district_codes": district_codes or [],
+                        "unresolved_districts": unmatched_districts,
+                        "unresolved_cities": unmatched_cities,
+                        "name_candidates": candidates,
+                        "time_range": f"{start_time} to {end_time}",
+                        "error": "未找到有效区县编码，查询未执行",
+                    },
+                    "summary": (
+                        f"区县/城市 {_candidate_text(candidates)} 未匹配到区县编码，查询未执行"
+                        f"（请求时段 {start_time} 至 {end_time}）"
+                    ),
+                }
+
+            validate_daily_scope("DistrictHour", None, cal_area_type)
+            check_grid([], [], start_time, end_time, True)
+            data_type = select_hour_type(start_time, end_time, data_type, response_format)
+            observation_endpoint("DistrictHour", response_format, data_type, ns_type)
+
+            api_client = get_gd_suncere_api_client()
+
+            def fetch_page(page_skip: int, page_size: int):
+                return api_client.query_district_hour_data(
+                    district_codes=resolved_codes,
+                    start_time=start_time,
+                    end_time=end_time,
+                    data_type=data_type,
+                    ns_type=ns_type,
+                    cal_area_type=cal_area_type,
+                    skip_count=page_skip,
+                    max_result_count=page_size,
+                    response_format=response_format,
+                )
+
+            raw_records, api_total_count = _fetch_all_paged_records(
+                fetch_page, label="区县小时", allow_list_fallback=(response_format == "display")
+            )
+            district_names = [
+                cls.geo_resolver.get_district_name(code) for code in resolved_codes
+            ]
+            unmatched = unmatched_districts + unmatched_cities
+            if not raw_records:
+                base_summary = (
+                    f"已查询区县 {', '.join(district_names)} 在 {start_time} 至 {end_time} 的小时数据，匹配 0 条"
+                )
+                metadata = {
+                    "tool_name": "query_gd_suncere_district_hour",
+                    "districts": districts or [],
+                    "cities": cities or [],
+                    "district_codes": resolved_codes,
+                    "time_range": f"{start_time} to {end_time}",
+                    "api_total_count": api_total_count,
+                    "response_format": response_format,
+                    "data_type": data_type,
+                    "ns_type": ns_type,
+                    "cal_area_type": cal_area_type,
+                    "row_count": 0,
+                }
+                if unmatched:
+                    metadata["unresolved_districts"] = unmatched_districts
+                    metadata["unresolved_cities"] = unmatched_cities
+                    return {
+                        "status": "partial", "success": True, "data": [], "metadata": metadata,
+                        "summary": base_summary + _unresolved_note(unmatched, "区县/城市"),
+                    }
+                metadata["message"] = "查询成功但无数据返回"
+                return {
+                    "status": "empty", "success": True, "data": [], "metadata": metadata,
+                    "summary": base_summary,
+                }
+
+            standardizer = get_data_standardizer()
+            standardized_records, quality, quality_note = normalize(
+                raw_records, standardizer, "district", expected=resolved_codes,
+                window=(start_time, end_time), hourly=True,
+                response_format=response_format, data_type=data_type, ns_type=ns_type,
+            )
+
+            data_id = context.data_manager.save_data(
+                data=standardized_records,
+                schema="air_quality_unified",
+                metadata={
+                    "quality": quality, "response_format": response_format,
+                    "source": "gd_suncere_api",
+                    "query_type": "district_hour",
+                    "districts": districts or [],
+                    "cities": cities or [],
+                    "district_codes": resolved_codes,
+                    "district_names": district_names,
+                    "time_range": f"{start_time} to {end_time}",
+                    "api_total_count": api_total_count,
+                    "data_type": data_type,
+                    "ns_type": ns_type,
+                    "cal_area_type": cal_area_type,
+                    "standard": "HJ 633-2026" if ns_type == 2 else "HJ 633-2013",
+                    "schema_version": "v2.0",
+                    "field_mapping_applied": True,
+                    "field_mapping_info": standardizer.get_field_mapping_info() if standardizer else {},
+                },
+            )
+
+            total_count = len(standardized_records)
+            sample_count = min(24, total_count)
+            is_externalized = total_count > 24
+            success_metadata = {
+                "quality": quality,
+                "response_format": response_format,
+                "tool_name": "query_gd_suncere_district_hour",
+                "total_records": total_count,
+                "returned_records": sample_count,
+                "externalized": is_externalized,
+                "externalization_note": (
+                    "完整数据已外部化存储，当前仅返回前24条样本。完整数据可通过 data_id 访问。"
+                    if is_externalized else "数据量小，未触发外部化。"
+                ),
+                "districts": districts or [],
+                "cities": cities or [],
+                "district_codes": resolved_codes,
+                "district_names": district_names,
+                "time_range": f"{start_time} to {end_time}",
+                "api_total_count": api_total_count,
+                "data_type": data_type,
+                "ns_type": ns_type,
+                "cal_area_type": cal_area_type,
+                "source": "gd_suncere_api",
+            }
+            if unmatched_districts:
+                success_metadata["unresolved_districts"] = unmatched_districts
+            if unmatched_cities:
+                success_metadata["unresolved_cities"] = unmatched_cities
+            if unmatched:
+                success_metadata["status_reason"] = "部分请求区县/城市未匹配，已查询部分见 unresolved_*"
+
+            summary_text = (
+                f"成功获取区县 {', '.join(district_names)} 在 {start_time} 至 {end_time} 的小时数据"
+                f"（{_data_type_label(data_type)}口径）共 {total_count} 条"
+                + (f"，已保存为 {data_id}" if data_id else "")
+                + ("。（完整数据已外部化存储，当前仅返回前24条样本）" if is_externalized else "")
+                + _unresolved_note(unmatched, "区县/城市")
+            )
+            return {
+                "status": "partial" if unmatched or quality["query_partial"] else "success",
+                "success": True,
+                "data": standardized_records[:sample_count],
+                "data_id": data_id,
+                "metadata": success_metadata,
+                "summary": summary_text + quality_note,
+            }
+
+        except Exception as e:
+            logger.error(
+                "query_gd_suncere_district_hour_failed",
+                error=str(e),
+                error_type=type(e).__name__,
+            )
+            return cls._create_error_response(
+                str(e),
+                tool_name="query_gd_suncere_district_hour",
+                scope={
+                    "districts": districts or [],
+                    "cities": cities or [],
+                    "time_range": f"{start_time} to {end_time}",
+                },
+            )
+
+    @classmethod
+    def query_city_publish_data(
+        cls,
+        start_time: str,
+        context: ExecutionContext,
+        granularity: str = "day",
+        end_time: Optional[str] = None,
+        cities: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
+        """查询城市官方发布数据（时/日/月/年，内部完整取数）。"""
+        logger.info(
+            "query_gd_suncere_city_publish_start",
+            granularity=granularity,
+            start_time=start_time,
+            end_time=end_time,
+            cities=cities,
+        )
+        try:
+            province_codes = sorted(set(cls.geo_resolver.CITY_CODE_MAP.values()))
+            unmatched_cities: List[str] = []
+            if not cities:
+                resolved_codes = province_codes
+            else:
+                expanded: List[str] = []
+                for city in cities:
+                    text = str(city).strip()
+                    if not text:
+                        continue
+                    if text in ("广东", "广东省", "全省"):
+                        expanded.extend(province_codes)
+                    else:
+                        expanded.append(text)
+                codes, unmatched_cities = cls.geo_resolver.resolve_city_codes_with_unmatched(expanded)
+                resolved_codes = []
+                seen = set()
+                for code in codes:
+                    if code not in seen:
+                        resolved_codes.append(code)
+                        seen.add(code)
+
+            if not resolved_codes:
+                candidates = {
+                    name: cls.geo_resolver.get_close_candidates(
+                        name, cls.geo_resolver.CITY_CODE_MAP.keys()
+                    )
+                    for name in unmatched_cities
+                }
+                return {
+                    "status": "failed",
+                    "success": False,
+                    "data": None,
+                    "metadata": {
+                        "tool_name": "query_gd_suncere_city_publish",
+                        "granularity": granularity,
+                        "cities": cities or [],
+                        "unresolved_cities": unmatched_cities,
+                        "name_candidates": candidates,
+                        "time_range": f"{start_time} to {end_time or start_time}",
+                        "error": "未找到有效城市编码，查询未执行",
+                    },
+                    "summary": (
+                        f"城市 {_candidate_text(candidates)} 未匹配到城市编码，查询未执行"
+                        f"（请求时段 {start_time} 至 {end_time or start_time}）"
+                    ),
+                }
+
+            window = normalize_publish_window(granularity, start_time, end_time)
+            api_client = get_gd_suncere_api_client()
+            requested_set = set(resolved_codes)
+            if granularity in ("hour", "day"):
+                def fetch_page(page_skip: int, page_size: int):
+                    return api_client.query_city_publish_data(
+                        granularity=granularity,
+                        start_time=window["start_time"],
+                        end_time=window["end_time"],
+                        city_codes=resolved_codes,
+                        skip_count=page_skip,
+                        max_result_count=page_size,
+                    )
+
+                raw_records, api_total_count = _fetch_all_paged_records(
+                    fetch_page, label="城市发布"
+                )
+                for row in raw_records:
+                    code = str(row.get("code") or row.get("Code") or "").strip()
+                    if not code:
+                        raise ValueError("城市发布记录缺少城市编码，无法确认查询范围")
+                    if code not in requested_set:
+                        raise ValueError("城市发布记录超出请求城市范围")
+            else:
+                response = api_client.query_city_publish_data(
+                    granularity=granularity,
+                    start_time=window["start_time"],
+                    end_time=window["end_time"],
+                    city_codes=None,
+                )
+                if response.get("success") is not True:
+                    raise Exception(f"API 查询失败: {response.get('msg', 'Unknown error')}")
+                raw_records = require_rows(response.get("result"))
+                for row in raw_records:
+                    if not str(row.get("code") or row.get("Code") or "").strip():
+                        raise ValueError("城市发布记录缺少城市编码，无法按请求城市筛选")
+                api_total_count = len(raw_records)
+                raw_records = [
+                    row for row in raw_records
+                    if str(row.get("code") or row.get("Code") or "").strip() in requested_set
+                ]
+
+            if not raw_records:
+                if granularity in ("month", "year") and api_total_count:
+                    base_summary = (
+                        f"平台在 {window['display']} 返回 {api_total_count} 条城市发布记录，"
+                        "但未包含请求城市，筛选后 0 条"
+                    )
+                else:
+                    base_summary = (
+                        f"已查询{GRANULARITY_LABELS.get(granularity, granularity)}粒度城市官方发布数据（{window['display']}），"
+                        "接口成功返回 0 条，原因未确认"
+                    )
+                availability_note = None
+                if granularity in ("month", "year"):
+                    availability_note = (
+                        "当前部署实测该月/年发布接口返回空（原因未确认），请勿反复重试获取，"
+                        "也不要用本地报表替代发布口径；优先使用小时/日发布接口。"
+                    )
+                metadata = {
+                    "tool_name": "query_gd_suncere_city_publish",
+                    "granularity": granularity,
+                    "cities": cities or [],
+                    "city_codes": resolved_codes,
+                    "time_range": window["display"],
+                    "api_total_count": api_total_count,
+                    "row_count": 0,
+                    "source": "gd_suncere_publish",
+                }
+                if availability_note:
+                    metadata["availability_note"] = availability_note
+                if unmatched_cities:
+                    metadata["unresolved_cities"] = unmatched_cities
+                if unmatched_cities:
+                    return {
+                        "status": "partial", "success": True, "data": [], "metadata": metadata,
+                        "summary": base_summary + _unresolved_note(unmatched_cities, "城市"),
+                    }
+                metadata["message"] = "查询成功但无发布数据返回"
+                note_suffix = f"；{availability_note}" if availability_note else ""
+                return {
+                    "status": "empty", "success": True, "data": [], "metadata": metadata,
+                    "summary": base_summary + note_suffix,
+                }
+
+            standardizer = get_data_standardizer()
+            if granularity == "day":
+                fields = DAY_FIELDS
+            elif granularity in ("month", "year"):
+                fields = LONG_TERM_FIELDS
+            else:
+                fields = SHORT_FIELDS
+            standardized_records, quality, quality_note = normalize_publication_rows(
+                raw_records, standardizer, source="city_publish", kind="city",
+                fields=fields, expected_codes=resolved_codes,
+            )
+            quality_note += audit_publication(
+                standardized_records, quality, granularity, window, codes=resolved_codes,
+                prior_issue=bool(unmatched_cities),
+            )
+
+            data_id = context.data_manager.save_data(
+                data=standardized_records,
+                schema="air_quality_unified",
+                metadata={
+                    "quality": quality,
+                    "source": "gd_suncere_publish",
+                    "query_type": "city_publish",
+                    "granularity": granularity,
+                    "cities": cities or [],
+                    "city_codes": resolved_codes,
+                    "time_range": window["display"],
+                    "api_total_count": api_total_count,
+                    "matched_row_count": len(raw_records),
+                    "data_scope": "publish",
+                    "schema_version": "v2.0",
+                },
+            )
+
+            total_count = len(standardized_records)
+            sample_count = min(24, total_count)
+            is_externalized = total_count > 24
+            success_metadata = {
+                "quality": quality,
+                "tool_name": "query_gd_suncere_city_publish",
+                "total_records": total_count,
+                "returned_records": sample_count,
+                "externalized": is_externalized,
+                "externalization_note": (
+                    "本次获取的记录已保存，当前仅返回前24条样本。本次记录可通过 data_id 访问。"
+                    if is_externalized else "数据量小，未触发外部化。"
+                ),
+                "granularity": granularity,
+                "cities": cities or [],
+                "city_codes": resolved_codes,
+                "time_range": window["display"],
+                "api_total_count": api_total_count,
+                "data_scope": "publish",
+                "source": "gd_suncere_publish",
+            }
+            if unmatched_cities:
+                success_metadata["unresolved_cities"] = unmatched_cities
+                success_metadata["status_reason"] = "部分请求城市未匹配，已查询部分见 unresolved_cities"
+            summary_text = (
+                f"获取{GRANULARITY_LABELS.get(granularity, granularity)}粒度城市官方发布数据（{window['display']}）共 {total_count} 条"
+                f"（发布口径，非审核/原始观测；共请求 {len(resolved_codes)} 个城市）"
+                + (f"，已保存为 {data_id}" if data_id else "")
+                + ("。本次获取的记录已保存，当前仅返回前24条样本" if is_externalized else "")
+                + _unresolved_note(unmatched_cities, "城市")
+            )
+            return {
+                "status": "partial" if unmatched_cities or quality["query_partial"] else "success",
+                "success": True,
+                "data": standardized_records[:sample_count],
+                "data_id": data_id,
+                "metadata": success_metadata,
+                "summary": summary_text + quality_note,
+            }
+        except Exception as e:
+            logger.error(
+                "query_gd_suncere_city_publish_failed",
+                error=str(e),
+                error_type=type(e).__name__,
+            )
+            return cls._create_error_response(
+                str(e),
+                tool_name="query_gd_suncere_city_publish",
+                scope={
+                    "granularity": granularity,
+                    "cities": cities or [],
+                    "time_range": f"{start_time} to {end_time or start_time}",
+                },
+            )
+
+    @classmethod
+    def query_city_rank_data(
+        cls,
+        context: ExecutionContext,
+        granularity: str = "daily",
+        time_point: Optional[str] = None,
+        start_time: Optional[str] = None,
+        end_time: Optional[str] = None,
+        area_code: str = "440000",
+        column_key: Optional[str] = None,
+        order: str = "ascend",
+        keywords: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """查询平台官方城市排名（CityRank，代理 DataCenter）。"""
+        logger.info(
+            "query_gd_suncere_city_rank_start",
+            granularity=granularity,
+            time_point=time_point,
+            start_time=start_time,
+            end_time=end_time,
+            area_code=area_code,
+            column_key=column_key,
+            order=order,
+            keywords=keywords,
+        )
+        try:
+            resolved_area = resolve_area_code(area_code)
+            normalized_order = normalize_order(order)
+            resolved_column = normalize_rank_column_key(column_key, granularity)
+            period = normalize_period_time(
+                granularity, time_point=time_point, start_time=start_time, end_time=end_time
+            )
+            cleaned_keywords = str(keywords).strip() if keywords is not None and str(keywords).strip() else None
+            api_client = get_gd_suncere_api_client()
+            response = api_client.query_city_rank_data(
+                granularity=granularity,
+                area_code=resolved_area,
+                time_point=period["time_point"],
+                start_time=period["start_time"],
+                end_time=period["end_time"],
+                column_key=resolved_column,
+                order=normalized_order,
+                keywords=cleaned_keywords,
+            )
+            if response.get("success") is not True:
+                raise Exception(f"API 查询失败: {response.get('msg', 'Unknown error')}")
+
+            result_payload = response.get("result")
+            if not isinstance(result_payload, dict):
+                raise Exception(
+                    f"API 响应结构无法解释（result 为 {type(result_payload).__name__}），"
+                    "本次无法确认排名结果"
+                )
+            api_total_count = result_payload.get("totalCount")
+            raw_records = require_rows(result_payload.get("items"))
+            if type(api_total_count) is not int or api_total_count < 0:
+                raise ValueError("城市排名响应缺少有效 totalCount")
+            if api_total_count != len(raw_records):
+                raise ValueError("城市排名总数与明细条数不一致，无法确认完整排名")
+
+            area_label = AREA_LABELS.get(resolved_area, resolved_area)
+            scope = {
+                "granularity": granularity,
+                "area_code": resolved_area,
+                "time_range": period["display"],
+                "column_key": resolved_column,
+                "order": normalized_order,
+                "keywords": cleaned_keywords,
+            }
+            if not raw_records:
+                availability_note = None
+                if granularity in ("monthly", "quarterly", "yearly"):
+                    availability_note = (
+                        "当前部署实测月/季/年排名接口返回空（原因未确认），请勿反复重试获取；"
+                        "优先使用小时、日或任意时段排名接口。"
+                    )
+                summary = (
+                    f"官方城市排名接口查询成功但返回 0 条（区域 {area_label}，{period['display']}，"
+                    f"{GRANULARITY_LABELS.get(granularity, granularity)}粒度，按 {resolved_column} {normalized_order}）"
+                    "；无排名记录的原因未确认"
+                )
+                metadata = {
+                    "tool_name": "query_gd_suncere_city_rank",
+                    **scope,
+                    "api_total_count": 0,
+                    "row_count": 0,
+                    "source": "gd_suncere_city_rank",
+                }
+                if availability_note:
+                    metadata["availability_note"] = availability_note
+                    summary += f"；{availability_note}"
+                metadata["message"] = "查询成功但无排名数据返回"
+                return {
+                    "status": "empty",
+                    "success": True,
+                    "data": [],
+                    "metadata": metadata,
+                    "summary": summary,
+                }
+
+            long_term = granularity in ("monthly", "quarterly", "yearly", "any_range")
+            fields = LONG_TERM_FIELDS if long_term else SHORT_FIELDS
+            standardizer = get_data_standardizer()
+            standardized_records, quality, quality_note = normalize_publication_rows(
+                raw_records, standardizer, source="city_rank", kind="city",
+                fields=fields, page=None,
+            )
+            scope_codes = set(cls.geo_resolver.CITY_CODE_MAP.values()) if resolved_area == "440000" else None
+            if scope_codes is not None and len(scope_codes) != 21:
+                raise ValueError("广东参评城市目录不完整")
+            quality_note += audit_publication(
+                standardized_records, quality, granularity, period, codes=scope_codes, rank_column=resolved_column,
+                filtered=bool(cleaned_keywords),
+            )
+            data_id = context.data_manager.save_data(
+                data=standardized_records,
+                schema="air_quality_unified",
+                metadata={
+                    "quality": quality,
+                    "source": "gd_suncere_city_rank",
+                    "query_type": "city_rank",
+                    "official_ranking": not quality["query_partial"],
+                    **scope,
+                    "api_total_count": api_total_count,
+                    "data_scope": "publish_rank",
+                    "schema_version": "v2.0",
+                },
+            )
+            total_count = len(standardized_records)
+            sample_count = min(24, total_count)
+            is_externalized = total_count > 24
+            keyword_note = f"，关键词过滤「{cleaned_keywords}」" if cleaned_keywords else ""
+            summary_text = (
+                f"获取{area_label}在 {period['display']} 的官方城市排名"
+                f"（{GRANULARITY_LABELS.get(granularity, granularity)}粒度，按 {resolved_column} {normalized_order} 排序{keyword_note}）"
+                f"共 {total_count} 条；排序沿用平台返回顺序"
+                + (f"，已保存为 {data_id}" if data_id else "")
+                + ("。本次获取的记录已保存，当前仅返回前24条样本" if is_externalized else "")
+            )
+            return {
+                "status": "partial" if quality["query_partial"] else "success",
+                "success": True,
+                "data": standardized_records[:sample_count],
+                "data_id": data_id,
+                "metadata": {
+                    "quality": quality,
+                    "tool_name": "query_gd_suncere_city_rank",
+                    "total_records": total_count,
+                    "returned_records": sample_count,
+                    "externalized": is_externalized,
+                    "externalization_note": (
+                        "本次获取的记录已保存，当前仅返回前24条样本。本次记录可通过 data_id 访问。"
+                        if is_externalized else "数据量小，未触发外部化。"
+                    ),
+                    **scope,
+                    "area_label": area_label,
+                    "api_total_count": api_total_count,
+                    "official_ranking": not quality["query_partial"],
+                    "data_scope": "publish_rank",
+                    "source": "gd_suncere_city_rank",
+                },
+                "summary": summary_text + quality_note,
+            }
+        except Exception as e:
+            logger.error(
+                "query_gd_suncere_city_rank_failed",
+                error=str(e),
+                error_type=type(e).__name__,
+            )
+            return cls._create_error_response(
+                str(e),
+                tool_name="query_gd_suncere_city_rank",
+                scope={
+                    "granularity": granularity,
+                    "area_code": area_code,
+                    "time": time_point or f"{start_time} to {end_time}",
+                },
+            )
+
+    @classmethod
+    def query_data_center_publish_data(
+        cls,
+        context: ExecutionContext,
+        granularity: str = "daily",
+        time_point: Optional[str] = None,
+        start_time: Optional[str] = None,
+        end_time: Optional[str] = None,
+        area_code: str = "440000",
+    ) -> Dict[str, Any]:
+        """查询数据中心城市发布数据。"""
+        logger.info(
+            "query_gd_suncere_data_center_publish_start",
+            granularity=granularity,
+            time_point=time_point,
+            start_time=start_time,
+            end_time=end_time,
+            area_code=area_code,
+        )
+        try:
+            resolved_area = resolve_area_code(area_code)
+            period = normalize_period_time(
+                granularity, time_point=time_point, start_time=start_time, end_time=end_time
+            )
+            api_client = get_gd_suncere_api_client()
+            response = api_client.query_data_center_publish_data(
+                granularity=granularity,
+                area_code=resolved_area,
+                time_point=period["time_point"],
+                start_time=period["start_time"],
+                end_time=period["end_time"],
+            )
+            if response.get("success") is not True:
+                raise Exception(f"API 查询失败: {response.get('msg', 'Unknown error')}")
+            inner = response.get("result")
+            if not isinstance(inner, dict):
+                raise Exception(
+                    f"API 响应结构无法解释（result 为 {type(inner).__name__}），"
+                    "本次无法确认数据中心发布结果"
+                )
+            if "status" not in inner or "data" not in inner:
+                raise ValueError("数据中心发布响应缺少 status 或 data 字段，无法确认结果")
+            if inner.get("status") is not True:
+                raise Exception(f"数据中心发布查询失败: {inner.get('message') or 'status=false'}")
+            raw_records = require_rows(inner.get("data"))
+
+            area_label = AREA_LABELS.get(resolved_area, resolved_area)
+            scope = {
+                "granularity": granularity,
+                "area_code": resolved_area,
+                "area_label": area_label,
+                "time_range": period["display"],
+            }
+            if not raw_records:
+                availability_note = None
+                if granularity in ("monthly", "quarterly", "yearly"):
+                    availability_note = (
+                        "当前部署实测月/季/年数据中心发布接口返回空（原因未确认），请勿反复重试获取；"
+                        "优先使用小时、日或任意时段接口。"
+                    )
+                summary = (
+                    f"数据中心发布接口查询成功但返回 0 条（区域 {area_label}，{period['display']}，"
+                    f"{GRANULARITY_LABELS.get(granularity, granularity)}粒度）；无发布数据的原因未确认"
+                )
+                metadata = {
+                    "tool_name": "query_gd_suncere_data_center_publish",
+                    **scope,
+                    "row_count": 0,
+                    "source": "gd_suncere_data_center",
+                    "data_scope": "publish",
+                }
+                if availability_note:
+                    metadata["availability_note"] = availability_note
+                    summary += f"；{availability_note}"
+                metadata["message"] = "查询成功但无发布数据返回"
+                return {
+                    "status": "empty",
+                    "success": True,
+                    "data": [],
+                    "metadata": metadata,
+                    "summary": summary,
+                }
+
+            long_term = granularity in ("monthly", "quarterly", "yearly", "any_range")
+            fields = LONG_TERM_FIELDS if long_term else SHORT_FIELDS
+            standardizer = get_data_standardizer()
+            standardized_records, quality, quality_note = normalize_publication_rows(
+                raw_records, standardizer, source="data_center_publish", kind="city",
+                fields=fields, page=None,
+            )
+            scope_codes = set(cls.geo_resolver.CITY_CODE_MAP.values()) if resolved_area == "440000" else None
+            if scope_codes is not None and len(scope_codes) != 21:
+                raise ValueError("广东参评城市目录不完整")
+            quality_note += audit_publication(
+                standardized_records, quality, granularity, period, codes=scope_codes,
+            )
+            data_id = context.data_manager.save_data(
+                data=standardized_records,
+                schema="air_quality_unified",
+                metadata={
+                    "quality": quality,
+                    "source": "gd_suncere_data_center",
+                    "query_type": "data_center_publish",
+                    "data_scope": "publish",
+                    **scope,
+                    "upstream_message": inner.get("message"),
+                    "schema_version": "v2.0",
+                },
+            )
+            total_count = len(standardized_records)
+            sample_count = min(24, total_count)
+            is_externalized = total_count > 24
+            summary_text = (
+                f"获取{area_label}在 {period['display']} 的数据中心发布数据"
+                f"（{GRANULARITY_LABELS.get(granularity, granularity)}粒度）共 {total_count} 条；"
+                "发布口径来自平台数据中心接口，非审核/原始观测"
+                + (f"，已保存为 {data_id}" if data_id else "")
+                + ("。本次获取的记录已保存，当前仅返回前24条样本" if is_externalized else "")
+            )
+            return {
+                "status": "partial" if quality["query_partial"] else "success",
+                "success": True,
+                "data": standardized_records[:sample_count],
+                "data_id": data_id,
+                "metadata": {
+                    "quality": quality,
+                    "tool_name": "query_gd_suncere_data_center_publish",
+                    "total_records": total_count,
+                    "returned_records": sample_count,
+                    "externalized": is_externalized,
+                    "externalization_note": (
+                        "本次获取的记录已保存，当前仅返回前24条样本。本次记录可通过 data_id 访问。"
+                        if is_externalized else "数据量小，未触发外部化。"
+                    ),
+                    **scope,
+                    "row_count": total_count,
+                    "data_scope": "publish",
+                    "source": "gd_suncere_data_center",
+                },
+                "summary": summary_text + quality_note,
+            }
+        except Exception as e:
+            logger.error(
+                "query_gd_suncere_data_center_publish_failed",
+                error=str(e),
+                error_type=type(e).__name__,
+            )
+            return cls._create_error_response(
+                str(e),
+                tool_name="query_gd_suncere_data_center_publish",
+                scope={
+                    "granularity": granularity,
+                    "area_code": area_code,
+                    "time": time_point or f"{start_time} to {end_time}",
+                },
+            )
+
+    @classmethod
     def query_station_day_data(
         cls,
         cities: Optional[List[str]] = None,
@@ -1587,7 +2427,8 @@ class QueryGDSuncereDataTool:
         ns_type: int = 2,
         skip_count: int = 0,
         max_result_count: int = 1000,
-        persist_data: bool = True
+        persist_data: bool = True,
+        response_format: str = "display",
     ) -> Dict[str, Any]:
         """
         查询站点日报数据
@@ -1598,7 +2439,7 @@ class QueryGDSuncereDataTool:
             start_date: 开始日期 (YYYY-MM-DD)
             end_date: 结束日期 (YYYY-MM-DD)
             context: 执行上下文
-            data_type: 数据类型（0原始实况，1审核实况，2原始标况，3审核标况）；None时底层自动近三天原始、三天外审核
+            data_type: 数据类型（0原始实况，1审核实况，2原始标况，3审核标况）；None时底层自动今天及此前3个自然日原始、更早审核
             station_type: 站点类型（如"国控"/"省控"/"市控"或"1.0"/"2.0"/"3.0"）
             sand_type: 接口扣沙类型（0不扣沙，1扣沙；默认1扣沙）
             ns_type: 标准类型（2新国标，1旧国标）；默认2
@@ -1725,6 +2566,7 @@ class QueryGDSuncereDataTool:
 
             # 调用 API 查询站点日报数据
             response = api_client.query_station_day_data(
+                response_format=response_format,
                 station_codes=station_codes,
                 start_date=start_date,
                 end_date=end_date,
@@ -1735,12 +2577,12 @@ class QueryGDSuncereDataTool:
                 max_result_count=max_result_count
             )
 
-            if not response.get("success"):
+            if response.get("success") is not True:
                 error_msg = response.get("msg", "Unknown error")
                 raise Exception(f"API 查询失败: {error_msg}")
 
             # 提取结果
-            raw_records = response.get("result", [])
+            raw_records = require_rows(response.get("result"))
 
             if not raw_records:
                 logger.warning(
@@ -1751,7 +2593,7 @@ class QueryGDSuncereDataTool:
                 )
                 base_summary = (
                     f"已查询 {_scope_text(stations, cities, station_codes)}"
-                    f" 在 {start_date} 至 {end_date} 的日报数据，匹配 0 条"
+                    f" 在 {start_date} 至 {end_date} 的日报数据（{_day_source_label(data_type, response)}），匹配 0 条"
                 )
                 result_metadata = {
                     "tool_name": "query_gd_suncere_station_day",
@@ -1761,6 +2603,7 @@ class QueryGDSuncereDataTool:
                     "date_range": f"{start_date} to {end_date}",
                     "data_type": data_type,
                     "ns_type": ns_type,
+                    "response_format": response_format,
                     "row_count": 0,
                     "message": "查询成功但无数据返回",
                 }
@@ -1784,7 +2627,12 @@ class QueryGDSuncereDataTool:
 
             # 数据标准化
             standardizer = get_data_standardizer()
-            standardized_records = standardizer.standardize(raw_records)
+            standardized_records, quality, quality_note = normalize(
+                raw_records, standardizer, "station", expected=station_codes,
+                window=(start_date, end_date), hourly=False, response_format=response_format,
+                data_type=data_type, ns_type=ns_type, segments=response.get("completed_segments", ()),
+                gaps=response.get("failed_segments", ()),
+            )
 
             logger.info(
                 "gd_suncere_station_data_standardized",
@@ -1792,116 +2640,15 @@ class QueryGDSuncereDataTool:
                 standardized_count=len(standardized_records)
             )
 
-            # 补充站点类型信息和站点名称
             for record in standardized_records:
-                code = record.get("station_code", "")
-                station_meta = cls.geo_resolver.get_station_meta(code)
-                if station_meta:
-                    # 强制使用本地 JSON 的站点名称（覆盖 API 返回的可能错误的值）
-                    record["name"] = station_meta.get("name", "")
-
-                    type_id = station_meta.get("type_id")
-                    if type_id:
-                        # 将 type_id 转换为中文名称
-                        type_name = cls.geo_resolver._get_type_name(type_id)
-                        record["station_type"] = type_name
-                    else:
-                        record["station_type"] = "未知"
-                else:
-                    # 找不到站点元数据，尝试通过编码解析名称
-                    resolved_name = cls.geo_resolver.resolve_station_name(code)
-                    record["name"] = resolved_name
-                    record["station_type"] = "未知"
-
-            # 对日数据浓度值应用修约规则（按原始监测数据规则：CO保留1位小数，其他取整）
-            def safe_float(value, default=0.0):
-                if value is None or value == '' or value == '-':
-                    return default
-                try:
-                    return float(value)
-                except (TypeError, ValueError):
-                    return default
-
-            for record in standardized_records:
-                measurements = record.get("measurements", {})
-
-                pm25_raw = safe_float(measurements.get("PM2_5") or measurements.get("pm2_5") or
-                                    record.get("pm2_5") or record.get("PM2_5"))
-                pm10_raw = safe_float(measurements.get("PM10") or measurements.get("pm10") or
-                                    record.get("pm10") or record.get("PM10"))
-                so2_raw = safe_float(measurements.get("SO2") or measurements.get("so2") or
-                                   record.get("so2") or record.get("SO2"))
-                no2_raw = safe_float(measurements.get("NO2") or measurements.get("no2") or
-                                   record.get("no2") or record.get("NO2"))
-                co_raw = safe_float(measurements.get("CO") or measurements.get("co") or
-                                  record.get("co") or record.get("CO"))
-                o3_8h_raw = safe_float(measurements.get("O3_8h") or measurements.get("o3_8h") or
-                                    record.get("o3_8h") or record.get("O3_8h"))
-
-                measurements['PM2_5'] = int(apply_rounding(pm25_raw, 'PM2_5', 'raw_data'))
-                measurements['PM10'] = int(apply_rounding(pm10_raw, 'PM10', 'raw_data'))
-                measurements['SO2'] = int(apply_rounding(so2_raw, 'SO2', 'raw_data'))
-                measurements['NO2'] = int(apply_rounding(no2_raw, 'NO2', 'raw_data'))
-                measurements['CO'] = apply_rounding(co_raw, 'CO', 'raw_data')
-                measurements['O3_8h'] = int(apply_rounding(o3_8h_raw, 'O3_8h', 'raw_data'))
-
-            # 新标准查询时重算 IAQI、AQI 和首要污染物；旧标准查询保留接口返回口径。
-            if ns_type == 2:
-                import math
-                for record in standardized_records:
-                    measurements = record.get("measurements", {})
-
-                    pm25 = safe_float(measurements.get("PM2_5"))
-                    pm10 = safe_float(measurements.get("PM10"))
-                    so2 = safe_float(measurements.get("SO2"))
-                    no2 = safe_float(measurements.get("NO2"))
-                    co = safe_float(measurements.get("CO"))
-                    o3_8h = safe_float(measurements.get("O3_8h"))
-
-                    pm25_iaqi = math.ceil(calculate_iaqi(pm25, 'PM2_5', 'new'))
-                    pm10_iaqi = math.ceil(calculate_iaqi(pm10, 'PM10', 'new'))
-                    so2_iaqi = math.ceil(calculate_iaqi(so2, 'SO2', 'new'))
-                    no2_iaqi = math.ceil(calculate_iaqi(no2, 'NO2', 'new'))
-                    co_iaqi = math.ceil(calculate_iaqi(co, 'CO', 'new'))
-                    o3_8h_iaqi = math.ceil(calculate_iaqi(o3_8h, 'O3_8h', 'new'))
-
-                    measurements['PM2_5_IAQI'] = pm25_iaqi
-                    measurements['PM10_IAQI'] = pm10_iaqi
-                    measurements['SO2_IAQI'] = so2_iaqi
-                    measurements['NO2_IAQI'] = no2_iaqi
-                    measurements['CO_IAQI'] = co_iaqi
-                    measurements['O3_8h_IAQI'] = o3_8h_iaqi
-
-                    aqi = max(pm25_iaqi, pm10_iaqi, so2_iaqi, no2_iaqi, co_iaqi, o3_8h_iaqi)
-                    measurements['AQI'] = aqi
-
-                    if aqi > 50:
-                        pollutants_with_iaqi = {
-                            'PM2_5': pm25_iaqi,
-                            'PM10': pm10_iaqi,
-                            'SO2': so2_iaqi,
-                            'NO2': no2_iaqi,
-                            'CO': co_iaqi,
-                            'O3_8h': o3_8h_iaqi
-                        }
-                        primary_pollutants = [p for p, iaqi in pollutants_with_iaqi.items() if iaqi == aqi]
-                        primary_pollutant_map = {
-                            'PM2_5': 'PM2.5',
-                            'PM10': 'PM10',
-                            'SO2': 'SO2',
-                            'NO2': 'NO2',
-                            'CO': 'CO',
-                            'O3_8h': 'O3'
-                        }
-                        primary_pollutants_zh = [primary_pollutant_map.get(p, p) for p in primary_pollutants]
-                        record['primary_pollutant'] = ', '.join(primary_pollutants_zh) if primary_pollutants_zh else '-'
-                    else:
-                        record['primary_pollutant'] = '-'
-
-                logger.info(
-                    "station_day_new_standard_indices_calculated",
-                    record_count=len(standardized_records)
-                )
+                code = record.get("station_code")
+                meta = cls.geo_resolver.get_station_meta(code) if code else None
+                if meta:
+                    if not record.get("station_name") and meta.get("name"):
+                        record["station_name"] = record["name"] = meta["name"]
+                    if meta.get("type_id") is not None:
+                        record["station_type"] = cls.geo_resolver._get_type_name(meta["type_id"])
+                record.setdefault("station_type", "未知")
 
             data_id = None
             # 没有执行上下文就无法落盘：如实内联返回，而不是在 save_data 上抛错后被误报为查询失败
@@ -1912,6 +2659,7 @@ class QueryGDSuncereDataTool:
                     data=standardized_records,
                     schema="air_quality_unified",
                     metadata={
+                        "quality": quality, "response_format": response_format,
                         "field_mapping_applied": True,
                         "source": "gd_suncere_api",
                         "query_type": "station_day",
@@ -1933,8 +2681,9 @@ class QueryGDSuncereDataTool:
             total_count = len(standardized_records)
             is_sampled = len(preview_data) < total_count
             unmatched = unmatched_stations + unmatched_cities
-            limit_hint = _limit_hint(total_count, max_result_count)
             success_metadata: Dict[str, Any] = {
+                "quality": quality,
+                "response_format": response_format,
                 "tool_name": "query_gd_suncere_station_day",
                 "data_id": data_id,
                 "total_records": total_count,
@@ -1949,10 +2698,9 @@ class QueryGDSuncereDataTool:
                 "standard": "HJ 633-2026" if ns_type == 2 else "HJ 633-2013",
                 "data_type": data_type,
                 "data_type_note": (
-                    "未指定，由数据源按结束时间自动判定（近3天原始实况，其余审核实况）"
+                    "按日分段，今天及此前3个自然日用原始实况，更早用审核实况"
                     if data_type is None else None
                 ),
-                "max_result_count": max_result_count,
                 "schema_version": "v2.0",
                 "source": "gd_suncere_api",
             }
@@ -1966,16 +2714,16 @@ class QueryGDSuncereDataTool:
                 success_metadata["unresolved_cities"] = unmatched_cities
 
             return {
-                "status": "partial" if unmatched else "success",
+                "status": "partial" if unmatched or quality["query_partial"] else "success",
                 "success": True,
                 "data": preview_data,
                 "data_id": data_id,
                 "metadata": success_metadata,
                 "summary": (
                     f"成功获取 {_scope_text(stations, cities, station_codes)} 在 {start_date} 至 {end_date} 的站点日报数据"
-                    f"（{_data_type_label(data_type)}口径）共 {total_count} 条"
+                    f"（{_day_source_label(data_type, response)}口径）共 {total_count} 条"
                     + (f"，已保存为 {data_id}" if data_id else "")
-                    + (f"；{limit_hint}" if limit_hint else "")
+                    + quality_note
                     + (f"（完整数据已外部化存储，当前返回首中尾采样的 {len(preview_data)} 条样本）"
                        if is_sampled else "")
                     + _unresolved_note(unmatched, "站点/城市")
@@ -2005,7 +2753,9 @@ class QueryGDSuncereDataTool:
         include_weather: bool = True,
         ns_type: int = 2,
         skip_count: int = 0,
-        max_result_count: int = 1000
+        max_result_count: int = 1000,
+        response_format: str = "display",
+        data_type: Optional[int] = None,
     ) -> Dict[str, Any]:
         """
         查询城市小时数据（用于区域对比分析）
@@ -2112,34 +2862,35 @@ class QueryGDSuncereDataTool:
                 unmatched_cities=unmatched_cities
             )
 
-            # 智能计算 DataSource 参数（根据结束时间判断）；解析失败会回退原始实况，需让调用方知道
-            data_type, data_source_fallback = cls.calculate_data_source_detail(end_time)
+            data_type = select_hour_type(start_time, end_time, data_type, response_format)
+            data_source_fallback = False
 
             logger.info(
                 "query_city_hour_data_type_calculated",
                 end_time=end_time,
                 data_type=data_type,
-                data_type_name="原始实况" if data_type == 0 else "审核实况",
+                data_type_name=_data_type_label(data_type),
                 fallback=data_source_fallback
             )
 
             # 调用 API 查询城市小时数据
             response = api_client.query_city_hour_data(
+                response_format=response_format,
                 city_codes=city_codes,
                 start_time=start_time,
                 end_time=end_time,
-                data_type=data_type,  # 根据时间自动判断
+                data_type=data_type,
                 ns_type=ns_type,
                 skip_count=skip_count,
                 max_result_count=max_result_count
             )
 
-            if not response.get("success"):
+            if response.get("success") is not True:
                 error_msg = response.get("msg", "Unknown error")
                 raise Exception(f"API 查询失败: {error_msg}")
 
             # 提取结果
-            raw_records = response.get("result", [])
+            raw_records = require_rows(response.get("result"))
 
             if not raw_records:
                 logger.warning(
@@ -2159,6 +2910,7 @@ class QueryGDSuncereDataTool:
                     "data_type": data_type,
                     "data_source_fallback": data_source_fallback,
                     "ns_type": ns_type,
+                    "response_format": response_format,
                     "row_count": 0,
                     "message": "查询成功但无数据返回",
                 }
@@ -2179,7 +2931,12 @@ class QueryGDSuncereDataTool:
 
             # 数据标准化
             standardizer = get_data_standardizer()
-            standardized_records = standardizer.standardize(raw_records)
+            standardized_records, quality, quality_note = normalize(
+                raw_records, standardizer, "city", weather=include_weather, expected=city_codes,
+                window=(start_time, end_time), hourly=True, response_format=response_format,
+                data_type=data_type, ns_type=ns_type, segments=response.get("completed_segments", ()),
+                gaps=response.get("failed_segments", ()),
+            )
 
             logger.info(
                 "gd_suncere_city_hour_standardized",
@@ -2187,69 +2944,12 @@ class QueryGDSuncereDataTool:
                 standardized_count=len(standardized_records)
             )
 
-            # 根据 include_weather 参数决定是否保留气象字段
-            if not include_weather:
-                # 移除气象字段（当用户显式设置为False时）
-                weather_fields = [
-                    'wind_speed_10m', 'wind_direction_10m',
-                    'temperature_2m', 'relative_humidity_2m',
-                    'surface_pressure', 'wind_gusts_10m',
-                    'precipitation', 'cloud_cover', 'visibility'
-                ]
-                for record in standardized_records:
-                    measurements = record.get('measurements', {})
-                    for field in weather_fields:
-                        measurements.pop(field, None)
-                logger.debug(
-                    "gd_suncere_city_hour_weather_fields_removed",
-                    weather_fields=weather_fields
-                )
-            else:
-                logger.debug(
-                    "gd_suncere_city_hour_weather_fields_included"
-                )
-
-            # 对小时数据浓度值应用修约规则（按原始监测数据规则：保留整数位）
-            def safe_float(value, default=0.0):
-                """安全转换为浮点数"""
-                if value is None or value == '' or value == '-':
-                    return default
-                try:
-                    return float(value)
-                except (TypeError, ValueError):
-                    return default
-
-            for record in standardized_records:
-                measurements = record.get("measurements", {})
-
-                # 提取原始浓度值
-                pm25_raw = safe_float(measurements.get("PM2_5") or measurements.get("pm2_5") or
-                                    record.get("pm2_5") or record.get("PM2_5"))
-                pm10_raw = safe_float(measurements.get("PM10") or measurements.get("pm10") or
-                                    record.get("pm10") or record.get("PM10"))
-                so2_raw = safe_float(measurements.get("SO2") or measurements.get("so2") or
-                                   record.get("so2") or record.get("SO2"))
-                no2_raw = safe_float(measurements.get("NO2") or measurements.get("no2") or
-                                   record.get("no2") or record.get("NO2"))
-                co_raw = safe_float(measurements.get("CO") or measurements.get("co") or
-                                  record.get("co") or record.get("CO"))
-                o3_8h_raw = safe_float(measurements.get("O3_8h") or measurements.get("o3_8h") or
-                                    record.get("o3_8h") or record.get("O3_8h"))
-
-                # 应用修约规则并更新 measurements
-                # 0位小数转为整数类型，避免显示 .0
-                measurements['PM2_5'] = int(apply_rounding(pm25_raw, 'PM2_5', 'raw_data'))
-                measurements['PM10'] = int(apply_rounding(pm10_raw, 'PM10', 'raw_data'))
-                measurements['SO2'] = int(apply_rounding(so2_raw, 'SO2', 'raw_data'))
-                measurements['NO2'] = int(apply_rounding(no2_raw, 'NO2', 'raw_data'))
-                measurements['CO'] = apply_rounding(co_raw, 'CO', 'raw_data')  # CO保留1位小数
-                measurements['O3_8h'] = int(apply_rounding(o3_8h_raw, 'O3_8h', 'raw_data'))
-
             # 保存到上下文
             data_id = context.data_manager.save_data(
                 data=standardized_records,
                 schema="air_quality_unified",
                 metadata={
+                    "quality": quality, "response_format": response_format,
                     "source": "gd_suncere_api",
                     "query_type": "city_hour",
                     "cities": cities,
@@ -2274,8 +2974,9 @@ class QueryGDSuncereDataTool:
             is_externalized = total_count > 24
             # 摘要只点名实际查询了的城市，未匹配的另起一句说明
             queried_cities = [city for city in cities if city.strip() not in unmatched_cities]
-            limit_hint = _limit_hint(total_count, max_result_count)
             success_metadata = {
+                "quality": quality,
+                "response_format": response_format,
                 "tool_name": "query_gd_suncere_city_hour",
                 "total_records": total_count,
                 "returned_records": sample_count,
@@ -2287,8 +2988,6 @@ class QueryGDSuncereDataTool:
                 "data_source_fallback": data_source_fallback,
                 "ns_type": ns_type,
                 "standard": "HJ 633-2026" if ns_type == 2 else "HJ 633-2013",
-                "max_result_count": max_result_count,
-                "skip_count": skip_count,
                 "schema_version": "v2.0",  # UDF v2.0 标记
                 "source": "gd_suncere_api"
             }
@@ -2296,7 +2995,7 @@ class QueryGDSuncereDataTool:
                 success_metadata["unresolved_cities"] = unmatched_cities
 
             return {
-                "status": "partial" if unmatched_cities else "success",
+                "status": "partial" if unmatched_cities or quality["query_partial"] else "success",
                 "success": True,
                 "data": standardized_records[:sample_count],  # 返回前24条供预览
                 "data_id": data_id,
@@ -2305,7 +3004,7 @@ class QueryGDSuncereDataTool:
                     f"成功获取 {', '.join(queried_cities)} 在 {start_time} 至 {end_time} 的小时数据"
                     f"（{_data_type_label(data_type)}口径）共 {total_count} 条，已保存为 {data_id}。"
                     + _data_source_fallback_note(data_source_fallback)
-                    + (f"{limit_hint}。" if limit_hint else "")
+                    + quality_note
                     + ("（完整数据已外部化存储，当前仅返回前24条样本）" if is_externalized else "")
                     + _unresolved_note(unmatched_cities, "城市")
                 ),
@@ -2334,7 +3033,8 @@ class QueryGDSuncereDataTool:
         data_type: Optional[int] = None,
         ns_type: int = 2,
         skip_count: int = 0,
-        max_result_count: int = 1000
+        max_result_count: int = 1000,
+        response_format: str = "display",
     ) -> Dict[str, Any]:
         """
         查询站点小时数据（用于精细化分析）
@@ -2430,6 +3130,7 @@ class QueryGDSuncereDataTool:
 
             # 调用 API 查询站点小时数据
             response = api_client.query_station_hour_data(
+                response_format=response_format,
                 station_codes=station_codes,
                 start_time=start_time,
                 end_time=end_time,
@@ -2439,12 +3140,12 @@ class QueryGDSuncereDataTool:
                 max_result_count=max_result_count
             )
 
-            if not response.get("success"):
+            if response.get("success") is not True:
                 error_msg = response.get("msg", "Unknown error")
                 raise Exception(f"API 查询失败: {error_msg}")
 
             # 提取结果
-            raw_records = response.get("result", [])
+            raw_records = require_rows(response.get("result"))
 
             if not raw_records:
                 logger.warning(
@@ -2472,7 +3173,12 @@ class QueryGDSuncereDataTool:
 
             # 数据标准化
             standardizer = get_data_standardizer()
-            standardized_records = standardizer.standardize(raw_records)
+            standardized_records, quality, quality_note = normalize(
+                raw_records, standardizer, "station", weather=include_weather, expected=station_codes,
+                window=(start_time, end_time), hourly=True, response_format=response_format,
+                data_type=data_type, ns_type=ns_type, segments=response.get("completed_segments", ()),
+                gaps=response.get("failed_segments", ()),
+            )
 
             logger.info(
                 "gd_suncere_station_hour_standardized",
@@ -2480,69 +3186,12 @@ class QueryGDSuncereDataTool:
                 standardized_count=len(standardized_records)
             )
 
-            # 根据 include_weather 参数决定是否保留气象字段
-            if not include_weather:
-                # 移除气象字段（保持当前默认行为）
-                weather_fields = [
-                    'wind_speed_10m', 'wind_direction_10m',
-                    'temperature_2m', 'relative_humidity_2m',
-                    'surface_pressure', 'wind_gusts_10m',
-                    'precipitation', 'cloud_cover', 'visibility'
-                ]
-                for record in standardized_records:
-                    measurements = record.get('measurements', {})
-                    for field in weather_fields:
-                        measurements.pop(field, None)
-                logger.debug(
-                    "gd_suncere_station_hour_weather_fields_removed",
-                    weather_fields=weather_fields
-                )
-            else:
-                logger.debug(
-                    "gd_suncere_station_hour_weather_fields_included"
-                )
-
-            # 对小时数据浓度值应用修约规则（按原始监测数据规则：保留整数位）
-            def safe_float(value, default=0.0):
-                """安全转换为浮点数"""
-                if value is None or value == '' or value == '-':
-                    return default
-                try:
-                    return float(value)
-                except (TypeError, ValueError):
-                    return default
-
-            for record in standardized_records:
-                measurements = record.get("measurements", {})
-
-                # 提取原始浓度值
-                pm25_raw = safe_float(measurements.get("PM2_5") or measurements.get("pm2_5") or
-                                    record.get("pm2_5") or record.get("PM2_5"))
-                pm10_raw = safe_float(measurements.get("PM10") or measurements.get("pm10") or
-                                    record.get("pm10") or record.get("PM10"))
-                so2_raw = safe_float(measurements.get("SO2") or measurements.get("so2") or
-                                   record.get("so2") or record.get("SO2"))
-                no2_raw = safe_float(measurements.get("NO2") or measurements.get("no2") or
-                                   record.get("no2") or record.get("NO2"))
-                co_raw = safe_float(measurements.get("CO") or measurements.get("co") or
-                                  record.get("co") or record.get("CO"))
-                o3_8h_raw = safe_float(measurements.get("O3_8h") or measurements.get("o3_8h") or
-                                    record.get("o3_8h") or record.get("O3_8h"))
-
-                # 应用修约规则并更新 measurements
-                # 0位小数转为整数类型，避免显示 .0
-                measurements['PM2_5'] = int(apply_rounding(pm25_raw, 'PM2_5', 'raw_data'))
-                measurements['PM10'] = int(apply_rounding(pm10_raw, 'PM10', 'raw_data'))
-                measurements['SO2'] = int(apply_rounding(so2_raw, 'SO2', 'raw_data'))
-                measurements['NO2'] = int(apply_rounding(no2_raw, 'NO2', 'raw_data'))
-                measurements['CO'] = apply_rounding(co_raw, 'CO', 'raw_data')  # CO保留1位小数
-                measurements['O3_8h'] = int(apply_rounding(o3_8h_raw, 'O3_8h', 'raw_data'))
-
             # 保存到上下文
             data_id = context.data_manager.save_data(
                 data=standardized_records,
                 schema="air_quality_unified",
                 metadata={
+                    "quality": quality, "response_format": response_format,
                     "source": "gd_suncere_api",
                     "query_type": "station_hour",
                     "stations": stations,
@@ -2567,11 +3216,13 @@ class QueryGDSuncereDataTool:
             is_externalized = total_count > 24
 
             return {
-                "status": "success",
+                "status": "partial" if quality["query_partial"] else "success",
                 "success": True,
                 "data": standardized_records[:sample_count],  # 返回前24条供预览
                 "data_id": data_id,
                 "metadata": {
+                    "quality": quality,
+                    "response_format": response_format,
                     "tool_name": "query_gd_suncere_station_hour",
                     "total_records": total_count,
                     "returned_records": sample_count,
@@ -2584,7 +3235,7 @@ class QueryGDSuncereDataTool:
                     "schema_version": "v2.0",  # UDF v2.0 标记
                     "source": "gd_suncere_api"
                 },
-                "summary": f"成功获取 {', '.join(stations)} 的小时数据共 {total_count} 条，已保存为 {data_id}。{'（完整数据已外部化存储，当前仅返回前24条样本）' if is_externalized else ''}"
+                "summary": f"成功获取 {', '.join(stations)} 的小时数据共 {total_count} 条，已保存为 {data_id}。{'（完整数据已外部化存储，当前仅返回前24条样本）' if is_externalized else ''}" + quality_note
             }
 
         except Exception as e:
@@ -2755,7 +3406,8 @@ def execute_query_gd_suncere_city_day(
     cal_area_type: int = 0,
     skip_count: int = 0,
     max_result_count: int = 1000,
-    enable_sand_deduction: Optional[bool] = None
+    enable_sand_deduction: Optional[bool] = None,
+    response_format: str = "display",
 ) -> Dict[str, Any]:
     """
     执行城市日报数据查询
@@ -2765,7 +3417,7 @@ def execute_query_gd_suncere_city_day(
         start_date: 开始日期，格式 "YYYY-MM-DD"
         end_date: 结束日期，格式 "YYYY-MM-DD"
         context: 执行上下文
-        data_type: 数据类型（0原始实况，1审核实况，2原始标况，3审核标况）；None时底层自动近三天原始、三天外审核
+        data_type: 数据类型（0原始实况，1审核实况，2原始标况，3审核标况）；None时底层自动今天及此前3个自然日原始、更早审核
         sand_type: 接口扣沙类型（0不扣沙，1扣沙；默认1扣沙）
         ns_type: 标准类型（2新国标，1旧国标）；默认2
         cal_area_type: 统计类型（0总站，2省站，3国控，4国控+省控，5国控+省控(除区域)）；默认0
@@ -2777,6 +3429,7 @@ def execute_query_gd_suncere_city_day(
         查询结果字典
     """
     return QueryGDSuncereDataTool.query_city_day_data(
+        response_format=response_format,
         cities=cities,
         start_date=start_date,
         end_date=end_date,
@@ -2801,11 +3454,10 @@ def execute_query_gd_suncere_district_day(
     sand_type: Optional[int] = 1,
     ns_type: int = 2,
     cal_area_type: int = 0,
-    skip_count: int = 0,
-    max_result_count: int = 20,
+    response_format: str = "display",
 ) -> Dict[str, Any]:
     """
-    执行区县日报数据查询。
+    执行区县日报数据查询（内部自动完整分页）。
 
     Args:
         start_time: 开始时间，格式 "YYYY-MM-DD HH:MM:SS"
@@ -2818,13 +3470,12 @@ def execute_query_gd_suncere_district_day(
         sand_type: 扣沙类型：0不扣沙，1扣沙；默认1
         ns_type: 标准类型：2新国标，1旧国标
         cal_area_type: 统计类型：0国控+省控，1省控，2国控；默认0
-        skip_count: 分页跳过数
-        max_result_count: 每页结果数
 
     Returns:
         查询结果字典
     """
     return QueryGDSuncereDataTool.query_district_day_data(
+        response_format=response_format,
         start_time=start_time,
         end_time=end_time,
         context=context,
@@ -2835,8 +3486,94 @@ def execute_query_gd_suncere_district_day(
         sand_type=sand_type,
         ns_type=ns_type,
         cal_area_type=cal_area_type,
-        skip_count=skip_count,
-        max_result_count=max_result_count,
+    )
+
+
+def execute_query_gd_suncere_district_hour(
+    start_time: str,
+    end_time: str,
+    context: ExecutionContext,
+    districts: Optional[List[str]] = None,
+    cities: Optional[List[str]] = None,
+    district_codes: Optional[List[str]] = None,
+    data_type: Optional[int] = None,
+    ns_type: int = 2,
+    cal_area_type: int = 0,
+    response_format: str = "display",
+) -> Dict[str, Any]:
+    """执行区县小时数据查询（内部自动完整分页）。"""
+    return QueryGDSuncereDataTool.query_district_hour_data(
+        response_format=response_format,
+        start_time=start_time,
+        end_time=end_time,
+        context=context,
+        districts=districts,
+        cities=cities,
+        district_codes=district_codes,
+        data_type=data_type,
+        ns_type=ns_type,
+        cal_area_type=cal_area_type,
+    )
+
+
+def execute_query_gd_suncere_city_publish(
+    start_time: str,
+    context: ExecutionContext,
+    granularity: str = "day",
+    end_time: Optional[str] = None,
+    cities: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    """执行城市官方发布数据查询（内部自动完整分页）。"""
+    return QueryGDSuncereDataTool.query_city_publish_data(
+        granularity=granularity,
+        start_time=start_time,
+        context=context,
+        end_time=end_time,
+        cities=cities,
+    )
+
+
+def execute_query_gd_suncere_city_rank(
+    context: ExecutionContext,
+    granularity: str = "daily",
+    time_point: Optional[str] = None,
+    start_time: Optional[str] = None,
+    end_time: Optional[str] = None,
+    area_code: str = "440000",
+    column_key: Optional[str] = None,
+    order: str = "ascend",
+    keywords: Optional[str] = None,
+) -> Dict[str, Any]:
+    """执行官方城市排名查询。"""
+    return QueryGDSuncereDataTool.query_city_rank_data(
+        context=context,
+        granularity=granularity,
+        time_point=time_point,
+        start_time=start_time,
+        end_time=end_time,
+        area_code=area_code,
+        column_key=column_key,
+        order=order,
+        keywords=keywords,
+    )
+
+
+def execute_query_gd_suncere_data_center_publish(
+    context: ExecutionContext,
+    granularity: str = "daily",
+    time_point: Optional[str] = None,
+    start_time: Optional[str] = None,
+    end_time: Optional[str] = None,
+    area_code: str = "440000",
+) -> Dict[str, Any]:
+    """执行数据中心发布数据查询。"""
+    return QueryGDSuncereDataTool.query_data_center_publish_data(
+        context=context,
+        granularity=granularity,
+        time_point=time_point,
+        start_time=start_time,
+        end_time=end_time,
+        area_code=area_code,
     )
 
 
@@ -2848,7 +3585,9 @@ def execute_query_gd_suncere_station_hour(
     include_weather: bool = True,
     ns_type: int = 2,
     skip_count: int = 0,
-    max_result_count: int = 1000
+    max_result_count: int = 1000,
+    response_format: str = "display",
+    data_type: Optional[int] = None,
 ) -> Dict[str, Any]:
     """
     执行站点小时数据查询（实际使用城市小时数据 API）
@@ -2884,6 +3623,8 @@ def execute_query_gd_suncere_station_hour(
         某些站点的气象字段可能返回空值或无效值（如 -99.000），这是数据源的正常情况。
     """
     return QueryGDSuncereDataTool.query_city_hour_data(
+        response_format=response_format,
+        data_type=data_type,
         cities=cities,
         start_time=start_time,
         end_time=end_time,
@@ -2906,7 +3647,8 @@ def execute_query_gd_suncere_station_hour_real(
     data_type: Optional[int] = None,
     ns_type: int = 2,
     skip_count: int = 0,
-    max_result_count: int = 1000
+    max_result_count: int = 1000,
+    response_format: str = "display",
 ) -> Dict[str, Any]:
     """
     执行站点级别小时数据查询（真实站点数据）
@@ -3069,15 +3811,13 @@ def execute_query_gd_suncere_station_hour_real(
             unmatched_cities=unmatched_cities
         )
 
-        # 智能计算 DataSource 参数；未指定时按结束时间自动判定，解析失败会回退原始实况
-        if data_type is not None:
-            resolved_data_type, data_source_fallback = data_type, False
-        else:
-            resolved_data_type, data_source_fallback = QueryGDSuncereDataTool.calculate_data_source_detail(end_time)
+        resolved_data_type = select_hour_type(start_time, end_time, data_type, response_format)
+        data_source_fallback = False
         unmatched = unmatched_stations + unmatched_cities
 
         # 调用站点小时数据 API
         response = api_client.query_station_hour_data(
+            response_format=response_format,
             station_codes=station_codes,
             start_time=start_time,
             end_time=end_time,
@@ -3087,12 +3827,12 @@ def execute_query_gd_suncere_station_hour_real(
             max_result_count=max_result_count
         )
 
-        if not response.get("success"):
+        if response.get("success") is not True:
             error_msg = response.get("msg", "Unknown error")
             raise Exception(f"API 查询失败: {error_msg}")
 
         # 提取结果
-        raw_records = response.get("result", [])
+        raw_records = require_rows(response.get("result"))
 
         if not raw_records:
             logger.warning(
@@ -3112,6 +3852,7 @@ def execute_query_gd_suncere_station_hour_real(
                 "data_type": resolved_data_type,
                 "data_source_fallback": data_source_fallback,
                 "ns_type": ns_type,
+                "response_format": response_format,
                 "row_count": 0,
                 "message": "查询成功但无数据返回"
             }
@@ -3139,29 +3880,12 @@ def execute_query_gd_suncere_station_hour_real(
 
         # 数据标准化
         standardizer = get_data_standardizer()
-        standardized_records = standardizer.standardize(raw_records)
-
-        # 根据 include_weather 参数决定是否保留气象字段
-        if not include_weather:
-            # 移除气象字段（保持当前默认行为）
-            weather_fields = [
-                'wind_speed_10m', 'wind_direction_10m',
-                'temperature_2m', 'relative_humidity_2m',
-                'surface_pressure', 'wind_gusts_10m',
-                'precipitation', 'cloud_cover', 'visibility'
-            ]
-            for record in standardized_records:
-                measurements = record.get('measurements', {})
-                for field in weather_fields:
-                    measurements.pop(field, None)
-            logger.debug(
-                "gd_suncere_station_hour_real_weather_fields_removed",
-                weather_fields=weather_fields
-            )
-        else:
-            logger.debug(
-                "gd_suncere_station_hour_real_weather_fields_included"
-            )
+        standardized_records, quality, quality_note = normalize(
+            raw_records, standardizer, "station", weather=include_weather, expected=station_codes,
+            window=(start_time, end_time), hourly=True, response_format=response_format,
+            data_type=resolved_data_type, ns_type=ns_type, segments=response.get("completed_segments", ()),
+            gaps=response.get("failed_segments", ()),
+        )
 
         # 补充 station_name 和 station_type 字段
         for record in standardized_records:
@@ -3188,101 +3912,12 @@ def execute_query_gd_suncere_station_hour_real(
             else:
                 record["station_type"] = "未知"
 
-        # 对小时数据浓度值应用修约规则（按原始监测数据规则：保留整数位）
-        def safe_float(value, default=0.0):
-            if value is None or value == '' or value == '-':
-                return default
-            try:
-                return float(value)
-            except (TypeError, ValueError):
-                return default
-
-        for record in standardized_records:
-            measurements = record.get("measurements", {})
-
-            pm25_raw = safe_float(measurements.get("PM2_5") or measurements.get("pm2_5") or
-                                record.get("pm2_5") or record.get("PM2_5"))
-            pm10_raw = safe_float(measurements.get("PM10") or measurements.get("pm10") or
-                                record.get("pm10") or record.get("PM10"))
-            so2_raw = safe_float(measurements.get("SO2") or measurements.get("so2") or
-                               record.get("so2") or record.get("SO2"))
-            no2_raw = safe_float(measurements.get("NO2") or measurements.get("no2") or
-                               record.get("no2") or record.get("NO2"))
-            co_raw = safe_float(measurements.get("CO") or measurements.get("co") or
-                              record.get("co") or record.get("CO"))
-            o3_8h_raw = safe_float(measurements.get("O3_8h") or measurements.get("o3_8h") or
-                                record.get("o3_8h") or record.get("O3_8h"))
-
-            measurements['PM2_5'] = int(apply_rounding(pm25_raw, 'PM2_5', 'raw_data'))
-            measurements['PM10'] = int(apply_rounding(pm10_raw, 'PM10', 'raw_data'))
-            measurements['SO2'] = int(apply_rounding(so2_raw, 'SO2', 'raw_data'))
-            measurements['NO2'] = int(apply_rounding(no2_raw, 'NO2', 'raw_data'))
-            measurements['CO'] = apply_rounding(co_raw, 'CO', 'raw_data')
-            measurements['O3_8h'] = int(apply_rounding(o3_8h_raw, 'O3_8h', 'raw_data'))
-
-        # 新标准查询时重算 IAQI、AQI 和首要污染物；旧标准查询保留接口返回口径。
-        if ns_type == 2:
-            import math
-            for record in standardized_records:
-                measurements = record.get("measurements", {})
-
-                pm25 = safe_float(measurements.get("PM2_5"))
-                pm10 = safe_float(measurements.get("PM10"))
-                so2 = safe_float(measurements.get("SO2"))
-                no2 = safe_float(measurements.get("NO2"))
-                co = safe_float(measurements.get("CO"))
-                o3_8h = safe_float(measurements.get("O3_8h"))
-
-                pm25_iaqi = math.ceil(calculate_iaqi(pm25, 'PM2_5', 'new'))
-                pm10_iaqi = math.ceil(calculate_iaqi(pm10, 'PM10', 'new'))
-                so2_iaqi = math.ceil(calculate_iaqi(so2, 'SO2', 'new'))
-                no2_iaqi = math.ceil(calculate_iaqi(no2, 'NO2', 'new'))
-                co_iaqi = math.ceil(calculate_iaqi(co, 'CO', 'new'))
-                o3_8h_iaqi = math.ceil(calculate_iaqi(o3_8h, 'O3_8h', 'new'))
-
-                measurements['PM2_5_IAQI'] = pm25_iaqi
-                measurements['PM10_IAQI'] = pm10_iaqi
-                measurements['SO2_IAQI'] = so2_iaqi
-                measurements['NO2_IAQI'] = no2_iaqi
-                measurements['CO_IAQI'] = co_iaqi
-                measurements['O3_8h_IAQI'] = o3_8h_iaqi
-
-                aqi = max(pm25_iaqi, pm10_iaqi, so2_iaqi, no2_iaqi, co_iaqi, o3_8h_iaqi)
-                measurements['AQI'] = aqi
-
-                if aqi > 50:
-                    pollutants_with_iaqi = {
-                        'PM2_5': pm25_iaqi,
-                        'PM10': pm10_iaqi,
-                        'SO2': so2_iaqi,
-                        'NO2': no2_iaqi,
-                        'CO': co_iaqi,
-                        'O3_8h': o3_8h_iaqi
-                    }
-                    primary_pollutants = [p for p, iaqi in pollutants_with_iaqi.items() if iaqi == aqi]
-                    primary_pollutant_map = {
-                        'PM2_5': 'PM2.5',
-                        'PM10': 'PM10',
-                        'SO2': 'SO2',
-                        'NO2': 'NO2',
-                        'CO': 'CO',
-                        'O3_8h': 'O3'
-                    }
-                    primary_pollutants_zh = [primary_pollutant_map.get(p, p) for p in primary_pollutants]
-                    record['primary_pollutant'] = ', '.join(primary_pollutants_zh) if primary_pollutants_zh else '-'
-                else:
-                    record['primary_pollutant'] = '-'
-
-            logger.info(
-                "station_hour_new_standard_indices_calculated",
-                record_count=len(standardized_records)
-            )
-
         # 保存到上下文
         data_id = context.data_manager.save_data(
             data=standardized_records,
             schema="air_quality_unified",
             metadata={
+                "quality": quality, "response_format": response_format,
                 "source": "gd_suncere_api",
                 "query_type": "station_hour",
                 "cities": cities,
@@ -3307,8 +3942,9 @@ def execute_query_gd_suncere_station_hour_real(
         total_count = len(standardized_records)
         sample_count = min(24, total_count)
         is_externalized = total_count > 24
-        limit_hint = _limit_hint(total_count, max_result_count)
         success_metadata = {
+            "quality": quality,
+            "response_format": response_format,
             "tool_name": "query_gd_suncere_station_hour",
             "total_records": total_count,
             "returned_records": sample_count,
@@ -3322,8 +3958,6 @@ def execute_query_gd_suncere_station_hour_real(
             "data_source_fallback": data_source_fallback,
             "ns_type": ns_type,
             "standard": "HJ 633-2026" if ns_type == 2 else "HJ 633-2013",
-            "max_result_count": max_result_count,
-            "skip_count": skip_count,
             "schema_version": "v2.0",
             "source": "gd_suncere_api"
         }
@@ -3333,7 +3967,7 @@ def execute_query_gd_suncere_station_hour_real(
             success_metadata["unresolved_cities"] = unmatched_cities
 
         return {
-            "status": "partial" if unmatched else "success",
+            "status": "partial" if unmatched or quality["query_partial"] else "success",
             "success": True,
             "data": standardized_records[:sample_count],
             "data_id": data_id,
@@ -3343,7 +3977,7 @@ def execute_query_gd_suncere_station_hour_real(
                 f" 在 {start_time} 至 {end_time} 的小时数据（{_data_type_label(resolved_data_type)}口径）"
                 + _data_source_fallback_note(data_source_fallback)
                 + f"共 {total_count} 条，已保存为 {data_id}。"
-                + (f"{limit_hint}。" if limit_hint else "")
+                + quality_note
                 + ("（完整数据已外部化存储，当前仅返回前24条样本）" if is_externalized else "")
                 + _unresolved_note(unmatched, "站点/城市")
             ),
@@ -3394,277 +4028,6 @@ def execute_query_gd_suncere_regional_comparison(
     )
 
 
-def execute_query_gd_suncere_report(
-    cities: List[str],
-    start_time: str,
-    end_time: str,
-    time_type: int = 8,
-    area_type: int = 2,
-    pollutant_codes: Optional[List[str]] = None,
-    context: Optional[ExecutionContext] = None
-) -> Dict[str, Any]:
-    """
-    执行综合统计报表查询
-
-    支持周报、月报、季报、年报、任意时间综合报表数据查询
-
-    Args:
-        cities: 城市名称列表
-        start_time: 开始时间，格式 "YYYY-MM-DD HH:MM:SS"
-        end_time: 结束时间，格式 "YYYY-MM-DD HH:MM:SS"
-        time_type: 报表类型，3=周报, 4=月报, 5=季报, 7=年报, 8=任意时间（默认8）
-        area_type: 区域类型，0=站点, 1=区县, 2=城市（默认2）
-        pollutant_codes: 污染物代码列表（可选），如 ["PM2.5", "SO2"]
-        context: 执行上下文
-
-    Returns:
-        查询结果字典
-    """
-    logger.info(
-        "query_gd_suncere_report_start",
-        cities=cities,
-        start_time=start_time,
-        end_time=end_time,
-        time_type=time_type,
-        area_type=area_type,
-        pollutant_codes=pollutant_codes
-    )
-
-    try:
-        api_client = get_gd_suncere_api_client()
-
-        # 转换城市名称为编码（规范 §3：未匹配城市必须显式点名，不得混入已查询范围）
-        city_codes, unmatched_compare_cities = QueryGDSuncereDataTool.geo_resolver.resolve_city_codes_with_unmatched(cities)
-
-        resolved_compare_cities = [
-            c for c in cities if c not in unmatched_compare_cities
-        ]
-
-        if not city_codes:
-            candidates = {
-                name: QueryGDSuncereDataTool.geo_resolver.get_close_candidates(
-                    name, QueryGDSuncereDataTool.geo_resolver.CITY_CODE_MAP.keys())
-                for name in unmatched_compare_cities
-            }
-            return {
-                "status": "failed",
-                "success": False,
-                "data": None,
-                "metadata": {
-                    "tool_name": "query_gd_suncere_report_compare",
-                    "cities": cities,
-                    "unresolved_cities": unmatched_compare_cities,
-                    "name_candidates": candidates,
-                    "time_point": time_point,
-                    "contrast_time": contrast_time,
-                    "error": "未找到任何有效的城市代码，查询未执行",
-                },
-                "summary": (
-                    f"城市 {_candidate_text(candidates)} 未匹配到城市编码，对比报表查询未执行"
-                ),
-            }
-
-        # 智能计算 DataSource 参数
-        data_source = QueryGDSuncereDataTool.calculate_data_source(end_time)
-
-        # 调用 API 综合统计报表查询
-        # 参考 Vanna 实现：使用 GetReportForRangeListFilterAsync 端点
-        endpoint = "/api/airprovinceproduct/dataanalysis/ReportDataQuery/GetReportForRangeListFilterAsync"
-
-        # 构造请求参数
-        payload = {
-            "AreaType": area_type,
-            "TimeType": time_type,
-            "TimePoint": [start_time, end_time],
-            "StationCode": city_codes,
-            "DataSource": data_source
-        }
-
-        # 添加污染物代码过滤（可选）
-        if pollutant_codes:
-            # 转换污染物代码格式（如 "PM2.5" -> "pM2_5"）
-            mapped_codes = []
-            for code in pollutant_codes:
-                # 标准化污染物代码
-                code_upper = code.upper().replace(".", "_")
-                if code_upper.startswith("PM"):
-                    code_upper = code_upper.replace("PM", "pM") + "_"
-                elif code_upper in ["SO2", "NO2", "O3", "CO"]:
-                    code_upper = code_upper.lower()
-                mapped_codes.append(code_upper)
-            payload["PollutantCode"] = mapped_codes
-
-        logger.info(
-            "query_report_calling_api",
-            endpoint=endpoint,
-            payload=payload
-        )
-
-        # 使用 _make_request 调用 API
-        token = api_client.get_token()
-        headers = {
-            "Authorization": f"Bearer {token}",
-            "SysCode": "SunAirProvince",
-            "syscode": "SunAirProvince",
-            "Content-Type": "application/json"
-        }
-
-        url = f"{api_client.BASE_URL}{endpoint}"
-
-        import requests
-        response = requests.post(
-            url,
-            headers=headers,
-            json=payload,
-            timeout=30
-        )
-
-        if response.status_code != 200:
-            raise Exception(f"API 请求失败: {response.status_code} - {response.text}")
-
-        response_data = response.json()
-
-        if not response_data.get("success"):
-            error_msg = response_data.get("msg", "Unknown error")
-            raise Exception(f"API 查询失败: {error_msg}")
-
-        # 提取结果 - 处理不同的响应格式
-        result = response_data.get("result")
-
-        # 处理不同的响应格式
-        if isinstance(result, list):
-            # result 直接是列表
-            raw_records = result
-        elif isinstance(result, dict):
-            # result 是字典，提取 items
-            raw_records = result.get("items", [])
-        elif result is None:
-            raw_records = []
-        else:
-            # 无法解释的响应不是零行：抛出后由统一错误信封报告 failed
-            raise Exception(
-                f"API 响应结构无法解释（result 为 {type(result).__name__}），"
-                "本次无法确认是否有匹配记录"
-            )
-
-        logger.info(
-            "query_report_response_parsed",
-            result_type=type(result).__name__,
-            record_count=len(raw_records) if raw_records else 0
-        )
-
-        if not raw_records:
-            logger.warning(
-                "query_report_no_data",
-                cities=cities,
-                time_range=f"{start_time} to {end_time}"
-            )
-            return {
-                "status": "empty",
-                "success": True,
-                "data": [],
-                "metadata": {
-                    "tool_name": "query_gd_suncere_report",
-                    "cities": cities,
-                    "time_range": f"{start_time} to {end_time}",
-                    "time_type": time_type,
-                    "area_type": area_type,
-                    "message": "查询成功但无数据返回"
-                },
-                "summary": f"未找到 {', '.join(cities)} 在指定时间段的综合报表数据"
-            }
-
-        logger.info(
-            "query_report_data_received",
-            record_count=len(raw_records)
-        )
-
-        # 数据标准化（如果提供了 context）
-        standardized_records = raw_records
-        if context:
-            standardizer = get_data_standardizer()
-            standardized_records = standardizer.standardize(raw_records)
-
-            logger.info(
-                "gd_suncere_report_standardized",
-                raw_count=len(raw_records),
-                standardized_count=len(standardized_records)
-            )
-
-            # 保存到上下文
-            data_id = context.data_manager.save_data(
-                data=standardized_records,
-                schema="air_quality_unified",
-                metadata={
-                    "source": "gd_suncere_api",
-                    "query_type": "report",
-                    "cities": cities,
-                    "time_range": f"{start_time} to {end_time}",
-                    "time_type": time_type,
-                    "area_type": area_type,
-                    "schema_version": "v2.0",
-                    "field_mapping_applied": True,
-                    "field_mapping_info": standardizer.get_field_mapping_info() if standardizer else {}
-                }
-            )
-
-            logger.info(
-                "gd_suncere_report_saved",
-                data_id=data_id,
-                record_count=len(standardized_records)
-            )
-
-            # 计算返回样本数量
-            total_count = len(standardized_records)
-            sample_count = min(24, total_count)
-            is_externalized = total_count > 24
-
-            return {
-                "status": "success",
-                "success": True,
-                "data": standardized_records[:sample_count],  # 返回前24条供预览
-                "data_id": data_id,
-                "metadata": {
-                    "tool_name": "query_gd_suncere_report",
-                    "total_records": total_count,
-                    "returned_records": sample_count,
-                    "externalized": is_externalized,  # 明确标记是否已外部化
-                    "externalization_note": "完整数据已外部化存储，当前仅返回前24条样本。完整数据可通过 data_id 访问。" if is_externalized else "数据量小，未触发外部化。",
-                    "cities": cities,
-                    "time_range": f"{start_time} to {end_time}",
-                    "time_type": time_type,
-                    "area_type": area_type,
-                    "schema_version": "v2.0",
-                    "source": "gd_suncere_api"
-                },
-                "summary": f"成功获取 {', '.join(cities)} 的综合报表数据共 {total_count} 条，已保存为 {data_id}。{'（完整数据已外部化存储，当前仅返回前24条样本）' if is_externalized else ''}"
-            }
-
-        # 没有 context 时直接返回数据
-        return {
-            "status": "success",
-            "success": True,
-            "data": raw_records[:24],
-            "metadata": {
-                "tool_name": "query_gd_suncere_report",
-                "total_records": len(raw_records),
-                "returned_records": min(24, len(raw_records)),
-                "cities": cities,
-                "time_range": f"{start_time} to {end_time}",
-                "time_type": time_type,
-                "area_type": area_type,
-                "source": "gd_suncere_api"
-            },
-            "summary": f"成功获取 {', '.join(cities)} 的综合报表数据共 {len(raw_records)} 条"
-        }
-
-    except Exception as e:
-        logger.error(
-            "query_gd_suncere_report_failed",
-            error=str(e),
-            error_type=type(e).__name__
-        )
-        return QueryGDSuncereDataTool._create_error_response(str(e))
 
 
 def execute_query_gd_suncere_district_report(
@@ -3682,7 +4045,7 @@ def execute_query_gd_suncere_district_report(
     sand_type: int = 1,
     skip_count: int = 0,
     max_result_count: int = 24,  # 恢复默认值为24
-    return_all: bool = False,  # 新增参数：是否返回所有数据
+    return_all: bool = False,
 ) -> Dict[str, Any]:
     """
     执行区县统计报表查询。
@@ -3690,7 +4053,7 @@ def execute_query_gd_suncere_district_report(
     支持月度(time_type=4)、年度(time_type=7)和任意时段(time_type=8，默认)。
 
     Args:
-        return_all: 是否循环分页获取所有数据。True=获取全部，False=只取前24条（默认）。
+        return_all: 兼容旧调用；Filter 始终一次返回完整列表。
     """
     logger.info(
         "query_gd_suncere_district_report_start",
@@ -3776,131 +4139,25 @@ def execute_query_gd_suncere_district_report(
             for code in resolved_codes
         ]
 
-        # 根据return_all参数决定是否分页获取所有数据
-        failed_page: Optional[Dict[str, Any]] = None
-        if return_all:
-            # 循环分页获取所有数据
-            all_raw_records = []
-            current_skip = 0
-            page_size = 500  # 每页500条
-            has_more_data = True
-
-            while has_more_data:
-                payload = {
-                    "skipCount": current_skip,
-                    "maxResultCount": page_size,
-                    "areaType": area_type,
-                    "timeType": time_type,
-                    "stationCode": resolved_codes,
-                "timePoint": [start_time, end_time],
-                "calAreaType": cal_area_type,
-                "dataSource": data_source,
-                "nsType": ns_type,
-                "sandType": sand_type,
-                }
-
-                logger.info(
-                    "query_district_report_page",
-                    page=current_skip // page_size + 1,
-                    skip_count=current_skip,
-                    page_size=page_size,
-                )
-
-                response_data = api_client._make_request(endpoint, payload, method="POST", timeout=60)
-                if not response_data.get("success"):
-                    error_msg = response_data.get("msg", "Unknown error")
-                    logger.error("api_page_failed", page=current_skip // page_size + 1, error=error_msg)
-                    if current_skip == 0:
-                        # 第一页就失败，抛出异常
-                        raise Exception(f"API 查询失败: {error_msg}")
-                    # 非首页失败：已取到的部分可用，但缺页必须随结果报告，不能记成完整成功
-                    failed_page = {
-                        "page": current_skip // page_size + 1,
-                        "reason": sanitize_error_text(error_msg),
-                    }
-                    break
-
-                result_payload = response_data.get("result", [])
-                page_records = []
-                if isinstance(result_payload, dict):
-                    page_total_count = result_payload.get("totalCount")
-                    page_records = result_payload.get("items", [])
-                elif isinstance(result_payload, list):
-                    page_records = result_payload
-                else:
-                    # 响应结构无法解释：不能当成“没有更多数据”
-                    reason = f"响应结构无法解释（result 为 {type(result_payload).__name__}）"
-                    if current_skip == 0:
-                        raise Exception(f"API {reason}")
-                    failed_page = {"page": current_skip // page_size + 1, "reason": reason}
-                    break
-
-                if not page_records:
-                    # 没有更多数据
-                    has_more_data = False
-                    logger.info("page_no_more_data", page=current_skip // page_size + 1)
-                    break
-
-                all_raw_records.extend(page_records)
-                logger.info("page_success", page=current_skip // page_size + 1, records=len(page_records), total=len(all_raw_records))
-
-                # 检查是否还有更多数据
-                if len(page_records) < page_size:
-                    # 返回的数据少于页大小，说明是最后一页
-                    has_more_data = False
-                else:
-                    # 继续下一页
-                    current_skip += page_size
-
-            raw_records = all_raw_records
-            api_total_count = len(raw_records)
-
-        else:
-            # 不分页：只获取单页数据（使用原始max_result_count）
-            payload = {
-                "skipCount": skip_count,
-                "maxResultCount": max_result_count,
-                "areaType": area_type,
-                "timeType": time_type,
-                "stationCode": resolved_codes,
-                "timePoint": [start_time, end_time],
-                "calAreaType": cal_area_type,
-                "dataSource": data_source,
-                "nsType": ns_type,
-                "sandType": sand_type,
+        # Filter 返回完整列表。即使恰好有 500 行也不能再请求下一页。
+        payload = {
+            "areaType": area_type, "timeType": time_type, "stationCode": resolved_codes,
+            "timePoint": [start_time, end_time], "calAreaType": cal_area_type,
+            "dataSource": data_source, "nsType": ns_type, "sandType": sand_type,
+        }
+        response_data = api_client._make_request(endpoint, payload, method="POST", timeout=60)
+        if response_data.get("success") is not True:
+            raise ValueError("区县报表请求失败")
+        try:
+            raw_records = require_rows(response_data.get("result"))
+        except ValueError:
+            return {
+                "status": "failed", "success": False, "data": None,
+                "metadata": {"tool_name": "query_gd_suncere_district_report",
+                             "error": "unexpected_response_structure"},
+                "summary": "区县统计报表接口返回结构无法解释，本次无法确认是否有匹配记录",
             }
-
-            response_data = api_client._make_request(endpoint, payload, method="POST", timeout=60)
-            if not response_data.get("success"):
-                error_msg = response_data.get("msg", "Unknown error")
-                logger.error("api_request_failed", error=error_msg)
-                raise Exception(f"API 查询失败: {error_msg}")
-
-            result_payload = response_data.get("result", [])
-            if isinstance(result_payload, dict):
-                raw_records = result_payload.get("items", [])
-                api_total_count = result_payload.get("totalCount", len(raw_records))
-            elif isinstance(result_payload, list):
-                raw_records = result_payload
-                api_total_count = len(raw_records)
-            else:
-                # 无法解释的响应不是零行
-                return {
-                    "status": "failed",
-                    "success": False,
-                    "data": None,
-                    "metadata": {
-                        "tool_name": "query_gd_suncere_district_report",
-                        "district_codes": resolved_codes,
-                        "district_names": district_names,
-                        "time_range": f"{start_time} to {end_time}",
-                        "error": "unexpected_response_structure",
-                    },
-                    "summary": (
-                        f"区县统计报表接口返回结构无法解释（result 为 {type(result_payload).__name__}），"
-                        "本次无法确认是否有匹配记录"
-                    ),
-                }
+        api_total_count = len(raw_records)
 
         result_metadata: Dict[str, Any] = {
             "tool_name": "query_gd_suncere_district_report",
@@ -3923,10 +4180,8 @@ def execute_query_gd_suncere_district_report(
 
         if not raw_records:
             result_metadata.update(row_count=0, message="查询成功但无数据返回")
-            if failed_page:
-                result_metadata["failed_page"] = failed_page
             return {
-                "status": "partial" if (unmatched or failed_page) else "empty",
+                "status": "partial" if unmatched else "empty",
                 "success": True,
                 "data": [],
                 "metadata": result_metadata,
@@ -3936,11 +4191,14 @@ def execute_query_gd_suncere_district_report(
                 ),
             }
 
-        standardized_records = raw_records
+        envelope = {"metadata": result_metadata, "summary": "",
+                    "status": "partial" if unmatched else "success"}
+        standardized_records = check_report(
+            envelope, raw_records, resolved_codes, area="district",
+            name_codes=dict(zip(district_names, resolved_codes)),
+        )
         data_id = None
         if context:
-            standardizer = get_data_standardizer()
-            standardized_records = standardizer.standardize(raw_records)
             data_id = context.data_manager.save_data(
                 data=standardized_records,
                 schema="air_quality_unified",
@@ -3957,15 +4215,14 @@ def execute_query_gd_suncere_district_report(
                     "ns_type": ns_type,
                     "sand_type": sand_type,
                     "schema_version": "v2.0",
-                    "field_mapping_applied": True,
-                    "field_mapping_info": standardizer.get_field_mapping_info() if standardizer else {},
+                    "field_mapping_applied": False,
+                    "participants": result_metadata["participants"],
                 },
             )
 
         total_count = len(standardized_records)
         sample_count = total_count  # 返回全部数据，不再限制24条
         is_externalized = total_count > 24
-        limit_hint = _limit_hint(total_count, None if return_all else max_result_count, api_total_count)
 
         result_metadata.update(
             total_records=total_count,
@@ -3978,21 +4235,18 @@ def execute_query_gd_suncere_district_report(
                 if is_externalized else "数据量小，未触发外部化。"
             ),
         )
-        if failed_page:
-            result_metadata["failed_page"] = failed_page
 
         return {
-            "status": "partial" if (unmatched or failed_page) else "success",
+            "status": envelope["status"],
             "success": True,
             "data": standardized_records,  # 返回全部数据
             "data_id": data_id,
             "metadata": result_metadata,
             "summary": (
                 f"成功获取区县 {', '.join(district_names)} 在 {start_time} 至 {end_time} 的区县统计报表数据"
-                f"共 {total_count} 条，区县数量 {len(resolved_codes)}，已保存为 {data_id}。"
-                + (f"{limit_hint}。" if limit_hint else "")
-                + (f"第 {failed_page['page']} 页起查询失败（{failed_page['reason']}），其后数据缺失。"
-                   if failed_page else "")
+                f"共 {total_count} 条，区县数量 {len(resolved_codes)}。"
+                + (f"已保存为 {data_id}" if data_id else "")
+                + envelope["summary"]
                 + _unresolved_note(unmatched, "区县/城市")
             ),
         }
@@ -4012,306 +4266,6 @@ def execute_query_gd_suncere_district_report(
         )
 
 
-def execute_query_gd_suncere_report_compare(
-    cities: List[str],
-    time_point: List[str],
-    contrast_time: List[str],
-    time_type: int = 8,
-    area_type: int = 2,
-    pollutant_codes: Optional[List[str]] = None,
-    context: Optional[ExecutionContext] = None
-) -> Dict[str, Any]:
-    """
-    执行对比分析报表查询
-
-    支持月报、任意时间段对比分析报表数据查询
-
-    Args:
-        cities: 城市名称列表
-        time_point: 当前时间范围，格式 ["YYYY-MM-DD HH:MM:SS", "YYYY-MM-DD HH:MM:SS"]
-        contrast_time: 对比时间范围，格式 ["YYYY-MM-DD HH:MM:SS", "YYYY-MM-DD HH:MM:SS"]
-        time_type: 报表类型，4=月报, 8=任意时间（默认8）
-        area_type: 区域类型，0=站点, 1=区县, 2=城市（默认2）
-        pollutant_codes: 污染物代码列表（可选）
-        context: 执行上下文
-
-    Returns:
-        查询结果字典
-    """
-    logger.info(
-        "query_gd_suncere_report_compare_start",
-        cities=cities,
-        time_point=time_point,
-        contrast_time=contrast_time,
-        time_type=time_type,
-        area_type=area_type,
-        pollutant_codes=pollutant_codes
-    )
-
-    try:
-        api_client = get_gd_suncere_api_client()
-
-        # 转换城市名称为编码（规范 §3：未匹配城市必须显式点名，不得混入已查询范围）
-        city_codes, unmatched_compare_cities = QueryGDSuncereDataTool.geo_resolver.resolve_city_codes_with_unmatched(cities)
-
-        resolved_compare_cities = [
-            c for c in cities if c not in unmatched_compare_cities
-        ]
-
-        if not city_codes:
-            candidates = {
-                name: QueryGDSuncereDataTool.geo_resolver.get_close_candidates(
-                    name, QueryGDSuncereDataTool.geo_resolver.CITY_CODE_MAP.keys())
-                for name in unmatched_compare_cities
-            }
-            return {
-                "status": "failed",
-                "success": False,
-                "data": None,
-                "metadata": {
-                    "tool_name": "query_gd_suncere_report_compare",
-                    "cities": cities,
-                    "unresolved_cities": unmatched_compare_cities,
-                    "name_candidates": candidates,
-                    "time_point": time_point,
-                    "contrast_time": contrast_time,
-                    "error": "未找到任何有效的城市代码，查询未执行",
-                },
-                "summary": (
-                    f"城市 {_candidate_text(candidates)} 未匹配到城市编码，对比报表查询未执行"
-                ),
-            }
-
-        # 智能计算 DataSource 参数（使用当前时间的结束时间）
-        current_end_time = time_point[1] if len(time_point) > 1 else time_point[0]
-        data_source = QueryGDSuncereDataTool.calculate_data_source(current_end_time)
-
-        # 调用 API 对比分析报表查询
-        # 参考 Vanna 实现：使用 GetReportForRangeCompareListFilterAsync 端点
-        endpoint = "/api/airprovinceproduct/dataanalysis/ReportDataQuery/GetReportForRangeCompareListFilterAsync"
-
-        # 构造请求参数
-        payload = {
-            "AreaType": area_type,
-            "TimeType": time_type,
-            "TimePoint": time_point,
-            "ContrastTime": contrast_time,
-            "StationCode": city_codes,
-            "DataSource": data_source
-        }
-
-        # 添加污染物代码过滤（可选）
-        if pollutant_codes:
-            # 转换污染物代码格式
-            mapped_codes = []
-            for code in pollutant_codes:
-                # 标准化污染物代码
-                code_upper = code.upper().replace(".", "_")
-                if code_upper.startswith("PM"):
-                    code_upper = "pM" + code_upper[2:] + "_"
-                elif code_upper in ["SO2", "NO2", "O3", "CO"]:
-                    code_upper = code_upper.lower()
-                mapped_codes.append(code_upper)
-            payload["PollutantCode"] = mapped_codes
-
-        logger.info(
-            "query_report_compare_calling_api",
-            endpoint=endpoint,
-            payload=payload
-        )
-
-        # 使用 _make_request 调用 API
-        token = api_client.get_token()
-        headers = {
-            "Authorization": f"Bearer {token}",
-            "SysCode": "SunAirProvince",
-            "syscode": "SunAirProvince",
-            "Content-Type": "application/json"
-        }
-
-        url = f"{api_client.BASE_URL}{endpoint}"
-
-        import requests
-        response = requests.post(
-            url,
-            headers=headers,
-            json=payload,
-            timeout=30
-        )
-
-        if response.status_code != 200:
-            raise Exception(f"API 请求失败: {response.status_code} - {response.text}")
-
-        response_data = response.json()
-
-        if not response_data.get("success"):
-            error_msg = response_data.get("msg", "Unknown error")
-            raise Exception(f"API 查询失败: {error_msg}")
-
-        # 提取结果：同族接口有列表与分页字典两种形态，其余形态无法解释，不能当成零行
-        result_payload = response_data.get("result", [])
-        if isinstance(result_payload, dict):
-            raw_records = result_payload.get("items", [])
-        elif isinstance(result_payload, list) or result_payload is None:
-            raw_records = result_payload or []
-        else:
-            raise Exception(
-                f"API 响应结构无法解释（result 为 {type(result_payload).__name__}），"
-                "本次无法确认是否有匹配记录"
-            )
-
-        if not raw_records:
-            logger.warning(
-                "query_report_compare_no_data",
-                cities=cities,
-                unmatched=unmatched_compare_cities,
-                time_point=time_point,
-                contrast_time=contrast_time
-            )
-            # 规范（§2 边界表）：部分城市未解析时不得整批报 empty——已解析城市是
-            # "执行后零行"，未解析城市是"未查询"，合并为 partial 点名
-            if unmatched_compare_cities:
-                return {
-                    "status": "partial",
-                    "success": True,
-                    "data": [],
-                    "metadata": {
-                        "tool_name": "query_gd_suncere_report_compare",
-                        "cities": cities,
-                        "unresolved_cities": unmatched_compare_cities,
-                        "time_point": time_point,
-                        "contrast_time": contrast_time,
-                        "time_type": time_type,
-                        "area_type": area_type,
-                        "message": "已解析城市匹配 0 条，另有城市未解析",
-                    },
-                    "summary": (
-                        f"已查询 {', '.join(c for c in cities if c not in unmatched_compare_cities)} "
-                        f"在指定时间段的对比报表，匹配 0 条；"
-                        f"{', '.join(unmatched_compare_cities)} 未匹配到城市编码，未查询"
-                    ),
-                }
-            return {
-                "status": "empty",
-                "success": True,
-                "data": [],
-                "metadata": {
-                    "tool_name": "query_gd_suncere_report_compare",
-                    "cities": cities,
-                    "time_point": time_point,
-                    "contrast_time": contrast_time,
-                    "time_type": time_type,
-                    "area_type": area_type,
-                    "message": "查询成功但无数据返回"
-                },
-                "summary": f"已查询 {', '.join(cities)} 在指定时间段的对比报表，匹配 0 条"
-            }
-
-        logger.info(
-            "query_report_compare_data_received",
-            record_count=len(raw_records)
-        )
-
-        # 数据标准化（如果提供了 context）
-        standardized_records = raw_records
-        if context:
-            standardizer = get_data_standardizer()
-            standardized_records = standardizer.standardize(raw_records)
-
-            logger.info(
-                "gd_suncere_report_compare_standardized",
-                raw_count=len(raw_records),
-                standardized_count=len(standardized_records)
-            )
-
-            # 保存到上下文
-            data_id = context.data_manager.save_data(
-                data=standardized_records,
-                schema="air_quality_unified",
-                metadata={
-                    "source": "gd_suncere_api",
-                    "query_type": "report_compare",
-                    "cities": cities,
-                    "time_point": time_point,
-                    "contrast_time": contrast_time,
-                    "time_type": time_type,
-                    "area_type": area_type,
-                    "schema_version": "v2.0",
-                    "field_mapping_applied": True,
-                    "field_mapping_info": standardizer.get_field_mapping_info() if standardizer else {}
-                }
-            )
-
-            logger.info(
-                "gd_suncere_report_compare_saved",
-                data_id=data_id,
-                record_count=len(standardized_records)
-            )
-
-            # 计算返回样本数量
-            total_count = len(standardized_records)
-            sample_count = min(24, total_count)
-            is_externalized = total_count > 24
-
-            return {
-                "status": "success",
-                "success": True,
-                "data": standardized_records[:sample_count],  # 返回前24条供预览
-                "data_id": data_id,
-                "metadata": {
-                    "tool_name": "query_gd_suncere_report_compare",
-                    "total_records": total_count,
-                    "returned_records": sample_count,
-                    "externalized": is_externalized,  # 明确标记是否已外部化
-                    "externalization_note": "完整数据已外部化存储，当前仅返回前24条样本。完整数据可通过 data_id 访问。" if is_externalized else "数据量小，未触发外部化。",
-                    "cities": cities,
-                    "time_point": time_point,
-                    "contrast_time": contrast_time,
-                    "time_type": time_type,
-                    "area_type": area_type,
-                    "schema_version": "v2.0",
-                    "source": "gd_suncere_api"
-                },
-                "summary": (
-                    f"成功获取 {', '.join(resolved_compare_cities)} 的对比报表数据共 {total_count} 条，已保存为 {data_id}。"
-                    f"{'（完整数据已外部化存储，当前仅返回前24条样本）' if is_externalized else ''}"
-                    + f"{', '.join(unmatched_compare_cities)} 未匹配到城市编码，未纳入查询。"
-                    if unmatched_compare_cities else
-                    f"成功获取 {', '.join(resolved_compare_cities)} 的对比报表数据共 {total_count} 条，已保存为 {data_id}。"
-                    f"{'（完整数据已外部化存储，当前仅返回前24条样本）' if is_externalized else ''}"
-                )
-            }
-
-        # 没有 context 时直接返回数据
-        return {
-            "status": "success",
-            "success": True,
-            "data": raw_records[:24],
-            "metadata": {
-                "tool_name": "query_gd_suncere_report_compare",
-                "total_records": len(raw_records),
-                "returned_records": min(24, len(raw_records)),
-                "cities": cities,
-                "time_point": time_point,
-                "contrast_time": contrast_time,
-                "time_type": time_type,
-                "area_type": area_type,
-                "source": "gd_suncere_api"
-            },
-            "summary": (
-                f"成功获取 {', '.join(resolved_compare_cities)} 的对比报表数据共 {len(raw_records)} 条"
-                + (f"；{', '.join(unmatched_compare_cities)} 未匹配到城市编码，未纳入查询。"
-                   if unmatched_compare_cities else "")
-            )
-        }
-
-    except Exception as e:
-        logger.error(
-            "query_gd_suncere_report_compare_failed",
-            error=str(e),
-            error_type=type(e).__name__
-        )
-        return QueryGDSuncereDataTool._create_error_response(str(e))
 
 
 def execute_query_gd_suncere_station_day(
@@ -4325,7 +4279,8 @@ def execute_query_gd_suncere_station_day(
     sand_type: Optional[int] = 1,
     ns_type: int = 2,
     skip_count: int = 0,
-    max_result_count: int = 1000
+    max_result_count: int = 1000,
+    response_format: str = "display",
 ) -> Dict[str, Any]:
     """
     执行站点日报数据查询
@@ -4339,7 +4294,7 @@ def execute_query_gd_suncere_station_day(
         start_date: 开始日期，格式 "YYYY-MM-DD"
         end_date: 结束日期，格式 "YYYY-MM-DD"
         context: 执行上下文
-        data_type: 数据类型（0原始实况，1审核实况，2原始标况，3审核标况）；None时底层自动近三天原始、三天外审核
+        data_type: 数据类型（0原始实况，1审核实况，2原始标况，3审核标况）；None时底层自动今天及此前3个自然日原始、更早审核
         station_type: 站点类型（如"国控"/"省控"/"市控"或"1.0"/"2.0"/"3.0"）
         sand_type: 接口扣沙类型（0不扣沙，1扣沙；默认1扣沙）
         ns_type: 标准类型（2新国标，1旧国标）；默认2
@@ -4360,6 +4315,7 @@ def execute_query_gd_suncere_station_day(
     )
 
     return QueryGDSuncereDataTool.query_station_day_data(
+        response_format=response_format,
         cities=cities,
         stations=stations,
         start_date=start_date,
@@ -4958,7 +4914,7 @@ async def query_day_data_by_segment(
             end_date=end_date,
             data_type=data_type,
             sand_type=sand_type,
-            data_type_name="原始实况" if data_type == 0 else "审核实况"
+            data_type_name=_data_type_label(data_type)
         )
 
         # suncere 客户端是同步 requests，放线程池避免阻塞事件循环。
@@ -5381,291 +5337,3 @@ def calculate_old_standard_stats_from_daily(
         "exceed_days_by_pollutant": exceed_days_by_pollutant,
         "exceed_rate_by_pollutant": exceed_rate_by_pollutant
     }
-
-
-async def execute_query_standard_comparison(
-    cities: List[str],
-    start_date: str,
-    end_date: str,
-    context: ExecutionContext,
-    sand_type: Optional[int] = 1,
-    enable_sand_deduction: Optional[bool] = None
-) -> Dict[str, Any]:
-    """
-    查询新旧标准对比统计指标（重构版）
-
-    复用 query_new_standard_report 的计算结果，并基于日数据计算旧标准统计
-
-    Args:
-        cities: 城市名称列表
-        start_date: 开始日期 (YYYY-MM-DD)
-        end_date: 结束日期 (YYYY-MM-DD)
-        context: 执行上下文
-        sand_type: 接口扣沙类型（0不扣沙，1扣沙；默认1扣沙）
-        enable_sand_deduction: 已废弃；扣沙由接口 sand_type 参数处理
-
-    Returns:
-        新旧标准对比结果
-
-    =============================================================================
-    API 返回字段映射说明 (调试参考)
-    =============================================================================
-
-    【日报数据接口】DATCityDay/GetDATCityDayDisplayListAsync
-    ----------------------------------------------------------------------
-    原始字段              → 标准化字段        说明
-    ----------------------------------------------------------------------
-    name                 → city            城市名称（关键字段！）
-    code                 → city_code       城市编码
-    timePoint            → timestamp       时间点
-    pM2_5                → PM2_5           PM2.5浓度
-    pM10                 → PM10            PM10浓度
-    sO2                  → SO2             SO2浓度
-    nO2                  → NO2             NO2浓度
-    o3_8H                → O3_8h           O3 8小时均值
-    co                   → CO              CO浓度
-    pM2_5_IAQI           → PM2_5_IAQI      PM2.5分指数
-    aqi                  → AQI             AQI指数
-    ... (共60个字段)
-
-    【统计数据接口】GetReportForRangeListFilterAsync
-    ----------------------------------------------------------------------
-    原始字段              → 标准化字段        说明
-    ----------------------------------------------------------------------
-    cityName             → city            城市名称
-    cityCode             → city_code       城市编码
-    timePoint            → timestamp       时间范围
-    compositeIndex       → composite_index 综合指数（旧标准）
-    overDays             → over_days       超标天数
-    overRate             → over_rate       超标率
-    rank                 → rank            排名
-    maxIndex             → max_index       最大单项指数
-    fineDays             → fine_days       优良天数
-    ... (共96个字段)
-
-    【字段映射规则】data_standardizer.py
-    ----------------------------------------------------------------------
-    "name" → "city"           # 日报数据专用
-    "cityName" → "city"       # 统计数据专用
-    "city_name" → "city"      # 通用字段
-    "城市名称" → "city"       # 中文映射
-    =============================================================================
-
-    测试命令：
-    python tests/test_api_response_structure.py
-
-    【重构说明】
-    - 复用 query_new_standard_report 获取新标准统计
-    - 基于日数据计算旧标准统计（使用旧标准限值和IAQI断点）
-    - 合并新旧标准对比结果
-    """
-    logger.info(
-        "query_standard_comparison_start",
-        cities=cities,
-        start_date=start_date,
-        end_date=end_date,
-        sand_type=sand_type
-    )
-
-    try:
-        # 步骤1：分别调用新标准和旧标准统计报表。统计报表工具不保存日报明细。
-        from app.tools.guangdong.new_standard_report.tool import execute_query_new_standard_report
-        from app.tools.query.query_gd_suncere.tool_city_day_old_standard_report import execute_query_old_standard_report
-        from app.tools.query.report_data_package import attach_report_data_id, save_report_data_package
-
-        new_standard_result = await execute_query_new_standard_report(
-            cities=cities,
-            start_date=start_date,
-            end_date=end_date,
-            sand_type=sand_type,
-            context=context,
-            truncate_result=False,
-        )
-        old_standard_result = await execute_query_old_standard_report(
-            cities=cities,
-            start_date=start_date,
-            end_date=end_date,
-            sand_type=sand_type,
-            context=context
-        )
-
-        if not new_standard_result.get("success"):
-            return {
-                "status": "failed",
-                "success": False,
-                "error": "新标准查询失败",
-                "data": None,
-                "metadata": {},
-                "summary": f"新标准查询失败: {new_standard_result.get('summary', 'Unknown error')}"
-            }
-
-        if not old_standard_result.get("success"):
-            return {
-                "status": "failed",
-                "success": False,
-                "error": "旧标准查询失败",
-                "data": None,
-                "metadata": {},
-                "summary": f"旧标准查询失败: {old_standard_result.get('summary', 'Unknown error')}"
-            }
-
-        # 提取新旧标准统计结果
-        new_standard_data = new_standard_result.get("result", {})
-        old_standard_data = old_standard_result.get("result", {})
-        if isinstance(new_standard_data, dict) and len(cities) == 1:
-            new_standard_data = {cities[0]: new_standard_data}
-        if isinstance(old_standard_data, dict) and len(cities) == 1:
-            old_standard_data = {cities[0]: old_standard_data}
-        if isinstance(new_standard_data, dict):
-            new_standard_data = {k: v for k, v in new_standard_data.items() if k != "regional_stats"}
-        if isinstance(old_standard_data, dict):
-            old_standard_data = {k: v for k, v in old_standard_data.items() if k != "regional_stats"}
-
-        # 步骤2：计算各城市新旧标准对比
-        city_comparison = {}
-
-        for city in new_standard_data.keys():
-            if city == "province_wide":
-                continue
-            new_standard_stats = new_standard_data.get(city, {})
-            old_standard_stats = old_standard_data.get(city, {})
-
-            # 计算对比数据
-            comparison = {}
-            if new_standard_stats and old_standard_stats:
-                new_index = new_standard_stats.get("composite_index", 0)
-                old_index = old_standard_stats.get("composite_index", 0)
-                new_exceed = new_standard_stats.get("exceed_days", 0)
-                old_exceed = old_standard_stats.get("exceed_days", 0)
-
-                comparison = {
-                    "composite_index_change": safe_round(new_index - old_index, 2),
-                    "composite_index_change_rate": safe_round(((new_index - old_index) / old_index * 100) if old_index > 0 else 0, 2),
-                    "exceed_days_change": new_exceed - old_exceed
-                }
-
-            city_comparison[city] = {
-                "new_standard": new_standard_stats,
-                "old_standard": old_standard_stats,
-                "comparison": comparison
-            }
-
-        # 计算全省汇总对比（多城市查询时）
-        if len(cities) > 1:
-            # 导入全省汇总计算函数
-            from app.tools.guangdong.new_standard_report.tool import calculate_province_wide_stats
-
-            # 提取新旧标准的全省数据
-            new_standard_province_data = {
-                city: city_comparison[city]["new_standard"]
-                for city in city_comparison.keys()
-                if city_comparison[city].get("new_standard")
-            }
-
-            old_standard_province_data = {
-                city: city_comparison[city]["old_standard"]
-                for city in city_comparison.keys()
-                if city_comparison[city].get("old_standard")
-            }
-
-            # 计算全省汇总
-            new_standard_province_wide = calculate_province_wide_stats(new_standard_province_data)
-            old_standard_province_wide = calculate_province_wide_stats(old_standard_province_data)
-
-            # 计算全省汇总对比
-            province_wide_comparison = {}
-            if new_standard_province_wide and old_standard_province_wide:
-                new_index = new_standard_province_wide.get("composite_index", 0)
-                old_index = old_standard_province_wide.get("composite_index", 0)
-                new_exceed = new_standard_province_wide.get("exceed_days", 0)
-                old_exceed = old_standard_province_wide.get("exceed_days", 0)
-
-                province_wide_comparison = {
-                    "composite_index_change": safe_round(new_index - old_index, 2),
-                    "composite_index_change_rate": safe_round(((new_index - old_index) / old_index * 100) if old_index > 0 else 0, 2),
-                    "exceed_days_change": new_exceed - old_exceed
-                }
-
-            # 添加到结果
-            city_comparison["province_wide"] = {
-                "new_standard": new_standard_province_wide,
-                "old_standard": old_standard_province_wide,
-                "comparison": province_wide_comparison
-            }
-
-        # 步骤4：构建返回结果
-        total_days = (datetime.strptime(end_date, "%Y-%m-%d") - datetime.strptime(start_date, "%Y-%m-%d")).days + 1
-
-        if len(cities) == 1 and city_comparison:
-            # 单城市查询
-            city = list(city_comparison.keys())[0]
-            result_summary = {
-                "city": city,
-                **city_comparison[city]
-            }
-        else:
-            # 多城市查询
-            result_summary = {
-                "cities": list(city_comparison.keys()),
-                "city_stats": city_comparison
-            }
-
-        metadata = {
-            "tool_name": "query_standard_comparison",
-            "cities": cities,
-            "date_range": f"{start_date} to {end_date}",
-            "schema_version": "v2.0",
-            "total_days": total_days,
-            "source_report_data_ids": [
-                data_id for data_id in [
-                    new_standard_result.get("metadata", {}).get("report_data_id"),
-                    old_standard_result.get("metadata", {}).get("report_data_id"),
-                ] if data_id
-            ],
-        }
-
-        # 构建摘要
-        if len(cities) == 1:
-            city = list(city_comparison.keys())[0] if city_comparison else cities[0]
-            summary_text = f"{city} 新旧标准对比查询完成 | 统计汇总指标已完整展示在 result 字段中"
-        else:
-            summary_text = f"多城市新旧标准对比查询完成，共查询 {len(city_comparison)} 个城市 | 统计汇总指标已完整展示在 result 字段中"
-
-        result = {
-            "status": "success",
-            "success": True,
-            "data": None,
-            "metadata": metadata,
-            "summary": summary_text,
-            "result": result_summary
-        }
-
-        report_data_id = save_report_data_package(
-            context=context,
-            tool_name="query_standard_comparison",
-            query={
-                "cities": cities,
-                "start_date": start_date,
-                "end_date": end_date,
-                "sand_type": sand_type,
-            },
-            result=result,
-            metadata=metadata,
-            primary_view_name="cities",
-            primary_name_field="city",
-            primary_stats=city_comparison,
-            extra_views={
-                "province": city_comparison.get("province_wide"),
-            },
-            exclude_primary_keys={"province_wide"},
-            package_kind="standard_comparison_report",
-        )
-        return attach_report_data_id(result, report_data_id, summary_label="新旧标准对比报表")
-
-    except Exception as e:
-        logger.error(
-            "query_standard_comparison_failed",
-            error=str(e),
-            error_type=type(e).__name__
-        )
-        return QueryGDSuncereDataTool._create_error_response(str(e))

@@ -17,7 +17,7 @@ from app.agent.memory.session_memory import SessionMemory, _minimal_tool_result
 from app.agent.runtime.agent_runtime import _round_progress
 from app.agent.tool_adapter import _standardize_tool_result
 
-CITY_ROW = {"city": "广州市", "AQI": 50, "PM2_5": 25}
+CITY_ROW = {"city": "广州市", "AQI": 50, "PM2_5": 25, "pM2_5_Decimal": 25.2}
 STATION_ROW = {"station_code": "1010A", "station_name": "麓湖", "AQI": 50}
 
 
@@ -76,7 +76,7 @@ async def test_city_report_three_states(monkeypatch, tmp_path, response, status)
 
     _install(monkeypatch, city, response)
     raw = await city.execute_query_city_standard_report(
-        cities=["广州"], start_time="2026-12-01", end_time="2026-12-07", ns_type=2,
+        cities=["广州", "深圳"], start_time="2026-12-01", end_time="2026-12-07", ns_type=2,
     )
 
     _assert_chain("query_city_standard_report", raw, tmp_path, status)
@@ -114,37 +114,6 @@ async def test_city_report_one_unresolved_city_is_partial(monkeypatch, tmp_path)
     assert "广洲 未匹配到编码" in raw["summary"]
 
 
-@pytest.mark.asyncio
-async def test_city_report_split_with_one_failed_segment_is_partial(monkeypatch, tmp_path):
-    """审计 P1：跨标准拆分一段成功一段失败 → partial，成功段数据保留并点名失败段。"""
-    from app.tools.guangdong.city_standard_report import tool as city
-
-    async def fake_segment(**kwargs):
-        if kwargs["ns_type"] == 1:
-            return {
-                "status": "success", "success": True, "data": [dict(CITY_ROW, 标准="旧国标")],
-                "metadata": {}, "summary": "旧国标分段完成",
-            }
-        return {
-            "status": "failed", "success": False, "data": None,
-            "metadata": {}, "summary": "新国标分段：接口超时",
-        }
-
-    monkeypatch.setattr(city, "execute_query_city_standard_report", fake_segment)
-
-    raw = await city._execute_split_query_city_standard_report(
-        segments=[
-            {"standard": "旧国标", "ns_type": 1, "start_time": "2024-12-01", "end_time": "2024-12-31"},
-            {"standard": "新国标", "ns_type": 2, "start_time": "2025-01-01", "end_time": "2025-01-31"},
-        ],
-        cities=["广州"], pollutant_codes=None, plan_type=0, data_source=1,
-        sand_type=1, revise_type=0, skip_count=0, max_result_count=200, context=None,
-    )
-
-    _assert_chain("query_city_standard_report", raw, tmp_path, "partial")
-    assert raw["data"] and raw["data"][0]["标准"] == "旧国标"
-    assert "失败分段" in raw["summary"] and "接口超时" in raw["summary"]
-    assert raw["metadata"]["data_is_complete_for_requested_scope"] is False
 
 
 @pytest.mark.asyncio
@@ -178,7 +147,7 @@ async def test_station_report_success_declares_saved_preview(monkeypatch, tmp_pa
     """审计 P6：全量落盘只回 5 行预览时，总量/样本量/引用三要素齐备。"""
     from app.tools.guangdong.station_standard_report import tool as station
 
-    rows = [dict(STATION_ROW, station_code=f"100{i}A") for i in range(1, 9)]
+    rows = [dict(stationName="同名站", stationCode=f"100{i}A", AQI=50) for i in range(1, 9)]
     _install(monkeypatch, station, {"success": True, "result": rows})
 
     saved = {}
@@ -188,7 +157,7 @@ async def test_station_report_success_declares_saved_preview(monkeypatch, tmp_pa
         return "backend/backend_data_registry/sessions/demo/data/report.json"
 
     raw = station.execute_query_station_standard_report(
-        stations=["麓湖"], start_time="2026-12-01", end_time="2026-12-07", ns_type=2,
+        stations=[f"100{i}A" for i in range(1, 9)], start_time="2026-12-01", end_time="2026-12-07", ns_type=2,
         context=SimpleNamespace(session_id="report-status", save_data=save_data),
     )
 

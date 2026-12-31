@@ -71,14 +71,32 @@ def register_monitoring(registry, context):
         ("query_gd_suncere_regional_comparison", "QueryGDSuncereRegionalComparisonTool", 35),
         ("query_gd_suncere_city_day", "QueryGDSuncereCityDayTool", 36),
         ("query_gd_suncere_district_day", "QueryGDSuncereDistrictDayTool", 36),
+        ("query_gd_suncere_district_hour", "QueryGDSuncereDistrictHourTool", 36),
+        ("query_gd_suncere_city_publish", "QueryGDSuncereCityPublishTool", 37),
+        ("query_gd_suncere_city_rank", "QueryGDSuncereCityRankTool", 37),
+        ("query_gd_suncere_data_center_publish", "QueryGDSuncereDataCenterPublishTool", 37),
         ("query_gd_suncere_district_report", "QueryGDSuncereDistrictReportTool", 37),
-        ("query_gd_suncere_report_compare", "QueryGDSuncereReportCompareTool", 38),
     )
     gd_legacy_module = "app.tools.query.query_gd_suncere.tool_wrapper"
     if is_project_tool_enabled(context, "legacy", "query_gd_suncere"):
         for tool_name, class_name, priority in gd_suncere_tool_registrations:
             try:
                 module = __import__(gd_legacy_module, fromlist=[class_name])
+                registry.register(getattr(module, class_name)(), priority=priority)
+                logger.info("tool_loaded", tool=tool_name)
+            except ImportError as e:
+                logger.warning("tool_import_failed", tool=tool_name, error=str(e))
+
+    station_statistic_registrations = (
+        ("query_station_data_statistics", "QueryStationDataStatisticsTool", 38),
+        ("query_station_ranking_statistics", "QueryStationRankingStatisticsTool", 38),
+        ("query_station_alarm_logs", "QueryStationAlarmLogsTool", 38),
+    )
+    station_statistic_module = "app.tools.guangdong.station_statistics.tool"
+    if is_project_tool_enabled(context, "legacy", "query_gd_suncere"):
+        for tool_name, class_name, priority in station_statistic_registrations:
+            try:
+                module = __import__(station_statistic_module, fromlist=[class_name])
                 registry.register(getattr(module, class_name)(), priority=priority)
                 logger.info("tool_loaded", tool=tool_name)
             except ImportError as e:

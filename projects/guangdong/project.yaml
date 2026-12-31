@@ -299,10 +299,10 @@ frontend:
     - title: 环境监测数据（平台接口实时查询，不入库）
       rows:
       - name: 城市/区县监测数据
-        granularity: 1 小时、1 日
+        granularity: 1 小时、1 日；发布数据含时/日/月/年（数据中心含季度与任意时段）
         range: 平台在线数据，历史深度以平台为准
         sync: 提问时接口实时读取
-        desc: 城市与区县污染物浓度、日报、区域对比、排名与同比
+        desc: 城市与区县污染物浓度、日报、区县小时、区域对比、同比，以及官方城市发布数据、官方城市排名（CityRank）与数据中心发布数据；发布口径与审核/原始观测分开标注
       - name: 站点监测数据
         granularity: 5 分钟、1 小时、1 日
         range: 平台在线数据，历史深度以平台为准
@@ -456,12 +456,13 @@ backend:
         description: 空气质量、气象与站点问答，监测数据取数与图表
         # 2026-12-04 办公三插件进入本入口：办公阅读配对创作能力，Word/Excel/PPT 技能可选。
         plugins: [guangdong_monitoring_stations, air_monitoring, meteorology, knowledge_base, charts, word_document, spreadsheet, presentation, compute, guangdong_component_data, guangdong_monitoring_extras, analysis_computation, document_parsing, visual_artifacts]
-        default_enabled: [guangdong_monitoring_stations, air_monitoring, meteorology, knowledge_base, charts, word_document, spreadsheet, presentation, compute]
+        default_enabled: [guangdong_monitoring_stations, air_monitoring, meteorology, knowledge_base, charts, word_document, spreadsheet, presentation, compute, guangdong_component_data, guangdong_monitoring_extras]
         prompt: >-
-          本入口面向监测分析：空气质量报表与同比、监测取数、气象实况与预报、站点名录、规程知识与图表交付。
-          运维工单、告警、巡检与绩效指标不属于本入口默认能力；用户需要时提示切换到「运维管理」入口，
-          或在本入口插件设置中开启对应能力。超站组分取数与专业计算可在插件设置中开启，
-          未开启时组分批量取数交 query_component 固定问数工作者。
+            本入口面向监测分析：空气质量报表与同比、监测取数、气象实况与预报、站点名录、规程知识与图表交付。
+            运维工单、运维指标、告警通知、巡检与绩效指标不属于本入口默认能力；用户需要时提示切换到「运维管理」入口。
+            监测分析默认提供站点数据质量统计、站房一体化告警日志、超站组分与站点五分钟数据；
+            站房一体化告警是站房设备/运行/安全事件，不等同于运维告警通知；
+            用户关闭对应插件时尊重开关，专业计算可在插件设置中开启。
       - id: operations
         name: 运维管理
         description: 运维指标、工单审核、故障诊断与跨域风险核验
@@ -671,11 +672,11 @@ backend:
   # 的组分问数固定工作流（共享层不写死任何项目的工具路由）。
   fixed_query_workflow_tools:
     query_monitoring:
-      tools: [monitoring_station_catalog, component_station_catalog]
+      tools: [monitoring_station_catalog, component_station_catalog, query_station_standard_report, query_station_standard_yoy_report, get_5min_data, query_gd_suncere_station_hour_new, query_gd_suncere_station_day_new, query_gd_suncere_city_hour, query_gd_suncere_city_day, query_gd_suncere_district_day, query_gd_suncere_district_hour, query_gd_suncere_city_publish, query_gd_suncere_city_rank, query_gd_suncere_data_center_publish, query_station_data_statistics, query_station_ranking_statistics, query_station_alarm_logs, query_city_standard_report, query_city_standard_yoy_report, query_gd_suncere_district_report, query_gd_suncere_regional_comparison, query_national_province_air_quality]
     query_monitoring_station:
-      tools: [monitoring_station_catalog, component_station_catalog, query_station_standard_report, query_station_standard_yoy_report, get_5min_data]
+      tools: [monitoring_station_catalog, component_station_catalog, query_station_standard_report, query_station_standard_yoy_report, get_5min_data, query_gd_suncere_station_hour_new, query_gd_suncere_station_day_new, query_station_data_statistics, query_station_ranking_statistics, query_station_alarm_logs]
     query_monitoring_city:
-      tools: [query_gd_suncere_city_hour, query_gd_suncere_city_day, query_gd_suncere_district_day, query_city_standard_report, query_city_standard_yoy_report, query_gd_suncere_district_report]
+      tools: [query_gd_suncere_city_hour, query_gd_suncere_city_day, query_gd_suncere_district_day, query_gd_suncere_district_hour, query_gd_suncere_city_publish, query_gd_suncere_city_rank, query_gd_suncere_data_center_publish, query_station_data_statistics, query_station_ranking_statistics, query_station_alarm_logs, query_city_standard_report, query_city_standard_yoy_report, query_gd_suncere_district_report, query_gd_suncere_regional_comparison, query_national_province_air_quality]
     query_forecast:
       tools: [monitoring_station_catalog]
     query_component:
@@ -783,6 +784,13 @@ backend:
     - query_gd_suncere_city_hour
     - query_gd_suncere_city_day
     - query_gd_suncere_district_day
+    - query_gd_suncere_district_hour
+    - query_gd_suncere_city_publish
+    - query_gd_suncere_city_rank
+    - query_gd_suncere_data_center_publish
+    - query_station_data_statistics
+    - query_station_ranking_statistics
+    - query_station_alarm_logs
     - query_gd_suncere_district_report
     - query_gd_suncere_regional_comparison
     - query_city_standard_report
@@ -812,7 +820,7 @@ backend:
     # 2026-10-30 通用问数（query）改为项目全量白名单：接入监测体系站点地理工具；
     # 收缩移除 run_agent_workflow、源码类文件工具
     # （write_file/grep/list_directory/search_files）、knowledge_graph_query、
-    # query_national_province_air_quality 与 GIS 视觉交互 7 件（resolve_map_data_asset/
+    # GIS 视觉交互 7 件（resolve_map_data_asset/
     # create_map_point_asset/spatial_analysis/spatial_interpolation/visual_interaction/
     # get_map_program_receipt/wait_map_program_receipt）；resolve_station_geo 为
     # 已下线工具的死条目（注册随 acdc3987 拆分删除）不再保留。共享基线其余工具保留。
@@ -838,6 +846,17 @@ backend:
     - execute_sql_query
     - get_5min_data
     - query_gd_suncere_city_hour
+    - query_gd_suncere_station_hour_new
+    - query_gd_suncere_district_day
+    - query_gd_suncere_district_hour
+    - query_gd_suncere_city_publish
+    - query_gd_suncere_city_rank
+    - query_gd_suncere_data_center_publish
+    - query_station_data_statistics
+    - query_station_ranking_statistics
+    - query_station_alarm_logs
+    - query_gd_suncere_regional_comparison
+    - query_national_province_air_quality
     - query_gd_suncere_station_day_new
     - query_gd_suncere_city_day
     - query_gd_suncere_district_report
@@ -1049,8 +1068,14 @@ backend:
   - query_gd_suncere_regional_comparison
   - query_gd_suncere_city_day
   - query_gd_suncere_district_day
+  - query_gd_suncere_district_hour
+  - query_gd_suncere_city_publish
+  - query_gd_suncere_city_rank
+  - query_gd_suncere_data_center_publish
+  - query_station_data_statistics
+  - query_station_ranking_statistics
+  - query_station_alarm_logs
   - query_gd_suncere_district_report
-  - query_gd_suncere_report_compare
   - query_city_standard_report
   - query_city_standard_yoy_report
   - query_station_standard_report
@@ -1063,6 +1088,13 @@ backend:
     - query_gd_suncere_city_hour
     - query_gd_suncere_city_day
     - query_gd_suncere_district_day
+    - query_gd_suncere_district_hour
+    - query_gd_suncere_city_publish
+    - query_gd_suncere_city_rank
+    - query_gd_suncere_data_center_publish
+    - query_station_data_statistics
+    - query_station_ranking_statistics
+    - query_station_alarm_logs
     - query_gd_suncere_district_report
     - query_gd_suncere_station_hour_new
     - query_city_standard_report
@@ -1076,8 +1108,29 @@ backend:
     # VOCs/颗粒物组分站"属于目录事实问题，在站点子流程就地可答
     # （阶段可见性见 mode_workflows _MONITORING_*_QUERY_TOOLS）。
     query_monitoring:
+    # 混合问数覆盖两个层级，明确层级时使用对应专用流程。
     - monitoring_station_catalog
     - component_station_catalog
+    - query_station_standard_report
+    - query_station_standard_yoy_report
+    - get_5min_data
+    - query_gd_suncere_station_hour_new
+    - query_gd_suncere_station_day_new
+    - query_gd_suncere_city_hour
+    - query_gd_suncere_city_day
+    - query_gd_suncere_district_day
+    - query_gd_suncere_district_hour
+    - query_gd_suncere_city_publish
+    - query_gd_suncere_city_rank
+    - query_gd_suncere_data_center_publish
+    - query_station_data_statistics
+    - query_station_ranking_statistics
+    - query_station_alarm_logs
+    - query_city_standard_report
+    - query_city_standard_yoy_report
+    - query_gd_suncere_district_report
+    - query_gd_suncere_regional_comparison
+    - query_national_province_air_quality
     query_monitoring_station:
     - monitoring_station_catalog
     - component_station_catalog
@@ -1086,6 +1139,11 @@ backend:
     - query_station_standard_report
     - query_station_standard_yoy_report
     - get_5min_data
+    - query_gd_suncere_station_hour_new
+    - query_gd_suncere_station_day_new
+    - query_station_data_statistics
+    - query_station_ranking_statistics
+    - query_station_alarm_logs
     query_forecast:
     - monitoring_station_catalog
     query_component:
@@ -1098,9 +1156,18 @@ backend:
     - query_gd_suncere_city_hour
     - query_gd_suncere_city_day
     - query_gd_suncere_district_day
+    - query_gd_suncere_district_hour
+    - query_gd_suncere_city_publish
+    - query_gd_suncere_city_rank
+    - query_gd_suncere_data_center_publish
+    - query_station_data_statistics
+    - query_station_ranking_statistics
+    - query_station_alarm_logs
     - query_city_standard_report
     - query_city_standard_yoy_report
     - query_gd_suncere_district_report
+    - query_gd_suncere_regional_comparison
+    - query_national_province_air_quality
     # 2026-12-10 get_observed_meteorology 项目级禁用后，气象专家子代理的
     # 历史/实况气象查询由气象库 get_weather_data 承接（共享白名单里只有
     # 那个已禁用的小时观测工具，没有 get_weather_data）。

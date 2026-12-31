@@ -138,3 +138,41 @@ python projects/guangdong/data-ops/sync/dq_check.py   # 运行时环境
 
 业务语义字典（工单类型、故障原因、站点网络）见 `../docs/work-order-semantics/`；
 运维模式提示词的口径展示见 `../prompts/ops.md`。
+
+## 平台基础参考数据受控同步（2026-12-31 本地建设）
+
+平台基础数据/字典/站点目录不进入工单 ODS 同步链路，也不在每次问答时实时调用；单独建立参考数据快照层：
+
+- 契约与表结构：`sync/reference_datasets.yaml`、`sync/reference_schema.sql`（PostgreSQL）
+  - `guangdong_ods.ref_gd_region`：`GetBSDRegionAsync` 的广东区域节点（含平台 9 位区县码及片区虚拟区域）；
+  - `guangdong_ods.ref_gd_city`：`GetBSDCityAsync` 的广东行政区划字典子集（6 位行政码）；
+  - `guangdong_ods.ref_gd_station`：`GetAllBSDStationAsync` 的广东平台站点基础目录（含启停状态）；
+  - `guangdong_sync.reference_sync_log`：每次快照同步的数量、状态与错误审计。
+- 同步脚本：`sync/sync_reference_data.py`
+  - 默认/`--dry-run` 仅抓取规范化并可用 `--output-dir` 输出 JSON 快照（用于评审与验收）；
+  - `--apply` 才写入 PostgreSQL（DSN 来自 `--dsn` / `GUANGDONG_REF_DATABASE_URL` / 运行时 `sync_config.json`），
+    三表按固定顺序加锁，检查全部主键及版本后在同一事务内 upsert。同步脚本不自动删除旧键。
+  - 依据 2026-12-31 已记录的归一化行数，首次及后续快照下限为区域 170、行政区划 141、站点 621。
+    区域和行政区划需含广东 21 市编码。dry-run 遇到非空、结构正常但数量偏低的快照时列出 warnings，不能据此批准写入。apply 强制执行数量下限并核对库内已有主键及时间戳。
+    若撤站、换码或行政区划调整导致检查失败，保留旧库，先复核独立名单与平台变更记录，再安排受控迁移。
+  - 每次成功写入后，guangdong_sync.reference_previous 保留上一代三表记录，以同一个 replaced_at 标识。
+    首次建库时上一代为空。写入中断时事务自动回滚。已提交批次需恢复时先暂停同步，核对三份备份时间一致、
+    记录数与主键覆盖，排除首次空备份，再由数据库管理员在隔离库验证并整批恢复。备份只保存一代，不能替代长期备份。
+  - 凭据仅读 `GD_SUNCERE_API_USERNAME` / `GD_SUNCERE_API_PASSWORD`，不写入仓库和日志；
+  - 实测归一化规则：平台 `GetBSDCityAsync` 存在重复城市码（level 2/3 同名记录，省码 440000 同时有“广东/广东省”），
+    脚本确定性保留 level 优先/省级全称并记录源行数；平台站点字段 `cityCode/cityName` 实测为省级、
+    `districtCode/districtName` 常复用为地市编码，脚本保留原值并派生 canonical `city_code/city_name`。
+- 语义注册：`semantic/reference_registry.yaml` 登记三个参考数据集的粒度、来源、刷新 SLO、连接键、
+  字段语义与使用限制；`semantic/validate_reference_registry.py` 校验语义注册 ↔ 数据契约 ↔ SQL DDL 一致。
+- 验证命令：
+
+```bash
+python projects/guangdong/data-ops/semantic/validate_reference_registry.py
+python -m pytest backend/tests/test_guangdong_reference_sync.py -q
+# 本地实测（只输出 JSON 到临时目录，不写库）
+python projects/guangdong/data-ops/sync/sync_reference_data.py --dry-run --output-dir /tmp/gd-ref
+# 远端真实环境首次加载（示例，凭据/DSN 由运行时环境注入）
+python projects/guangdong/data-ops/sync/sync_reference_data.py --apply
+```
+
+本地只完成代码、契约、语义定义与离线测试；真实数据库建表、首次全量同步、定时任务启用与权限/覆盖验收在远端真实环境执行。

@@ -3,7 +3,7 @@ name: 广东监测扩展取数
 version: 1
 risk: read
 default_enabled: false
-description: 广东监测与气象的低频扩展取数入口：城市空气质量通用查询、站点 5 分钟精细数据、周边站点解析；只读取数，不做成因研判。
+description: 广东监测扩展取数：站点 5 分钟、区县小时、城市官方发布数据、官方城市排名、数据中心发布数据、站点统计/排名与站房告警。只读取数，不做成因研判。
 tools:
   # 全量工具目录（2026-12-07）：这 4 个入口此前不属于任何插件。get_5min_data
   # 在 main 上由项目声明门控注册（backend.tools 的 legacy 开关），不属"跨项目
@@ -16,6 +16,10 @@ tools:
   # get_observed_meteorology 已项目级禁用（2026-12-10，小时观测接口本机不可达，
   # 见 project.yaml disabled_tools），历史/实况气象由 meteorology 包的
   # get_weather_data 承接。
-  deferred: [get_5min_data]
+  # 2026-12-31 新增区县小时、城市发布、官方城市排名与 DataCenter 发布数据：
+  # 均为低频扩展取数入口，继续放在默认不装载的扩展包，避免挤压默认初始 schema。
+  # 2026-12-31 新增站点数据质量统计、站点/区县/城市排名与站房告警（运维问数/考核口径），
+  # 同样保持 deferred，仅由扩展包开关控制。
+  deferred: [get_5min_data, query_gd_suncere_district_hour, query_gd_suncere_city_publish, query_gd_suncere_city_rank, query_gd_suncere_data_center_publish, query_station_data_statistics, query_station_ranking_statistics, query_station_alarm_logs]
 requires: []
 skills: []

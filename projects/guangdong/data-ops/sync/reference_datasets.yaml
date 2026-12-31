@@ -1,0 +1,247 @@
+version: 1
+project: guangdong
+description: >-
+  广东平台基础参考数据受控同步表契约。数据来自平台 AirCityProductBase 基础数据只读接口，
+  由 sync_reference_data.py 生成全量快照并原子 upsert 到 PostgreSQL guangdong_ods；
+  语义解释登记在 semantic/reference_registry.yaml。参考数据用于问答前的实体/区域解析，
+  不在每次问答时实时调用基础接口。
+schema_file: reference_schema.sql
+sync_script: sync_reference_data.py
+datasets:
+  ref_gd_region:
+    table: guangdong_ods.ref_gd_region
+    grain: 一行 = 一个平台区域节点（广东省/地市/区县/片区虚拟区域）
+    source:
+      type: platform_base_api
+      endpoint: /api/airprovinceproduct/AirCityProductBase/GetBSDRegionAsync
+      method: GET
+      scope: 仅保留 areaCode 以 44 开头的广东省区域节点
+    refresh_mode: daily_full_snapshot
+    primary_key: [region_code]
+    columns:
+      region_code:
+        type: text
+        nullable: false
+        business: 平台区域编码（省/地市为6位，区县为9位，片区为6位虚拟编码）
+      region_name:
+        type: text
+        nullable: false
+        business: 平台区域名称
+      parent_code:
+        type: text
+        nullable: true
+        business: 平台父级区域编码
+      level:
+        type: integer
+        nullable: true
+        business: 平台区域层级（1省/2地市/3区县/5片区虚拟区域）
+      area_jc:
+        type: text
+        nullable: true
+        business: 平台区域简称拼音首字母
+      order_id:
+        type: integer
+        nullable: true
+        business: 平台展示排序号
+      longitude:
+        type: double precision
+        nullable: true
+        business: 经度（平台原值，部分区域为空）
+      latitude:
+        type: double precision
+        nullable: true
+        business: 纬度（平台原值，部分区域为空）
+      weather_code:
+        type: text
+        nullable: true
+        business: 平台天气编码（平台原值，部分为空）
+      source_endpoint:
+        type: text
+        nullable: false
+        business: 同步来源路由
+      fetched_at:
+        type: timestamp
+        nullable: false
+        business: 本次快照抓取时间
+  ref_gd_city:
+    table: guangdong_ods.ref_gd_city
+    grain: 一行 = 一个广东省行政区划字典节点（6位代码）
+    source:
+      type: platform_base_api
+      endpoint: /api/airprovinceproduct/AirCityProductBase/GetBSDCityAsync
+      method: GET
+      scope: 仅保留 code 以 44 开头的广东省节点
+    refresh_mode: daily_full_snapshot
+    primary_key: [city_code]
+    columns:
+      city_code:
+        type: text
+        nullable: false
+        business: 行政区划字典代码（6位，非平台区县9位编码）
+      city_name:
+        type: text
+        nullable: false
+        business: 行政区划字典名称
+      parent_code:
+        type: text
+        nullable: true
+        business: 字典父级代码
+      level:
+        type: integer
+        nullable: true
+        business: 字典层级（1省/2市/3区县）
+      city_jc:
+        type: text
+        nullable: true
+        business: 字典名称简拼
+      longitude:
+        type: double precision
+        nullable: true
+        business: 经度（平台原值）
+      latitude:
+        type: double precision
+        nullable: true
+        business: 纬度（平台原值）
+      source_endpoint:
+        type: text
+        nullable: false
+        business: 同步来源路由
+      fetched_at:
+        type: timestamp
+        nullable: false
+        business: 本次快照抓取时间
+  ref_gd_station:
+    table: guangdong_ods.ref_gd_station
+    grain: 一行 = 一个平台站点基础目录记录（按 unique_code 唯一，含启用与停用）
+    source:
+      type: platform_base_api
+      endpoint: /api/airprovinceproduct/AirCityProductBase/GetAllBSDStationAsync
+      method: GET
+      scope: 仅保留广东区域站点（area/city/district/province 字段以 44 开头或 cityName=广东省）
+    refresh_mode: daily_full_snapshot
+    primary_key: [unique_code]
+    columns:
+      unique_code:
+        type: text
+        nullable: false
+        business: 平台站点唯一编码（主键）
+      station_code:
+        type: text
+        nullable: false
+        business: 平台站点编码
+      station_name:
+        type: text
+        nullable: false
+        business: 平台站点名称（positionName）
+      platform_id:
+        type: bigint
+        nullable: true
+        business: 平台自增ID
+      province_code:
+        type: text
+        nullable: true
+        business: 来源字段 cityCode（实测为省级编码440000）
+      province_name:
+        type: text
+        nullable: true
+        business: 来源字段 cityName（实测为省级名称）
+      city_code:
+        type: text
+        nullable: true
+        business: 站点所属地市编码（取来源 areaCode）
+      city_name:
+        type: text
+        nullable: true
+        business: 站点所属地市名称（按 city_code 对照区域/字典解析）
+      district_code:
+        type: text
+        nullable: true
+        business: 来源字段 districtCode（平台原值，实测常为地市6位编码）
+      district_name:
+        type: text
+        nullable: true
+        business: 来源字段 districtName（平台原值，实测常为地市名）
+      town_code:
+        type: text
+        nullable: true
+        business: 来源乡镇编码
+      town_name:
+        type: text
+        nullable: true
+        business: 来源乡镇名称
+      address:
+        type: text
+        nullable: true
+        business: 站点地址
+      longitude:
+        type: double precision
+        nullable: true
+        business: 经度（平台原值）
+      latitude:
+        type: double precision
+        nullable: true
+        business: 纬度（平台原值）
+      station_type_id:
+        type: integer
+        nullable: true
+        business: 平台站点类型ID
+      station_type_name:
+        type: text
+        nullable: true
+        business: 平台站点类型原文（不映射到工具站类枚举）
+      station_multi_type_id:
+        type: text
+        nullable: true
+        business: 平台多类型ID串（原值）
+      status:
+        type: boolean
+        nullable: true
+        business: 站点启用状态（true启用/false停用）
+      is_publish:
+        type: boolean
+        nullable: true
+        business: 是否发布站点（平台原值）
+      is_monitor:
+        type: boolean
+        nullable: true
+        business: 是否监测站点（平台原值）
+      is_contrast:
+        type: boolean
+        nullable: true
+        business: 是否对比站点（平台原值）
+      operation_unit_id:
+        type: bigint
+        nullable: true
+        business: 运维单位ID（平台原值，可为空）
+      operation_unit_name:
+        type: text
+        nullable: true
+        business: 运维单位名称（平台原值，可为空）
+      build_date:
+        type: timestamp
+        nullable: true
+        business: 建站时间（平台原值）
+      stop_time:
+        type: timestamp
+        nullable: true
+        business: 停用时间（平台原值，可能为1900占位）
+      update_time:
+        type: timestamp
+        nullable: true
+        business: 平台记录更新时间
+      update_user:
+        type: text
+        nullable: true
+        business: 平台记录更新人
+      order_id:
+        type: bigint
+        nullable: true
+        business: 平台排序号
+      source_endpoint:
+        type: text
+        nullable: false
+        business: 同步来源路由
+      fetched_at:
+        type: timestamp
+        nullable: false
+        business: 本次快照抓取时间

@@ -12,60 +12,6 @@ import pytest
 # report_compare：未匹配城市显式点名，不得混入"已查询"范围
 # ---------------------------------------------------------------------------
 
-def test_report_compare_unmatched_city_disclosed(monkeypatch):
-    import app.tools.query.query_gd_suncere.tool as gd
-
-    class _Resolver:
-        CITY_CODE_MAP = {"广州": "440100"}
-
-        def resolve_city_codes_with_unmatched(self, names):
-            codes = [self.CITY_CODE_MAP[n] for n in names if n in self.CITY_CODE_MAP]
-            return codes, [n for n in names if n not in self.CITY_CODE_MAP]
-
-        def get_close_candidates(self, name, options):
-            return ["广州"] if "广洲" in name else []
-
-    class _Resp:
-        status_code = 200
-
-        def json(self):
-            return {"success": True, "result": []}
-
-        text = ""
-
-    import requests as _requests
-    monkeypatch.setattr(_requests, "post", lambda *a, **k: _Resp())
-    monkeypatch.setattr(
-        gd.QueryGDSuncereDataTool.geo_resolver, "get_token",
-        lambda: "test-token", raising=False,
-    )
-
-    def fake_api():
-        class _Client:
-            BASE_URL = "http://upstream.test"
-            def get_token(self):
-                return "test-token"
-
-        return _Client()
-
-    monkeypatch.setattr(gd, "get_gd_suncere_api_client", fake_api)
-    monkeypatch.setattr(
-        gd.QueryGDSuncereDataTool, "geo_resolver", _Resolver(), raising=False,
-    )
-    monkeypatch.setattr(
-        gd.QueryGDSuncereDataTool, "calculate_data_source", classmethod(lambda cls, t: 0),
-    )
-
-    raw = gd.execute_query_gd_suncere_report_compare(
-        cities=["广州", "广洲"],
-        time_point=["2026-12-01 10:00:00", "2026-12-01 12:00:00"],
-        contrast_time=["2026-11-01 10:00:00", "2026-11-01 12:00:00"],
-    )
-
-    # 已解析城市零行 + 未解析城市未查询 → partial 且点名
-    assert raw["status"] == "partial"
-    assert "广洲" in raw["summary"] and "未匹配" in raw["summary"]
-    assert "广州" in raw["summary"] and "匹配 0 条" in raw["summary"]
 
 
 # ---------------------------------------------------------------------------

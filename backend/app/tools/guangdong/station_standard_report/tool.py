@@ -23,6 +23,7 @@ from app.tools.guangdong.city_standard_report.tool import (
     build_station_reporting_records,
     get_standard_report_field_descriptions,
 )
+from app.tools.guangdong.report_quality import check_report, projection
 from app.tools.guangdong.query_result_status import close_candidates, sanitize_error_text
 from app.tools.query.query_gd_suncere.tool import QueryGDSuncereDataTool
 from app.tools.query.report_data_package import save_report_data_package
@@ -48,7 +49,7 @@ def _records_by_station(records: List[Dict[str, Any]]) -> Dict[str, Dict[str, An
     grouped: Dict[str, Dict[str, Any]] = {}
     for idx, record in enumerate(records):
         name = _station_name_from_record(record) or f"record_{idx + 1}"
-        grouped[name] = record
+        grouped[name if name not in grouped else f"{name}#{idx + 1}"] = record
     return grouped
 
 
@@ -192,6 +193,7 @@ def execute_query_station_standard_report(
     data_source: int = 1,
     sand_type: int = 1,
     revise_type: int = 0,
+    is_check_valid: bool = False,
     skip_count: int = 0,
     max_result_count: int = 200,
     context: Optional[ExecutionContext] = None,
@@ -220,8 +222,6 @@ def execute_query_station_standard_report(
     end = _normalize_datetime(end_time, end_of_day=True)
     effective_pollutants = _normalize_pollutant_codes(pollutant_codes)
     payload: Dict[str, Any] = {
-        "skipCount": skip_count,
-        "maxResultCount": max_result_count,
         "TimeType": time_type,
         "AreaType": 0,
         "TimePoint": [start, end],
@@ -230,12 +230,22 @@ def execute_query_station_standard_report(
         "dataSource": data_source,
         "sandType": sand_type,
         "ReviseType": revise_type,
+        "IsCheckValid": is_check_valid,
         "nsType": ns_type,
     }
     if effective_pollutants:
-        payload["PollutantCode"] = effective_pollutants
+        payload["PollutantCode"] = projection(effective_pollutants, False, "station")
 
     try:
+        if type(is_check_valid) is not bool:
+            raise ValueError("is_check_valid 需要布尔值")
+        if type(revise_type) is not int or revise_type not in (0, 1):
+            raise ValueError("revise_type 只支持 0 或 1")
+        if payload["TimePoint"][0] > payload["TimePoint"][1]:
+            raise ValueError("本期开始时间晚于结束时间")
+        contrast = payload.get("ContrastTime") or payload.get("contrastTime")
+        if contrast and contrast[0] > contrast[1]:
+            raise ValueError("对比期开始时间晚于结束时间")
         api_client = get_gd_suncere_api_client()
         response = api_client._make_request(
             "/api/airprovinceproduct/dataanalysis/ReportDataQuery/GetReportForRangeListFilterAsync",
@@ -243,7 +253,7 @@ def execute_query_station_standard_report(
             method="POST",
             timeout=60,
         )
-        if not response.get("success"):
+        if response.get("success") is not True:
             return {
                 "status": "failed",
                 "success": False,
@@ -276,6 +286,7 @@ def execute_query_station_standard_report(
             "data_source": data_source,
             "sand_type": sand_type,
             "revise_type": revise_type,
+            "is_check_valid": is_check_valid,
             "pollutant_codes": effective_pollutants,
             "total_records": len(records),
             "field_descriptions": get_standard_report_field_descriptions("station"),
@@ -283,11 +294,6 @@ def execute_query_station_standard_report(
         }
         if unresolved_inputs:
             metadata["unresolved_stations_or_cities"] = unresolved_inputs
-        # 规范（§2 边界表）：命中行数上限要说明可能还有记录
-        station_limit_note = (
-            f"；返回条数达到上限 {max_result_count}，可能还有记录（可用 skip_count 翻页）"
-            if max_result_count and len(records) >= max_result_count else ""
-        )
         result: Dict[str, Any] = {
             # 审计 P7：部分站点/城市未匹配编码 → partial 并点名未查询对象。
             # 规范（§2 边界表）：已解析对象零行 + 部分对象未解析 → partial，不是 empty
@@ -298,7 +304,6 @@ def execute_query_station_standard_report(
             "metadata": metadata,
             "summary": (
                 f"{standard_label}站点统计报表接口查询完成，{start} 至 {end}，返回 {len(records)} 条记录"
-                + station_limit_note
                 + (
                     f"；{', '.join(unresolved_inputs)} 未匹配到站点编码，未查询"
                     if unresolved_inputs else ""
@@ -306,8 +311,12 @@ def execute_query_station_standard_report(
             ),
         }
 
-        grouped = _records_by_station(records)
-        reporting_records = build_station_reporting_records(records, _station_name_from_record)
+        checked = check_report(result, records, station_codes, area="station",
+                               fields=effective_pollutants, revise_type=revise_type)
+        grouped = _records_by_station(checked)
+        reporting_records = build_station_reporting_records(checked, _station_name_from_record)
+        result["data"] = reporting_records
+        result.pop("result", None)
         report_file_path = save_report_data_package(
             context=context,
             tool_name=tool_name,
@@ -325,6 +334,7 @@ def execute_query_station_standard_report(
                 "data_source": data_source,
                 "sand_type": sand_type,
                 "revise_type": revise_type,
+                "is_check_valid": is_check_valid,
             },
             result=result,
             metadata=metadata,
@@ -375,6 +385,8 @@ def execute_query_station_standard_yoy_report(
     data_source: int = 1,
     sand_type: int = 1,
     revise_type: int = 0,
+    is_check_valid: bool = False,
+    report_rank_type: int = 0,
     skip_count: int = 0,
     max_result_count: int = 200,
     context: Optional[ExecutionContext] = None,
@@ -415,10 +427,12 @@ def execute_query_station_standard_yoy_report(
         _normalize_datetime(contrast_time[0]),
         _normalize_datetime(contrast_time[1], end_of_day=True),
     ]
+    if type(report_rank_type) is not int or report_rank_type not in (0, 1):
+        return {"status": "failed", "success": False, "data": None,
+                "metadata": {"error": "invalid_report_rank_type"},
+                "summary": "report_rank_type 仅支持 0 本期值排名或 1 变化排名，未执行查询"}
     effective_pollutants = _normalize_pollutant_codes(pollutant_codes)
     payload: Dict[str, Any] = {
-        "skipCount": skip_count,
-        "maxResultCount": max_result_count,
         "TimeType": time_type,
         "AreaType": 0,
         "TimePoint": current_range,
@@ -428,12 +442,23 @@ def execute_query_station_standard_yoy_report(
         "dataSource": data_source,
         "sandType": sand_type,
         "ReviseType": revise_type,
+        "IsCheckValid": is_check_valid,
+        "ReportRankType": report_rank_type,
         "nsType": ns_type,
     }
     if effective_pollutants:
-        payload["PollutantCode"] = effective_pollutants
+        payload["PollutantCode"] = projection(effective_pollutants, True, "station")
 
     try:
+        if type(is_check_valid) is not bool:
+            raise ValueError("is_check_valid 需要布尔值")
+        if type(revise_type) is not int or revise_type not in (0, 1):
+            raise ValueError("revise_type 只支持 0 或 1")
+        if payload["TimePoint"][0] > payload["TimePoint"][1]:
+            raise ValueError("本期开始时间晚于结束时间")
+        contrast = payload.get("ContrastTime") or payload.get("contrastTime")
+        if contrast and contrast[0] > contrast[1]:
+            raise ValueError("对比期开始时间晚于结束时间")
         api_client = get_gd_suncere_api_client()
         response = api_client._make_request(
             "/api/airprovinceproduct/dataanalysis/ReportDataQuery/GetReportForRangeCompareListFilterAsync",
@@ -441,7 +466,7 @@ def execute_query_station_standard_yoy_report(
             method="POST",
             timeout=60,
         )
-        if not response.get("success"):
+        if response.get("success") is not True:
             return {
                 "status": "failed",
                 "success": False,
@@ -475,6 +500,8 @@ def execute_query_station_standard_yoy_report(
             "data_source": data_source,
             "sand_type": sand_type,
             "revise_type": revise_type,
+            "is_check_valid": is_check_valid,
+            "report_rank_type": report_rank_type,
             "pollutant_codes": effective_pollutants,
             "total_records": len(records),
             "field_descriptions": get_standard_report_field_descriptions("station", comparative=True),
@@ -482,11 +509,6 @@ def execute_query_station_standard_yoy_report(
         }
         if unresolved_inputs:
             metadata["unresolved_stations_or_cities"] = unresolved_inputs
-        # 规范（§2 边界表）：命中行数上限要说明可能还有记录
-        yoy_limit_note = (
-            f"；返回条数达到上限 {max_result_count}，可能还有记录（可用 skip_count 翻页）"
-            if max_result_count and len(records) >= max_result_count else ""
-        )
         result: Dict[str, Any] = {
             # 规范（§2 边界表）：已解析对象零行 + 部分对象未解析 → partial，不是 empty
             "status": "partial" if unresolved_inputs else ("success" if records else "empty"),
@@ -498,7 +520,6 @@ def execute_query_station_standard_yoy_report(
                 f"{standard_label}站点同比统计报表接口查询完成，"
                 f"{current_range[0]} 至 {current_range[1]} 对比 "
                 f"{comparison_range[0]} 至 {comparison_range[1]}，返回 {len(records)} 条记录"
-                + yoy_limit_note
                 + (
                     f"；{', '.join(unresolved_inputs)} 未匹配到站点编码，未查询"
                     if unresolved_inputs else ""
@@ -506,8 +527,12 @@ def execute_query_station_standard_yoy_report(
             ),
         }
 
-        grouped = _records_by_station(records)
-        reporting_records = build_station_reporting_records(records, _station_name_from_record)
+        checked = check_report(result, records, station_codes, area="station",
+                               fields=effective_pollutants, revise_type=revise_type, compare=True, rank_type=report_rank_type)
+        grouped = _records_by_station(checked)
+        reporting_records = build_station_reporting_records(checked, _station_name_from_record)
+        result["data"] = reporting_records
+        result.pop("result", None)
         report_file_path = save_report_data_package(
             context=context,
             tool_name=tool_name,
@@ -525,6 +550,7 @@ def execute_query_station_standard_yoy_report(
                 "data_source": data_source,
                 "sand_type": sand_type,
                 "revise_type": revise_type,
+                "is_check_valid": is_check_valid,
             },
             result=result,
             metadata=metadata,
@@ -579,6 +605,8 @@ class QueryStationStandardReportTool(LLMTool):
             "parameters": {
                 "type": "object",
                 "properties": {
+                    "is_check_valid": {"type": "boolean", "default": False,
+                        "description": "请求平台执行有效性检查。正式评价请按业务要求明确指定，默认沿用接口关闭值。"},
                     "cities": {"type": "array", "items": {"type": "string"}, "description": "城市列表，如 ['广州'] 或 ['广州市']；工具会自动映射为该城市下辖站点编码"},
                     "stations": {"type": "array", "items": {"type": "string"}, "description": "站点名称或站点编码列表，如 ['麓湖'] 或 ['1001A']"},
                     "station_type": {"type": "string", "description": "站点类型，仅 cities 时生效，用于筛选下辖站点；默认国控，常用值：国控、省控、市控"},
@@ -586,7 +614,6 @@ class QueryStationStandardReportTool(LLMTool):
                     "end_time": {"type": "string", "description": "结束时间，支持 YYYY-MM-DD 或 YYYY-MM-DD HH:MM:SS"},
                     "ns_type": {"type": "integer", "description": "2=新国标，1=旧国标", "enum": [1, 2]},
                     "data_source": {"type": "integer", "description": "0原始实况，1审核实况，2原始标况，3审核标况；默认1", "enum": [0, 1, 2, 3]},
-                    "max_result_count": {"type": "integer", "description": "分页 maxResultCount，默认200"},
                 },
                 "required": [],
             },
@@ -647,6 +674,7 @@ class QueryStationStandardReportTool(LLMTool):
             data_source=int(kwargs.get("data_source", 1)),
             sand_type=int(kwargs.get("sand_type", 1)),
             revise_type=int(kwargs.get("revise_type", 0)),
+            is_check_valid=kwargs.get("is_check_valid", False),
             skip_count=int(kwargs.get("skip_count", 0)),
             max_result_count=int(kwargs.get("max_result_count", 200)),
             context=context,
@@ -671,6 +699,11 @@ class QueryStationStandardYoyReportTool(LLMTool):
             "parameters": {
                 "type": "object",
                 "properties": {
+                    "is_check_valid": {"type": "boolean", "default": False,
+                        "description": "请求平台执行有效性检查。正式评价请按业务要求明确指定，默认沿用接口关闭值。"},
+                    "report_rank_type": {"type": "integer", "enum": [0, 1], "default": 0,
+                        "description": "0按本期值排名，1按变化排名。PM2.5变化排名用修约浓度，区别于小数均值改善率。"},
+
                     "cities": {"type": "array", "items": {"type": "string"}, "description": "城市列表，如 ['广州'] 或 ['广州市']；工具会自动映射为该城市下辖站点编码"},
                     "stations": {"type": "array", "items": {"type": "string"}, "description": "站点名称或站点编码列表，如 ['麓湖'] 或 ['1001A']"},
                     "station_type": {"type": "string", "description": "站点类型，仅 cities 时生效，用于筛选下辖站点；默认国控，常用值：国控、省控、市控"},
@@ -678,7 +711,6 @@ class QueryStationStandardYoyReportTool(LLMTool):
                     "contrast_time": {"type": "array", "items": {"type": "string"}, "description": "对比时间范围，如 ['2025-05-08 00:00:00','2025-05-14 00:00:00']"},
                     "ns_type": {"type": "integer", "description": "2=新国标，1=旧国标", "enum": [1, 2]},
                     "data_source": {"type": "integer", "description": "0原始实况，1审核实况，2原始标况，3审核标况；默认1", "enum": [0, 1, 2, 3]},
-                    "max_result_count": {"type": "integer", "description": "分页 maxResultCount，默认200"},
                 },
                 "required": [],
             },
@@ -752,6 +784,8 @@ class QueryStationStandardYoyReportTool(LLMTool):
             data_source=int(kwargs.get("data_source", 1)),
             sand_type=int(kwargs.get("sand_type", 1)),
             revise_type=int(kwargs.get("revise_type", 0)),
+            is_check_valid=kwargs.get("is_check_valid", False),
+            report_rank_type=kwargs.get("report_rank_type", 0),
             skip_count=int(kwargs.get("skip_count", 0)),
             max_result_count=int(kwargs.get("max_result_count", 200)),
             context=context,

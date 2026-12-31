@@ -415,13 +415,14 @@ def test_entries_are_declared_and_scope_the_default_surface():
     assert {plugin.id for plugin in monitoring.plugins} == {
         "guangdong_monitoring_stations", "air_monitoring", "meteorology", "knowledge_base", "charts",
         "word_document", "spreadsheet", "presentation", "compute",
-        # 2026-12-07 全量工具目录：入口内可用、默认不装载的扩展能力。
+        # 监测入口默认启用组分及五分钟，专业计算等按需开启。
         "guangdong_component_data", "guangdong_monitoring_extras",
         "analysis_computation", "document_parsing", "visual_artifacts",
     }
     assert {plugin.id for plugin in monitoring.plugins if plugin.base_enabled} == {
         "guangdong_monitoring_stations", "air_monitoring", "meteorology", "knowledge_base", "charts",
         "word_document", "spreadsheet", "presentation", "compute",
+        "guangdong_component_data", "guangdong_monitoring_extras",
     }
     reason = monitoring.unavailable_reason("guangdong_ops_metrics")
     assert reason is not None and "其他入口" in reason.detail
